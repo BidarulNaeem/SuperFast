@@ -129,3 +129,52 @@ export async function compressPrivateImage(
     URL.revokeObjectURL(objectUrl);
   }
 }
+
+/**
+ * Validates and compresses a shop or product photo into a compact JPEG data URL
+ * so Admins can upload directly from disk/camera with a single click.
+ */
+export async function compressCatalogImage(file: File): Promise<string> {
+  if (!ALLOWED_IMAGE_MIME_TYPES.includes(file.type as (typeof ALLOWED_IMAGE_MIME_TYPES)[number])) {
+    throw new Error('শুধুমাত্র JPG, PNG অথবা WebP ছবি আপলোড করুন।');
+  }
+  if (file.size <= 0 || file.size > MAX_RAW_IMAGE_BYTES) {
+    throw new Error('ছবির সাইজ সর্বোচ্চ ৫ MB হতে পারে।');
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('নির্বাচিত ছবিটি পড়া যায়নি।'));
+      el.src = objectUrl;
+    });
+
+    const maxDim = 900;
+    const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+    const targetW = Math.max(1, Math.round(img.width * scale));
+    const targetH = Math.max(1, Math.round(img.height * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Image processing is unavailable in this browser.');
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+
+    let quality = 0.78;
+    let dataUrl = canvas.toDataURL('image/jpeg', quality);
+    while (dataUrl.length > MAX_COMPRESSED_DATA_URL_LENGTH && quality > 0.42) {
+      quality -= 0.08;
+      dataUrl = canvas.toDataURL('image/jpeg', quality);
+    }
+
+    if (dataUrl.length > MAX_COMPRESSED_DATA_URL_LENGTH) {
+      throw new Error('ছবিটি অনেক বড়। অনুগ্রহ করে ছোট বা কম রেজোলিউশনের ছবি দিন।');
+    }
+    return dataUrl;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}

@@ -121,6 +121,7 @@ export interface Shop {
   locationLabel: string;
   name: string;
   nameBn: string;
+  ownerName?: string;
   category: string;
   address: string;
   phone: string;
@@ -367,6 +368,16 @@ export interface AuditLog {
   action: string;
   targetPath: string;
   details: string;
+  createdAt?: unknown;
+}
+
+export interface ShopReview {
+  reviewId: string;
+  shopId: string;
+  customerId: string;
+  customerName: string;
+  rating: number;
+  comment: string;
   createdAt?: unknown;
 }
 

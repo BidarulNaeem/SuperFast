@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-import { Package, Plus, Store, Tag } from 'lucide-react';
+import { Package, Plus, Store, Tag, Trash2, Upload } from 'lucide-react';
 import {
   Category,
   LocationNode,
@@ -11,9 +11,11 @@ import {
 import { adminDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { formatBDT, formatKg } from '../../lib/i18n';
 import { getLocationLabel } from '../../lib/locations';
+import { compressCatalogImage } from '../../lib/photos';
 import { GENERATED_IMAGES } from '../../lib/seedData';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../Toast';
+import { SafeImage } from '../SafeImage';
 import { SearchableLocationSelect } from '../SearchableLocationSelect';
 
 interface CatalogManagementSectionProps {
@@ -48,12 +50,14 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
   const [shopLoc, setShopLoc] = useState<SelectedLocationChain>(EMPTY_CHAIN);
   const [shopName, setShopName] = useState('');
   const [shopNameBn, setShopNameBn] = useState('');
+  const [shopOwnerName, setShopOwnerName] = useState('');
   const [shopCat, setShopCat] = useState('Groceries');
   const [shopAddress, setShopAddress] = useState('');
   const [shopPhone, setShopPhone] = useState('');
   const [shopHours, setShopHours] = useState('8:00 AM – 10:00 PM');
   const [shopEta, setShopEta] = useState('25');
   const [shopImg, setShopImg] = useState(GENERATED_IMAGES.shopFreshMart);
+  const [shopImgBusy, setShopImgBusy] = useState(false);
 
   // Product form state
   const [editingProdId, setEditingProdId] = useState<string | null>(null);
@@ -67,6 +71,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
   const [prodUnit, setProdUnit] = useState('1 kg');
   const [prodStock, setProdStock] = useState('25');
   const [prodImg, setProdImg] = useState(GENERATED_IMAGES.pantryBundle);
+  const [prodImgBusy, setProdImgBusy] = useState(false);
   const [prodDesc, setProdDesc] = useState('');
 
   // Category form state
@@ -87,7 +92,32 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
   const isSafeImageInput = (raw: string) => {
     const trimmed = raw.trim();
     if (!trimmed) return true;
-    return trimmed.startsWith('https://') || trimmed.startsWith('http://') || trimmed.startsWith('/');
+    return (
+      trimmed.startsWith('https://') ||
+      trimmed.startsWith('http://') ||
+      trimmed.startsWith('/') ||
+      /^data:image\/(jpeg|png|webp);base64,/.test(trimmed)
+    );
+  };
+
+  const handleUploadCatalogPhoto = async (
+    file: File | undefined,
+    target: 'shop' | 'product'
+  ) => {
+    if (!file) return;
+    if (target === 'shop') setShopImgBusy(true);
+    else setProdImgBusy(true);
+    try {
+      const dataUrl = await compressCatalogImage(file);
+      if (target === 'shop') setShopImg(dataUrl);
+      else setProdImg(dataUrl);
+      notify('ছবি সফলভাবে যুক্ত হয়েছে। Save/Update বাটনে ক্লিক করে সংরক্ষণ করুন।', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'ছবি আপলোড করা যায়নি।', 'error');
+    } finally {
+      if (target === 'shop') setShopImgBusy(false);
+      else setProdImgBusy(false);
+    }
   };
 
   const resetShopForm = () => {
@@ -95,6 +125,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
     setShopLoc(EMPTY_CHAIN);
     setShopName('');
     setShopNameBn('');
+    setShopOwnerName('');
     setShopAddress('');
     setShopPhone('');
     setShopHours('8:00 AM – 10:00 PM');
@@ -138,6 +169,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       locationLabel: locationLabel.slice(0, 200),
       name: shopName.trim().slice(0, 120),
       nameBn: (shopNameBn.trim() || shopName.trim()).slice(0, 120),
+      ownerName: shopOwnerName.trim().slice(0, 120),
       category: shopCat,
       address: shopAddress.trim().slice(0, 240),
       phone: shopPhone.trim().slice(0, 30),
@@ -318,21 +350,64 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
             activeOnly={false}
             compact
           />
-          <div className="grid grid-cols-2 gap-3">
-            <input required value={shopName} onChange={(e) => setShopName(e.target.value)} placeholder="Shop name (English)" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
-            <input value={shopNameBn} onChange={(e) => setShopNameBn(e.target.value)} placeholder="দোকানের নাম (বাংলা)" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <input required value={shopNameBn} onChange={(e) => setShopNameBn(e.target.value)} placeholder="দোকানের নাম (বাংলায়) *" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+            <input required value={shopName} onChange={(e) => setShopName(e.target.value)} placeholder="Shop name (English) *" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+            <input required value={shopOwnerName} onChange={(e) => setShopOwnerName(e.target.value)} placeholder="মালিকের নাম (Owner Name) *" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+            <input required value={shopPhone} onChange={(e) => setShopPhone(e.target.value)} placeholder="ফোন নাম্বার (017XXXXXXXX) *" className="px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
             <select value={shopCat} onChange={(e) => setShopCat(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
               {(categories.length > 0 ? categories : [{ categoryId: 'g', name: 'Groceries' }]).map((c) => (
                 <option key={c.categoryId} value={c.name}>{c.name}</option>
               ))}
             </select>
-            <input required value={shopPhone} onChange={(e) => setShopPhone(e.target.value)} placeholder="Phone (+880...)" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
             <input value={shopHours} onChange={(e) => setShopHours(e.target.value)} placeholder="Opening hours" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <input required value={shopAddress} onChange={(e) => setShopAddress(e.target.value)} placeholder="সম্পূর্ণ ঠিকানা (Full address)" className="col-span-2 px-3 py-2 text-sm border border-slate-300 rounded-lg" />
             <input type="number" min="10" value={shopEta} onChange={(e) => setShopEta(e.target.value)} placeholder="ETA (mins)" className="px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
           </div>
-          <input required value={shopAddress} onChange={(e) => setShopAddress(e.target.value)} placeholder="Full address" className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
-          <input value={shopImg} onChange={(e) => setShopImg(e.target.value)} placeholder="External HTTPS image URL" className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
-          <button type="submit" disabled={neighborhoodsCount === 0} className="w-full py-2.5 bg-emerald-700 text-white text-sm font-semibold rounded-lg hover:bg-emerald-800 disabled:opacity-50 cursor-pointer">
+          <div className="border border-slate-200 rounded-lg p-3 bg-slate-50/70 space-y-2.5">
+            <p className="text-xs font-semibold text-slate-800">দোকানের ছবি (Shop Photo)</p>
+            <div className="flex items-center gap-3">
+              <div className="w-20 h-16 rounded-lg overflow-hidden border border-slate-200 bg-white shrink-0">
+                <SafeImage src={shopImg} alt="Shop preview" className="w-full h-full object-cover" />
+              </div>
+              <div className="flex-1 flex flex-wrap gap-2">
+                <label className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800 cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  {shopImgBusy ? 'আপলোড হচ্ছে...' : 'ছবি আপলোড করুন'}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    disabled={shopImgBusy}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      void handleUploadCatalogPhoto(f, 'shop');
+                    }}
+                  />
+                </label>
+                {shopImg && (
+                  <button
+                    type="button"
+                    onClick={() => setShopImg('')}
+                    className="inline-flex items-center gap-1 px-2.5 py-2 border border-red-200 text-red-700 text-xs font-medium rounded-lg hover:bg-red-50 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    মুছুন
+                  </button>
+                )}
+              </div>
+            </div>
+            <input
+              value={shopImg.startsWith('data:') ? '' : shopImg}
+              onChange={(e) => setShopImg(e.target.value)}
+              placeholder="অথবা ছবির HTTPS লিংক পেস্ট করুন (ঐচ্ছিক)"
+              className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+            />
+          </div>
+          <button type="submit" disabled={neighborhoodsCount === 0 || shopImgBusy} className="w-full py-2.5 bg-emerald-700 text-white text-sm font-semibold rounded-lg hover:bg-emerald-800 disabled:opacity-50 cursor-pointer">
             {editingShopId ? 'Update Shop' : 'Create Shop'}
           </button>
           {neighborhoodsCount === 0 && (
@@ -359,8 +434,17 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                 shops.map((s) => (
                   <tr key={s.shopId}>
                     <td className="px-4 py-3">
-                      <p className="font-medium text-slate-900">{s.name}</p>
-                      <p className="text-xs text-slate-500">{s.category} · {s.phone}</p>
+                      <div className="flex items-center gap-3">
+                        <div className="w-12 h-10 rounded-md overflow-hidden border border-slate-200 bg-slate-100 shrink-0">
+                          <SafeImage src={s.imageUrl} alt={s.nameBn || s.name} className="w-full h-full object-cover" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="font-semibold text-slate-900 truncate">{s.nameBn || s.name}</p>
+                          <p className="text-xs text-slate-500 truncate">
+                            {s.ownerName ? `মালিক: ${s.ownerName} · ` : ''}{s.phone}
+                          </p>
+                        </div>
+                      </div>
                     </td>
                     <td className="px-4 py-3 text-xs text-slate-600">
                       <p>{s.locationLabel || s.locationId}</p>
@@ -380,6 +464,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                           });
                           setShopName(s.name);
                           setShopNameBn(s.nameBn);
+                          setShopOwnerName(s.ownerName || '');
                           setShopCat(s.category);
                           setShopAddress(s.address);
                           setShopPhone(s.phone);
@@ -459,9 +544,49 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
           <input type="number" min="0" max="90" value={prodDiscount} onChange={(e) => setProdDiscount(e.target.value)} placeholder="Discount %" className="px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
           <input required type="number" min="0" value={prodStock} onChange={(e) => setProdStock(e.target.value)} placeholder="Stock qty" className="px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
         </div>
-        <input value={prodImg} onChange={(e) => setProdImg(e.target.value)} placeholder="External HTTPS image URL" className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+        <div className="border border-slate-200 rounded-lg p-3 bg-slate-50/70 space-y-2.5">
+          <p className="text-xs font-semibold text-slate-800">পণ্যের ছবি (Product Photo)</p>
+          <div className="flex items-center gap-3">
+            <div className="w-20 h-16 rounded-lg overflow-hidden border border-slate-200 bg-white shrink-0">
+              <SafeImage src={prodImg} alt="Product preview" className="w-full h-full object-cover" />
+            </div>
+            <div className="flex-1 flex flex-wrap gap-2">
+              <label className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800 cursor-pointer">
+                <Upload className="w-3.5 h-3.5" />
+                {prodImgBusy ? 'আপলোড হচ্ছে...' : 'ছবি আপলোড করুন'}
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  className="hidden"
+                  disabled={prodImgBusy}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    void handleUploadCatalogPhoto(f, 'product');
+                  }}
+                />
+              </label>
+              {prodImg && (
+                <button
+                  type="button"
+                  onClick={() => setProdImg('')}
+                  className="inline-flex items-center gap-1 px-2.5 py-2 border border-red-200 text-red-700 text-xs font-medium rounded-lg hover:bg-red-50 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  মুছুন
+                </button>
+              )}
+            </div>
+          </div>
+          <input
+            value={prodImg.startsWith('data:') ? '' : prodImg}
+            onChange={(e) => setProdImg(e.target.value)}
+            placeholder="অথবা ছবির HTTPS লিংক পেস্ট করুন (ঐচ্ছিক)"
+            className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+          />
+        </div>
         <textarea rows={2} value={prodDesc} onChange={(e) => setProdDesc(e.target.value)} placeholder="Product description" className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
-        <button type="submit" disabled={shops.length === 0} className="w-full py-2.5 bg-emerald-700 text-white text-sm font-semibold rounded-lg hover:bg-emerald-800 disabled:opacity-50 cursor-pointer">
+        <button type="submit" disabled={shops.length === 0 || prodImgBusy} className="w-full py-2.5 bg-emerald-700 text-white text-sm font-semibold rounded-lg hover:bg-emerald-800 disabled:opacity-50 cursor-pointer">
           {editingProdId ? 'Update Product' : 'Save Product'}
         </button>
       </form>
@@ -489,8 +614,15 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
               products.map((p) => (
                 <tr key={p.productId}>
                   <td className="px-4 py-3">
-                    <p className="font-medium text-slate-900">{p.name}</p>
-                    <p className="text-xs text-slate-500">{p.category} · {p.locationId}</p>
+                    <div className="flex items-center gap-3">
+                      <div className="w-11 h-10 rounded-md overflow-hidden border border-slate-200 bg-slate-100 shrink-0">
+                        <SafeImage src={p.imageUrl} alt={p.nameBn || p.name} className="w-full h-full object-cover" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="font-semibold text-slate-900 truncate">{p.nameBn || p.name}</p>
+                        <p className="text-xs text-slate-500 truncate">{p.category} · {p.locationId}</p>
+                      </div>
+                    </div>
                   </td>
                   <td className="px-4 py-3 text-right font-mono tabular-nums">{formatBDT(p.price)}</td>
                   <td className="px-4 py-3 text-right font-mono tabular-nums">{formatKg(p.weightKg)}</td>

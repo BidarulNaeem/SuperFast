@@ -19,6 +19,7 @@ import {
   MapPin,
   MessageSquare,
   Minus,
+  Phone,
   Plus,
   Search,
   ShoppingBag,
@@ -42,6 +43,7 @@ import {
   SavedAddress,
   SelectedLocationChain,
   Shop,
+  ShopReview,
 } from '../../types';
 import { COPY, formatBDT, formatKg } from '../../lib/i18n';
 import { customerDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
@@ -60,6 +62,7 @@ import { SafeImage } from '../SafeImage';
 import { OrderChatModal } from '../OrderChatModal';
 import { SearchableLocationSelect } from '../SearchableLocationSelect';
 import { CustomerProfileEditor } from './CustomerProfileEditor';
+import { ShopReviewsSection } from './ShopReviewsSection';
 
 interface CustomerPortalProps {
   lang: AppLang;
@@ -135,6 +138,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     road1?: string;
     road2?: string;
   }>({});
+  const [shopReviews, setShopReviews] = useState<ShopReview[]>([]);
 
   const leafLocationId = selectedLocation.neighborhoodId;
   const locationLabel = useMemo(
@@ -181,6 +185,37 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       active = false;
     };
   }, [authReady, user]);
+
+  // Live shop reviews listener for aggregate ratings across shop cards and detail headers
+  useEffect(() => {
+    const q = query(collection(db, 'shopReviews'), limit(300));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setShopReviews(snap.docs.map((d) => d.data() as ShopReview));
+      },
+      (err) => console.warn('Shop reviews listener warning:', err.message)
+    );
+    return unsub;
+  }, []);
+
+  const reviewStatsByShop = useMemo(() => {
+    const sums: Record<string, { total: number; count: number }> = {};
+    for (const r of shopReviews) {
+      if (!r.shopId || typeof r.rating !== 'number') continue;
+      if (!sums[r.shopId]) sums[r.shopId] = { total: 0, count: 0 };
+      sums[r.shopId].total += r.rating;
+      sums[r.shopId].count += 1;
+    }
+    const stats: Record<string, { avg: number; count: number }> = {};
+    for (const [shopId, entry] of Object.entries(sums)) {
+      stats[shopId] = {
+        avg: entry.count > 0 ? entry.total / entry.count : 0,
+        count: entry.count,
+      };
+    }
+    return stats;
+  }, [shopReviews]);
 
   // Eligible approved riders assigned to this exact delivery location
   const eligibleRiders = useMemo(
@@ -918,24 +953,75 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
               </button>
 
               <div className="grid grid-cols-1 md:grid-cols-12 gap-6 border border-slate-200 rounded-xl overflow-hidden bg-white">
-                <div className="md:col-span-4 aspect-[4/3] md:aspect-auto">
+                <div className="md:col-span-4 aspect-[4/3] md:aspect-auto bg-slate-100">
                   <SafeImage
                     src={selectedShop.imageUrl}
-                    alt={selectedShop.name}
+                    alt={selectedShop.nameBn || selectedShop.name}
                     className="w-full h-full object-cover"
                   />
                 </div>
                 <div className="md:col-span-8 p-6 flex flex-col justify-center">
-                  <p className="text-xs text-slate-500 mb-1">
-                    {selectedShop.category} · {selectedShop.etaMinutes} min · ★ {selectedShop.rating.toFixed(1)}
-                  </p>
-                  <h2 className="font-display text-2xl font-bold text-slate-900">
-                    {lang === 'bn' ? selectedShop.nameBn || selectedShop.name : selectedShop.name}
-                  </h2>
-                  <p className="text-sm text-slate-600 mt-1">{selectedShop.address}</p>
-                  {selectedShop.openingHours && (
-                    <p className="text-xs text-slate-500 mt-1">{selectedShop.openingHours}</p>
-                  )}
+                  {(() => {
+                    const stats = reviewStatsByShop[selectedShop.shopId];
+                    const displayRating = stats ? stats.avg.toFixed(1) : selectedShop.rating.toFixed(1);
+                    const displayCount = stats ? stats.count : 0;
+                    const primaryName = selectedShop.nameBn || selectedShop.name;
+                    const secondaryName =
+                      selectedShop.nameBn && selectedShop.name && selectedShop.nameBn !== selectedShop.name
+                        ? selectedShop.name
+                        : '';
+                    return (
+                      <>
+                        <p className="text-xs text-slate-500 mb-1 flex flex-wrap items-center gap-1.5">
+                          <span>{selectedShop.category}</span>
+                          <span>·</span>
+                          <span>{selectedShop.etaMinutes} min</span>
+                          <span>·</span>
+                          <span className="inline-flex items-center gap-1 tabular-nums font-medium text-slate-700">
+                            <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                            {displayRating}
+                            {displayCount > 0 && (
+                              <span className="text-slate-500 font-normal">
+                                ({displayCount} {lang === 'bn' ? 'টি রিভিউ' : displayCount === 1 ? 'review' : 'reviews'})
+                              </span>
+                            )}
+                          </span>
+                        </p>
+                        <h2 className="font-display text-2xl font-bold text-slate-900">
+                          {primaryName}
+                        </h2>
+                        {secondaryName && (
+                          <p className="text-xs text-slate-500 mt-0.5">{secondaryName}</p>
+                        )}
+                        <p className="text-sm text-slate-600 mt-2">{selectedShop.address}</p>
+                        <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-slate-700">
+                          {selectedShop.ownerName && (
+                            <span className="inline-flex items-center gap-1.5">
+                              <UserIcon className="w-4 h-4 text-emerald-700 shrink-0" />
+                              <span className="text-xs text-slate-500">
+                                {lang === 'bn' ? 'মালিক:' : 'Owner:'}
+                              </span>
+                              <span className="font-medium text-slate-900">
+                                {selectedShop.ownerName}
+                              </span>
+                            </span>
+                          )}
+                          {selectedShop.phone && (
+                            <a
+                              href={`tel:${selectedShop.phone}`}
+                              className="inline-flex items-center gap-1.5 text-emerald-700 hover:underline font-medium tabular-nums"
+                            >
+                              <Phone className="w-4 h-4 shrink-0" />
+                              <span>{selectedShop.phone}</span>
+                            </a>
+                          )}
+                        </div>
+                        {selectedShop.openingHours && (
+                          <p className="text-xs text-slate-500 mt-2">{selectedShop.openingHours}</p>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
             </section>
@@ -954,38 +1040,69 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {locationShops.map((shop) => (
-                    <button
-                      key={shop.shopId}
-                      type="button"
-                      onClick={() => {
-                        setSelectedShop(shop);
-                        setSelectedCategory('All');
-                      }}
-                      className="text-left group border border-slate-200 rounded-xl overflow-hidden bg-white hover:border-emerald-700/40 transition-colors cursor-pointer"
-                    >
-                      <div className="aspect-[4/3] overflow-hidden bg-slate-100">
-                        <SafeImage
-                          src={shop.imageUrl}
-                          alt={shop.name}
-                          className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
-                        />
-                      </div>
-                      <div className="p-4">
-                        <p className="text-xs text-slate-500 mb-1">
-                          {shop.category} · {shop.etaMinutes} min ·{' '}
-                          <span className="inline-flex items-center gap-0.5 tabular-nums">
-                            <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
-                            {shop.rating.toFixed(1)}
-                          </span>
-                        </p>
-                        <h3 className="text-base font-semibold text-slate-900 truncate">
-                          {lang === 'bn' ? shop.nameBn || shop.name : shop.name}
-                        </h3>
-                        <p className="text-xs text-slate-600 mt-1 truncate">{shop.address}</p>
-                      </div>
-                    </button>
-                  ))}
+                  {locationShops.map((shop) => {
+                    const stats = reviewStatsByShop[shop.shopId];
+                    const displayRating = stats ? stats.avg.toFixed(1) : shop.rating.toFixed(1);
+                    const displayCount = stats ? stats.count : 0;
+                    const primaryName = shop.nameBn || shop.name;
+                    return (
+                      <button
+                        key={shop.shopId}
+                        type="button"
+                        onClick={() => {
+                          setSelectedShop(shop);
+                          setSelectedCategory('All');
+                        }}
+                        className="text-left group border border-slate-200 rounded-xl overflow-hidden bg-white hover:border-emerald-700/40 transition-colors cursor-pointer flex flex-col"
+                      >
+                        <div className="aspect-[4/3] overflow-hidden bg-slate-100">
+                          <SafeImage
+                            src={shop.imageUrl}
+                            alt={primaryName}
+                            className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
+                          />
+                        </div>
+                        <div className="p-4 flex-1 flex flex-col">
+                          <p className="text-xs text-slate-500 mb-1 flex flex-wrap items-center gap-1">
+                            <span>{shop.category}</span>
+                            <span>·</span>
+                            <span>{shop.etaMinutes} min</span>
+                            <span>·</span>
+                            <span className="inline-flex items-center gap-0.5 tabular-nums text-slate-700 font-medium">
+                              <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                              {displayRating}
+                              {displayCount > 0 && (
+                                <span className="text-slate-400 font-normal">({displayCount})</span>
+                              )}
+                            </span>
+                          </p>
+                          <h3 className="text-base font-semibold text-slate-900 truncate">
+                            {primaryName}
+                          </h3>
+                          <p className="text-xs text-slate-600 mt-1 truncate">{shop.address}</p>
+                          {(shop.ownerName || shop.phone) && (
+                            <div className="mt-2.5 pt-2.5 border-t border-slate-100 space-y-1 text-xs text-slate-600">
+                              {shop.ownerName && (
+                                <p className="flex items-center gap-1.5 truncate">
+                                  <UserIcon className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                                  <span className="truncate">
+                                    {lang === 'bn' ? 'মালিক: ' : 'Owner: '}
+                                    <span className="text-slate-800 font-medium">{shop.ownerName}</span>
+                                  </span>
+                                </p>
+                              )}
+                              {shop.phone && (
+                                <p className="flex items-center gap-1.5 truncate tabular-nums">
+                                  <Phone className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                                  <span className="text-slate-800 font-medium">{shop.phone}</span>
+                                </p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </section>
@@ -1075,7 +1192,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                       <div className="p-4 flex flex-col flex-1">
                         <p className="text-xs text-slate-500 mb-1 truncate">
                           {product.category} · {formatKg(product.weightKg)}
-                          {shop ? ` · ${lang === 'bn' ? shop.nameBn || shop.name : shop.name}` : ''}
+                          {shop ? ` · ${shop.nameBn || shop.name}` : ''}
                         </p>
                         <h3 className="text-base font-semibold text-slate-900 leading-snug">
                           {lang === 'bn' ? product.nameBn || product.name : product.name}
@@ -1114,6 +1231,8 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
               </div>
             )}
           </section>
+
+          {selectedShop && <ShopReviewsSection shop={selectedShop} lang={lang} />}
         </div>
       )}
 

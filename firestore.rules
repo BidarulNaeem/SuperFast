@@ -33,11 +33,14 @@ service cloud.firestore {
     }
 
     function isSafeImageUrl(url) {
-      return url is string && url.size() <= 500 && (
-        url.size() == 0 ||
-        url.matches('^https://.*') ||
-        url.matches('^http://.*') ||
-        url.matches('^/.*')
+      return url is string && (
+        (url.size() <= 500 && (
+          url.size() == 0 ||
+          url.matches('^https://.*') ||
+          url.matches('^http://.*') ||
+          url.matches('^/.*')
+        )) ||
+        (url.size() <= 300000 && url.matches('^data:image/(jpeg|png|webp);base64,.*'))
       );
     }
 
@@ -128,11 +131,21 @@ service cloud.firestore {
         data.locationId is string && data.locationId.size() <= 64 &&
         data.locationId == data.neighborhoodId &&
         data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 120)) &&
         data.category is string && data.category.size() <= 60 &&
         data.address is string && data.address.size() <= 240 &&
         (!('imageUrl' in data) || isSafeImageUrl(data.imageUrl)) &&
         data.isAvailable is bool &&
         data.isActive is bool;
+    }
+
+    function isValidShopReview(data) {
+      return data.reviewId is string && data.reviewId.size() >= 1 && data.reviewId.size() <= 128 &&
+        data.shopId is string && data.shopId.size() >= 1 && data.shopId.size() <= 128 &&
+        data.customerId is string && data.customerId.size() >= 1 && data.customerId.size() <= 128 &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120 &&
+        data.rating is number && data.rating >= 1 && data.rating <= 5 &&
+        data.comment is string && data.comment.size() >= 1 && data.comment.size() <= 600;
     }
 
     function isValidProduct(data) {
@@ -454,6 +467,28 @@ service cloud.firestore {
       allow list: if existing().isActive == true || isAdmin();
       allow create, update: if isValidId(productId) && isAdmin() && isValidProduct(incoming());
       allow delete: if isValidId(productId) && isAdmin();
+    }
+
+    // ─── /shopReviews (Customer ratings & comments on shops) ──────────────
+    match /shopReviews/{reviewId} {
+      allow get, list: if true;
+      allow create: if isValidId(reviewId) && isSignedIn() &&
+        isValidShopReview(incoming()) &&
+        incoming().reviewId == reviewId &&
+        incoming().customerId == request.auth.uid &&
+        exists(/databases/$(database)/documents/shops/$(incoming().shopId));
+      allow update: if isValidId(reviewId) && isSignedIn() &&
+        isValidShopReview(incoming()) && (
+          isAdmin() ||
+          (
+            existing().customerId == request.auth.uid &&
+            incoming().customerId == existing().customerId &&
+            incoming().shopId == existing().shopId
+          )
+        );
+      allow delete: if isValidId(reviewId) && isSignedIn() && (
+        existing().customerId == request.auth.uid || isAdmin()
+      );
     }
 
     // ─── /publicRiders (Non-PII dispatch directory synced by Admin) ──────

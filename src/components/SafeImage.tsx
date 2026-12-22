@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Store } from 'lucide-react';
 
 interface SafeImageProps {
@@ -16,8 +16,16 @@ export const SafeImage: React.FC<SafeImageProps> = ({
 }) => {
   const [failed, setFailed] = useState(false);
 
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
   const safeSrc =
-    src && (src.startsWith('/') || src.startsWith('https://') || src.startsWith('http://'))
+    src &&
+    (src.startsWith('/') ||
+      src.startsWith('https://') ||
+      src.startsWith('http://') ||
+      /^data:image\/(jpeg|png|webp);base64,/.test(src))
       ? src
       : '';
 
