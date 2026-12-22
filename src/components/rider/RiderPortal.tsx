@@ -48,8 +48,9 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   onClearFocusOrder,
 }) => {
   const t = COPY[lang];
-  const { user, authReady } = useAuth();
+  const { user, profile, authReady, signOut } = useAuth();
   const { notify } = useToast();
+  const isRiderRole = Boolean(user && profile && profile.role === 'rider');
 
   const [rider, setRider] = useState<DeliveryPersonnel | null>(null);
   const [availableOrders, setAvailableOrders] = useState<Order[]>([]);
@@ -76,14 +77,17 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   const [nidLastFour, setNidLastFour] = useState('');
 
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!authReady || !isRiderRole || !user) {
+      setRider(null);
+      return;
+    }
     const unsub = onSnapshot(
       doc(db, 'deliveryPersonnel', user.uid),
       (snap) => setRider(snap.exists() ? (snap.data() as DeliveryPersonnel) : null),
       (err) => console.warn('Rider profile listener:', err.message)
     );
     return unsub;
-  }, [authReady, user]);
+  }, [authReady, isRiderRole, user]);
 
   const authorizedLocationIds = useMemo(() => {
     if (!rider) return [];
@@ -390,15 +394,55 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     return lang === 'bn' ? node.nameBn || node.name : node.name;
   };
 
+  if (!authReady) {
+    return (
+      <div className="max-w-lg mx-auto px-4 py-20 text-center text-sm text-slate-500">
+        Loading delivery account...
+      </div>
+    );
+  }
+
   if (!user) {
     return (
       <EmailPasswordSignInCard
         title="Delivery Portal"
-        subtitle="Sign in or create a rider account with Email & Password to apply for delivery access in your Admin-assigned locations."
+        subtitle="Sign in or create a separate rider account with Email & Password to apply for delivery access in your Admin-assigned locations."
         icon={<Bike className="w-5 h-5 text-emerald-700" />}
         allowRegistration
+        intendedRole="rider"
         emailPlaceholder="rider@example.com"
       />
+    );
+  }
+
+  if (!profile) {
+    return (
+      <div className="max-w-lg mx-auto px-4 py-20 text-center text-sm text-slate-500">
+        Verifying account role...
+      </div>
+    );
+  }
+
+  if (profile.role !== 'rider') {
+    return (
+      <div className="max-w-lg mx-auto px-4 py-16 text-center space-y-4">
+        <Bike className="w-10 h-10 text-amber-600 mx-auto" />
+        <h1 className="font-display text-2xl font-bold text-slate-900">
+          {lang === 'bn' ? 'আলাদা রাইডার অ্যাকাউন্ট প্রয়োজন' : 'Separate Rider Account Required'}
+        </h1>
+        <p className="text-sm text-slate-600">
+          {lang === 'bn'
+            ? `আপনি বর্তমানে একটি ${profile.role === 'admin' ? 'অ্যাডমিন' : 'ক্রেতা'} অ্যাকাউন্টে লগইন আছেন। ক্রেতা, রাইডার এবং অ্যাডমিন অ্যাকাউন্ট সম্পূর্ণ আলাদা। রাইডার পোর্টালে প্রবেশ করতে লগআউট করে আলাদা রাইডার অ্যাকাউন্ট দিয়ে লগইন বা নিবন্ধন করুন।`
+            : `You are currently signed in with a ${profile.role} account. Customer, Rider, and Admin accounts are strictly separate. Sign out to log in or register with a dedicated Rider account.`}
+        </p>
+        <button
+          type="button"
+          onClick={() => void signOut()}
+          className="px-5 py-2.5 bg-slate-900 text-white text-sm font-semibold rounded-lg hover:bg-slate-800 cursor-pointer"
+        >
+          {lang === 'bn' ? 'লগআউট করুন' : 'Sign Out'}
+        </button>
+      </div>
     );
   }
 

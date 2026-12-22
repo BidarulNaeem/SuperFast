@@ -31,12 +31,15 @@ import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
   compressPrivateImage,
   formatBytes,
+  formatCustomerContact,
   getPrivatePhotoPath,
   hashPhoneNumber,
+  isSyntheticPhoneEmail,
   isValidBdPhone,
   isValidGmail,
   isValidPassword,
   normalizeBdPhone,
+  phoneToAuthEmail,
 } from '../../lib/photos';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../Toast';
@@ -84,6 +87,7 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
   const [draftName, setDraftName] = useState(profile?.displayName || '');
   const [draftAddress, setDraftAddress] = useState(profile?.residentialAddress || '');
   const [draftPhone, setDraftPhone] = useState(profile?.phone || '');
+  const [phonePasswordConfirm, setPhonePasswordConfirm] = useState('');
   const [draftEmail, setDraftEmail] = useState(profile?.email || user?.email || '');
   const [emailPasswordConfirm, setEmailPasswordConfirm] = useState('');
 
@@ -99,6 +103,8 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
 
   if (!user || !profile) return null;
 
+  const isPhoneOnlyAccount = isSyntheticPhoneEmail(profile.email || user.email);
+
   const resetFeedback = () => {
     setStatusError('');
     setStatusSuccess('');
@@ -109,7 +115,10 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
     setEditing(field);
     if (field === 'name') setDraftName(profile.displayName || '');
     if (field === 'address') setDraftAddress(profile.residentialAddress || '');
-    if (field === 'phone') setDraftPhone(profile.phone || '');
+    if (field === 'phone') {
+      setDraftPhone(profile.phone || '');
+      setPhonePasswordConfirm('');
+    }
     if (field === 'email') {
       setDraftEmail(profile.email || user.email || '');
       setEmailPasswordConfirm('');
@@ -180,6 +189,10 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
       setEditing(null);
       return;
     }
+    if (isPhoneOnlyAccount && !phonePasswordConfirm) {
+      setStatusError('Enter your current password to update your login mobile number.');
+      return;
+    }
     setSaving(true);
     try {
       const newHash = await hashPhoneNumber(normalized);
@@ -189,6 +202,10 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
         setStatusError('This mobile number is already registered to another SuperFast account.');
         setSaving(false);
         return;
+      }
+
+      if (isPhoneOnlyAccount) {
+        await changeAccountEmail(phonePasswordConfirm, phoneToAuthEmail(normalized));
       }
 
       if (!existingSnap.exists()) {
@@ -209,11 +226,20 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
       setProfileState((prev) =>
         prev ? { ...prev, phone: normalized, normalizedPhone: normalized } : prev
       );
+      setPhonePasswordConfirm('');
       setEditing(null);
       setStatusSuccess('Mobile number updated and saved.');
       notify('Mobile number updated.', 'success');
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+      if (isPhoneOnlyAccount) {
+        setStatusError(
+          err instanceof Error
+            ? err.message.replace(/^Firebase:\s*/i, '')
+            : 'Unable to update mobile number. Check your current password.'
+        );
+      } else {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+      }
     } finally {
       setSaving(false);
     }
@@ -413,7 +439,9 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
         </div>
         <div className="min-w-0">
           <h2 className="text-lg font-bold text-slate-900 truncate">{profile.displayName}</h2>
-          <p className="text-xs font-mono text-slate-600 truncate">{profile.email || user.email}</p>
+          <p className="text-xs font-mono text-slate-600 truncate">
+            {formatCustomerContact(profile.email || user.email, profile.phone)}
+          </p>
           <p className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
             Role: <span className="capitalize font-medium text-slate-700">{profile.role}</span> · Status:{' '}
@@ -557,34 +585,46 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
             )}
           </div>
           {editing === 'phone' && (
-            <div className="flex flex-wrap gap-2">
+            <div className="space-y-2.5 bg-slate-50 border border-slate-200 rounded-lg p-3">
               <input
                 type="tel"
                 value={draftPhone}
                 onChange={(e) => setDraftPhone(e.target.value)}
                 placeholder="017XXXXXXXX"
-                className="flex-1 min-w-[180px] px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg bg-white"
+                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg bg-white"
               />
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleSavePhone()}
-                className="px-4 py-2 bg-emerald-700 text-white text-xs font-semibold rounded-lg hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
-              >
-                {saving ? 'Saving...' : 'Save'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setEditing(null)}
-                className="px-3 py-2 border border-slate-300 text-xs font-medium text-slate-600 rounded-lg hover:bg-slate-50 cursor-pointer"
-              >
-                Cancel
-              </button>
+              {isPhoneOnlyAccount && (
+                <input
+                  type="password"
+                  value={phonePasswordConfirm}
+                  onChange={(e) => setPhonePasswordConfirm(e.target.value)}
+                  placeholder="Current password to confirm mobile number change"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                />
+              )}
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSavePhone()}
+                  className="px-4 py-2 bg-emerald-700 text-white text-xs font-semibold rounded-lg hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                >
+                  {saving ? 'Saving...' : 'Save'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditing(null)}
+                  className="px-3 py-2 border border-slate-300 text-xs font-medium text-slate-600 rounded-lg hover:bg-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
             </div>
           )}
         </div>
 
-        {/* Gmail Address (requires current password confirmation; no OTP) */}
+        {/* Gmail Address (shown only for legacy email-registered accounts) */}
+        {!isPhoneOnlyAccount && (
         <div className="p-4 space-y-2.5">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
@@ -613,7 +653,7 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
                 type="email"
                 value={draftEmail}
                 onChange={(e) => setDraftEmail(e.target.value)}
-                placeholder="newaddress@gmail.com"
+                placeholder="example@gmail.com"
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
               />
               <input
@@ -643,6 +683,7 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
             </div>
           )}
         </div>
+        )}
 
         {/* Permanent Delivery Location */}
         <div className="p-4 flex items-start justify-between gap-3">

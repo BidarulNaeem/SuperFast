@@ -273,8 +273,10 @@ function SuperFastShell() {
   const customerIsActive = Boolean(
     user &&
       profile &&
+      profile.role === 'customer' &&
       profile.status === 'active' &&
-      (profile.role === 'admin' || (profile.registrationComplete && isValidChainShape(profile.selectedLocation))) &&
+      profile.registrationComplete &&
+      isValidChainShape(profile.selectedLocation) &&
       selectedLocation
   );
 
@@ -378,6 +380,25 @@ function SuperFastShell() {
           (!authReady ? (
             <div className="max-w-lg mx-auto px-4 py-20 text-center text-sm text-slate-500">
               Loading your account...
+            </div>
+          ) : user && profile && profile.role !== 'customer' ? (
+            <div className="max-w-lg mx-auto px-4 py-16 text-center space-y-4">
+              <ShoppingBag className="w-10 h-10 text-amber-600 mx-auto" />
+              <h1 className="font-display text-2xl font-bold text-slate-900">
+                {lang === 'bn' ? 'আলাদা ক্রেতা অ্যাকাউন্ট প্রয়োজন' : 'Separate Customer Account Required'}
+              </h1>
+              <p className="text-sm text-slate-600">
+                {lang === 'bn'
+                  ? `আপনি বর্তমানে একটি ${profile.role === 'admin' ? 'অ্যাডমিন' : 'রাইডার'} অ্যাকাউন্টে লগইন আছেন। ক্রেতা, রাইডার এবং অ্যাডমিন অ্যাকাউন্ট সম্পূর্ণ আলাদা। ক্রেতা পোর্টালে যেতে লগআউট করে আলাদা ক্রেতা অ্যাকাউন্ট দিয়ে লগইন করুন।`
+                  : `You are currently signed in with a ${profile.role} account. Customer, Rider, and Admin accounts are strictly separate. Sign out to use a dedicated Customer account.`}
+              </p>
+              <button
+                type="button"
+                onClick={() => void signOut()}
+                className="px-5 py-2.5 bg-slate-900 text-white text-sm font-semibold rounded-lg hover:bg-slate-800 cursor-pointer"
+              >
+                {lang === 'bn' ? 'লগআউট করুন' : 'Sign Out'}
+              </button>
             </div>
           ) : !customerIsActive || !selectedLocation ? (
             <CustomerAuthOnboarding

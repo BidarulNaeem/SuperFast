@@ -22,7 +22,12 @@ interface AuthContextValue {
   profile: UserProfile | null;
   isSuperAdmin: boolean;
   signInWithEmailPassword: (email: string, password: string) => Promise<void>;
-  registerWithEmailPassword: (email: string, password: string, displayName: string) => Promise<User>;
+  registerWithEmailPassword: (
+    email: string,
+    password: string,
+    displayName: string,
+    intendedRole?: 'customer' | 'rider'
+  ) => Promise<User>;
   changeAccountPassword: (currentPassword: string, newPassword: string) => Promise<void>;
   changeAccountEmail: (currentPassword: string, newEmail: string) => Promise<void>;
   signOut: () => Promise<void>;
@@ -129,13 +134,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const registerWithEmailPassword = async (
     email: string,
     password: string,
-    displayName: string
+    displayName: string,
+    intendedRole: 'customer' | 'rider' = 'customer'
   ): Promise<User> => {
     skipAutoCreateRef.current = true;
     try {
       const cred = await createUserWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
+      const cleanName = (displayName.trim() || email.split('@')[0] || 'User').slice(0, 120);
       if (displayName.trim()) {
-        await updateProfile(cred.user, { displayName: displayName.trim().slice(0, 120) }).catch(() => {});
+        await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
+      }
+      if (intendedRole === 'rider') {
+        const riderUserProfile: UserProfile = {
+          uid: cred.user.uid,
+          displayName: cleanName,
+          email: (cred.user.email || email.trim().toLowerCase()).slice(0, 200),
+          phone: '',
+          photoURL: '',
+          role: 'rider',
+          language: 'bn',
+          status: 'pending',
+          emailVerified: false,
+          phoneVerified: false,
+          hasHousePhoto: false,
+          hasRoadSidePhoto1: false,
+          hasRoadSidePhoto2: false,
+          registrationComplete: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        await setDoc(doc(db, 'users', cred.user.uid), riderUserProfile);
+        setProfile(riderUserProfile);
       }
       return cred.user;
     } catch (err) {

@@ -9,6 +9,7 @@ interface EmailPasswordSignInCardProps {
   icon: React.ReactNode;
   allowRegistration?: boolean;
   emailPlaceholder?: string;
+  intendedRole?: 'customer' | 'rider';
 }
 
 export const EmailPasswordSignInCard: React.FC<EmailPasswordSignInCardProps> = ({
@@ -16,7 +17,8 @@ export const EmailPasswordSignInCard: React.FC<EmailPasswordSignInCardProps> = (
   subtitle,
   icon,
   allowRegistration = false,
-  emailPlaceholder = 'you@gmail.com',
+  emailPlaceholder = 'example@gmail.com',
+  intendedRole = 'customer',
 }) => {
   const { signInWithEmailPassword, registerWithEmailPassword } = useAuth();
   const [mode, setMode] = useState<'signin' | 'register'>('signin');
@@ -55,7 +57,7 @@ export const EmailPasswordSignInCard: React.FC<EmailPasswordSignInCardProps> = (
     setBusy(true);
     try {
       if (mode === 'register' && allowRegistration) {
-        await registerWithEmailPassword(cleanEmail, password, fullName.trim());
+        await registerWithEmailPassword(cleanEmail, password, fullName.trim(), intendedRole);
       } else {
         await signInWithEmailPassword(cleanEmail, password);
       }

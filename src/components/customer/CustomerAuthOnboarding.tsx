@@ -22,12 +22,13 @@ import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { getLocationLabel, resolveLocationChain } from '../../lib/locations';
 import {
   CompressedPhotoResult,
+  formatCustomerContact,
   getPrivatePhotoPath,
   hashPhoneNumber,
   isValidBdPhone,
-  isValidGmail,
   isValidPassword,
   normalizeBdPhone,
+  phoneToAuthEmail,
 } from '../../lib/photos';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../Toast';
@@ -72,15 +73,14 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
 
   const [mode, setMode] = useState<'register' | 'signin'>('register');
 
-  // Sign-in form
-  const [loginEmail, setLoginEmail] = useState('');
+  // Sign-in form (Mobile Number + Password)
+  const [loginPhone, setLoginPhone] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginBusy, setLoginBusy] = useState(false);
 
-  // Registration form (no Gmail or Phone OTP verification required)
+  // Registration form (Phone Number only — no Gmail or OTP required)
   const [fullName, setFullName] = useState(profile?.displayName || user?.displayName || '');
   const [phone, setPhone] = useState(profile?.phone || '');
-  const [gmail, setGmail] = useState(user?.email || '');
   const [address, setAddress] = useState(profile?.residentialAddress || '');
   const [locationChain, setLocationChain] = useState<SelectedLocationChain>(
     profile?.selectedLocation || EMPTY_CHAIN
@@ -106,11 +106,10 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
   useEffect(() => {
     if (user && profile) {
       if (!fullName) setFullName(profile.displayName || user.displayName || '');
-      if (!gmail && user.email) setGmail(user.email);
       if (!phone && profile.phone) setPhone(profile.phone);
       if (!address && profile.residentialAddress) setAddress(profile.residentialAddress);
     }
-  }, [user, profile, fullName, gmail, phone, address]);
+  }, [user, profile, fullName, phone, address]);
 
   const locationCheck = useMemo(() => {
     if (!locationChain.neighborhoodId) return null;
@@ -129,7 +128,7 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
         <AlertTriangle className="w-10 h-10 text-red-600 mx-auto" />
         <h1 className="font-display text-2xl font-bold text-slate-900">Account Suspended</h1>
         <p className="text-sm text-slate-600">
-          Your customer account ({user.email}) is currently suspended by the Super Admin. Contact support for assistance.
+          Your customer account ({formatCustomerContact(user.email, profile.phone) || 'this account'}) is currently suspended by the Super Admin. Contact support for assistance.
         </p>
         <button
           type="button"
@@ -145,16 +144,17 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
   const handleSignInSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
+    const normalizedPhone = normalizeBdPhone(loginPhone);
+    if (!normalizedPhone) {
+      setFormError('সঠিক বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।');
+      return;
+    }
     setLoginBusy(true);
     try {
-      await signInWithEmailPassword(loginEmail, loginPassword);
+      await signInWithEmailPassword(phoneToAuthEmail(normalizedPhone), loginPassword);
       notify('সফলভাবে লগইন হয়েছে।', 'success');
-    } catch (err) {
-      setFormError(
-        err instanceof Error
-          ? err.message.replace(/^Firebase:\s*/i, '')
-          : 'লগইন করা যায়নি। আপনার জিমেইল ও পাসওয়ার্ড যাচাই করুন।'
-      );
+    } catch {
+      setFormError('লগইন করা যায়নি। আপনার মোবাইল নম্বর ও পাসওয়ার্ড যাচাই করুন।');
     } finally {
       setLoginBusy(false);
     }
@@ -165,7 +165,6 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
     setFormError('');
 
     const cleanName = fullName.trim();
-    const cleanGmail = gmail.trim().toLowerCase();
     const cleanAddr = address.trim();
     const normalizedPhone = normalizeBdPhone(phone);
 
@@ -175,10 +174,6 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
     }
     if (!isValidBdPhone(phone) || !normalizedPhone) {
       setFormError('সঠিক বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX বা +88017XXXXXXXX)।');
-      return;
-    }
-    if (!isValidGmail(cleanGmail)) {
-      setFormError('একটি সঠিক @gmail.com ঠিকানা দিন।');
       return;
     }
     if (cleanAddr.length < 6) {
@@ -214,9 +209,10 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
     setSubmitting(true);
     setUploadProgress({ house: 10, road1: 10, road2: 10 });
     try {
+      const authEmail = phoneToAuthEmail(normalizedPhone);
       let targetUser = user;
       if (!isCompletingPendingUser) {
-        targetUser = await registerWithEmailPassword(cleanGmail, password, cleanName);
+        targetUser = await registerWithEmailPassword(authEmail, password, cleanName);
       }
 
       if (!targetUser) {
@@ -284,7 +280,7 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
       const updatedProfile: UserProfile = {
         uid: targetUser.uid,
         displayName: cleanName.slice(0, 120),
-        email: (targetUser.email || cleanGmail).slice(0, 200),
+        email: (targetUser.email || authEmail).slice(0, 200),
         phone: normalizedPhone,
         normalizedPhone,
         photoURL: '',
@@ -295,7 +291,7 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
         selectedLocation: locationChain,
         locationLabel: locLabel.slice(0, 200),
         locationConfirmedAt: serverTimestamp(),
-        // Honest contact storage: neither Gmail nor mobile number is falsely marked verified
+        // Honest contact storage: phone number is not falsely marked verified
         emailVerified: false,
         phoneVerified: false,
         housePhotoUrl: housePath,
@@ -322,7 +318,7 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
     } catch (err) {
       setUploadProgress({ house: null, road1: null, road2: null });
       if (err instanceof Error && err.message.includes('email-already-in-use')) {
-        setFormError('এই জিমেইল ঠিকানাটি ইতিমধ্যে নিবন্ধিত আছে। লগইন ট্যাবে গিয়ে সাইন ইন করুন।');
+        setFormError('এই মোবাইল নম্বরটি ইতিমধ্যে নিবন্ধিত আছে। লগইন ট্যাবে গিয়ে সাইন ইন করুন।');
       } else {
         handleFirestoreError(err, OperationType.WRITE, `customer-registration/${user?.uid || 'new'}`);
       }
@@ -392,24 +388,26 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
         <div className="max-w-md border border-slate-200 rounded-xl p-6 bg-white space-y-5 shadow-xs">
           <form onSubmit={handleSignInSubmit} className="space-y-4">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Gmail Address</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                মোবাইল নম্বর (Mobile Number)
+              </label>
               <input
-                type="email"
+                type="tel"
                 required
-                value={loginEmail}
-                onChange={(e) => setLoginEmail(e.target.value)}
-                placeholder="you@gmail.com"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                value={loginPhone}
+                onChange={(e) => setLoginPhone(e.target.value)}
+                placeholder="017XXXXXXXX"
+                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Password</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">পাসওয়ার্ড (Password)</label>
               <input
                 type="password"
                 required
                 value={loginPassword}
                 onChange={(e) => setLoginPassword(e.target.value)}
-                placeholder="Your password"
+                placeholder="আপনার পাসওয়ার্ড"
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
               />
             </div>
@@ -425,7 +423,7 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
               disabled={loginBusy}
               className="w-full py-2.5 bg-emerald-700 text-white text-sm font-semibold rounded-lg hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
             >
-              {loginBusy ? 'Signing in...' : 'Sign In with Gmail & Password'}
+              {loginBusy ? 'লগইন হচ্ছে...' : 'মোবাইল নম্বর দিয়ে লগইন করুন'}
             </button>
           </form>
 
@@ -481,38 +479,18 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  জিমেইল ঠিকানা (Gmail Address) *
-                </label>
-                <input
-                  type="email"
-                  required
-                  disabled={isCompletingPendingUser}
-                  value={gmail}
-                  onChange={(e) => setGmail(e.target.value)}
-                  placeholder="example@gmail.com"
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-100"
-                />
-                <p className="text-[11px] text-slate-500 mt-1">
-                  আপনার দেওয়া যোগাযোগের তথ্য হিসেবে সংরক্ষিত থাকবে।
-                </p>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  সম্পূর্ণ ঠিকানা (Complete Residential Address) *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={address}
-                  onChange={(e) => setAddress(e.target.value)}
-                  placeholder="বাড়ি নং, রোড নং, তলা, কাছের ল্যান্ডমার্ক"
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                />
-              </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                সম্পূর্ণ ঠিকানা (Complete Residential Address) *
+              </label>
+              <input
+                type="text"
+                required
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                placeholder="বাড়ি নং, রোড নং, তলা, কাছের ল্যান্ডমার্ক"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
             </div>
 
             {!isCompletingPendingUser && (

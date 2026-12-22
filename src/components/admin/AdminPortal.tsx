@@ -23,6 +23,7 @@ import {
 import {
   BarChart3,
   Eye,
+  KeyRound,
   LayoutDashboard,
   Lock,
   MapPin,
@@ -53,7 +54,8 @@ import {
   TransactionLedger,
   UserProfile,
 } from '../../types';
-import { formatBDT, SUPER_ADMIN_EMAIL } from '../../lib/i18n';
+import { formatBDT } from '../../lib/i18n';
+import { formatCustomerContact, isSyntheticPhoneEmail } from '../../lib/photos';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
   BOGURA_MATIDALI_DRAFT_LOCATIONS,
@@ -104,7 +106,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   products,
   settings,
 }) => {
-  const { user, isSuperAdmin } = useAuth();
+  const { user, isSuperAdmin, changeAccountPassword, signOut } = useAuth();
   const { notify } = useToast();
 
   const [section, setSection] = useState<AdminSection>('overview');
@@ -137,6 +139,52 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   }>({ order: null, loading: false });
 
   const [draftSettings, setDraftSettings] = useState<PlatformSettings>(settings);
+  const [adminCurrentPassword, setAdminCurrentPassword] = useState('');
+  const [adminNewPassword, setAdminNewPassword] = useState('');
+  const [adminConfirmPassword, setAdminConfirmPassword] = useState('');
+  const [adminPwBusy, setAdminPwBusy] = useState(false);
+  const [adminPwError, setAdminPwError] = useState('');
+  const [adminPwSuccess, setAdminPwSuccess] = useState('');
+
+  const handleChangeAdminPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdminPwError('');
+    setAdminPwSuccess('');
+    if (!adminCurrentPassword) {
+      setAdminPwError('Enter your current password.');
+      return;
+    }
+    if (adminNewPassword.length < 8 || !/[A-Za-z]/.test(adminNewPassword) || !/\d/.test(adminNewPassword)) {
+      setAdminPwError('New password must be at least 8 characters and include letters and numbers.');
+      return;
+    }
+    if (adminNewPassword !== adminConfirmPassword) {
+      setAdminPwError('New password and Confirm Password do not match.');
+      return;
+    }
+    setAdminPwBusy(true);
+    try {
+      await changeAccountPassword(adminCurrentPassword, adminNewPassword);
+      setAdminCurrentPassword('');
+      setAdminNewPassword('');
+      setAdminConfirmPassword('');
+      setAdminPwSuccess('Admin password updated successfully.');
+      await recordAudit(
+        'admin_password_changed',
+        `users/${user?.uid || 'admin'}`,
+        'Super Admin updated account password after current password verification.'
+      );
+      notify('Admin password updated.', 'success');
+    } catch (err) {
+      setAdminPwError(
+        err instanceof Error
+          ? err.message.replace(/^Firebase:\s*/i, '')
+          : 'Could not update password. Verify your current password.'
+      );
+    } finally {
+      setAdminPwBusy(false);
+    }
+  };
 
   const handleOpenCustomerProfile = async (c: UserProfile) => {
     setSelectedCustomer(c);
@@ -156,7 +204,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       await recordAudit(
         'view_customer_private_photos',
         `customerPrivate/${c.uid}/photos`,
-        `Admin reviewed registration details & private photos for ${c.email}`
+        `Admin reviewed registration details & private photos for ${formatCustomerContact(c.email, c.phone) || c.uid}`
       );
     } catch {
       setSelectedCustomerPhotos({ loading: false });
@@ -203,7 +251,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       await recordAudit(
         'customer_account_status',
         `users/${c.uid}`,
-        `Set customer status=${status} for ${c.email}`
+        `Set customer status=${status} for ${formatCustomerContact(c.email, c.phone) || c.uid}`
       );
       notify(`${c.displayName} marked ${status}.`, 'success');
     } catch (err) {
@@ -570,20 +618,30 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       return (
         <EmailPasswordSignInCard
           title="Super Admin Portal"
-          subtitle={`Sign in with your manually configured administrator account (${SUPER_ADMIN_EMAIL}). Public Admin registration is disabled.`}
+          subtitle="Sign in with your configured administrator email and password. Public Admin registration is disabled."
           icon={<ShieldAlert className="w-5 h-5 text-emerald-700" />}
           allowRegistration={false}
-          emailPlaceholder={SUPER_ADMIN_EMAIL}
+          emailPlaceholder="example@gmail.com"
         />
       );
     }
     return (
-      <div className="max-w-lg mx-auto px-4 py-16 text-center">
-        <ShieldAlert className="w-10 h-10 text-red-600 mx-auto mb-4" />
-        <h1 className="font-display text-2xl font-bold text-slate-900 mb-2">Admin Access Required</h1>
-        <p className="text-xs font-mono text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-3 mt-4">
-          Signed in as {user.email} — Admin privileges required.
+      <div className="max-w-lg mx-auto px-4 py-16 text-center space-y-4">
+        <ShieldAlert className="w-10 h-10 text-red-600 mx-auto" />
+        <h1 className="font-display text-2xl font-bold text-slate-900">Admin Access Required</h1>
+        <p className="text-sm text-slate-600">
+          Customer, Rider, and Admin accounts are strictly separate. Sign out to log in with your administrator account.
         </p>
+        <p className="text-xs font-mono text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-3">
+          Signed in as {isSyntheticPhoneEmail(user.email) ? 'customer account' : user.email} — Admin privileges required.
+        </p>
+        <button
+          type="button"
+          onClick={() => void signOut()}
+          className="px-5 py-2.5 bg-slate-900 text-white text-sm font-semibold rounded-lg hover:bg-slate-800 cursor-pointer"
+        >
+          Sign Out
+        </button>
       </div>
     );
   }
@@ -849,7 +907,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         <tr key={c.uid}>
                           <td className="px-4 py-3">
                             <p className="font-medium text-slate-900">{c.displayName}</p>
-                            <p className="font-mono text-xs text-slate-500">{c.email}</p>
+                            <p className="font-mono text-xs text-slate-500">
+                              {formatCustomerContact(c.email, c.phone) || 'Not provided'}
+                            </p>
                           </td>
                           <td className="px-4 py-3 font-mono text-xs text-slate-700">
                             {c.phone || '—'}
@@ -1099,6 +1159,78 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           </form>
         )}
 
+        {section === 'pricing' && (
+          <form
+            onSubmit={handleChangeAdminPassword}
+            className="max-w-3xl border border-slate-200 rounded-xl p-6 bg-white space-y-4 mt-6"
+          >
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                <KeyRound className="w-5 h-5 text-emerald-700" />
+                Admin Account Settings — Change Password
+              </h2>
+              <p className="text-xs text-slate-600 mt-1">
+                Confirm your current password to set a new Super Admin password. Changes are saved securely in Firebase Authentication.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Current Password</label>
+                <input
+                  type="password"
+                  required
+                  autoComplete="current-password"
+                  value={adminCurrentPassword}
+                  onChange={(e) => setAdminCurrentPassword(e.target.value)}
+                  placeholder="Current password"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">New Password</label>
+                <input
+                  type="password"
+                  required
+                  autoComplete="new-password"
+                  value={adminNewPassword}
+                  onChange={(e) => setAdminNewPassword(e.target.value)}
+                  placeholder="Min 8 chars, letters & numbers"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Confirm New Password</label>
+                <input
+                  type="password"
+                  required
+                  autoComplete="new-password"
+                  value={adminConfirmPassword}
+                  onChange={(e) => setAdminConfirmPassword(e.target.value)}
+                  placeholder="Repeat new password"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+            {adminPwError && (
+              <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                {adminPwError}
+              </p>
+            )}
+            {adminPwSuccess && (
+              <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                {adminPwSuccess}
+              </p>
+            )}
+            <button
+              type="submit"
+              disabled={adminPwBusy}
+              className="px-5 py-2.5 bg-slate-900 text-white text-sm font-semibold rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+            >
+              {adminPwBusy ? 'Updating Password...' : 'Update Admin Password'}
+            </button>
+          </form>
+        )}
+
         {section === 'ledger' && (
           <div className="border border-slate-200 rounded-xl overflow-x-auto bg-white">
             <table className="w-full text-sm text-left">
@@ -1177,7 +1309,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-3">
               <div>
                 <h3 className="text-lg font-bold text-slate-900">{selectedCustomer.displayName}</h3>
-                <p className="text-xs font-mono text-slate-500">{selectedCustomer.email} · UID: {selectedCustomer.uid}</p>
+                <p className="text-xs font-mono text-slate-500">
+                  {formatCustomerContact(selectedCustomer.email, selectedCustomer.phone) || 'No contact'} · UID: {selectedCustomer.uid}
+                </p>
               </div>
               <button
                 type="button"
@@ -1190,7 +1324,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-slate-50 p-4 rounded-lg border border-slate-200">
               <p><strong>Phone:</strong> {selectedCustomer.phone || 'Not provided'} (user-provided)</p>
-              <p><strong>Gmail:</strong> {selectedCustomer.email || 'Not provided'} (user-provided)</p>
+              {!isSyntheticPhoneEmail(selectedCustomer.email) && selectedCustomer.email && (
+                <p><strong>Gmail:</strong> {selectedCustomer.email} (user-provided)</p>
+              )}
               <p><strong>Account Status:</strong> {selectedCustomer.status}</p>
               <p><strong>Registration Complete:</strong> {selectedCustomer.registrationComplete ? 'Yes' : 'Incomplete'}</p>
               <p className="sm:col-span-2"><strong>Permanent Location:</strong> {selectedCustomer.locationLabel || 'Not selected'}</p>

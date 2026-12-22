@@ -32,6 +32,24 @@ export function isValidBdPhone(raw: string): boolean {
   return normalizeBdPhone(raw).length > 0;
 }
 
+export const PHONE_AUTH_EMAIL_DOMAIN = 'phone.superfast.app';
+
+/** Maps a normalized Bangladesh phone number (+8801XXXXXXXXX) to an internal Firebase Auth identifier. */
+export function phoneToAuthEmail(normalizedPhone: string): string {
+  const digits = normalizedPhone.replace(/\D/g, '');
+  return `${digits}@${PHONE_AUTH_EMAIL_DOMAIN}`;
+}
+
+export function isSyntheticPhoneEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return email.trim().toLowerCase().endsWith(`@${PHONE_AUTH_EMAIL_DOMAIN}`);
+}
+
+export function formatCustomerContact(email?: string | null, phone?: string | null): string {
+  if (email && !isSyntheticPhoneEmail(email)) return email;
+  return phone || '';
+}
+
 export function isValidPassword(password: string): boolean {
   return password.length >= 8 && /[A-Za-z]/.test(password) && /\d/.test(password);
 }
