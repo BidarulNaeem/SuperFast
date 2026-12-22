@@ -8,7 +8,7 @@ import {
   SelectedLocationChain,
   Shop,
 } from '../../types';
-import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { adminDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { formatBDT, formatKg } from '../../lib/i18n';
 import { getLocationLabel } from '../../lib/locations';
 import { GENERATED_IMAGES } from '../../lib/seedData';

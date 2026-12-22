@@ -18,7 +18,7 @@ import {
   SelectedLocationChain,
   UserProfile,
 } from '../../types';
-import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { customerDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { getLocationLabel, resolveLocationChain } from '../../lib/locations';
 import {
   CompressedPhotoResult,

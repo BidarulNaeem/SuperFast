@@ -12,7 +12,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { Check, CheckCheck, Lock, MessageSquare, Send, X } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { handleFirestoreError, OperationType } from '../lib/firebase';
 import { ChatMessage, Order } from '../types';
 import { useAuth } from '../context/AuthContext';
 
@@ -31,7 +31,7 @@ export const OrderChatModal: React.FC<OrderChatModalProps> = ({
   onClose,
   readOnlyMonitor = false,
 }) => {
-  const { user, profile } = useAuth();
+  const { user, profile, db } = useAuth();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);

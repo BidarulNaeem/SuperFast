@@ -8,7 +8,7 @@ import {
   Order,
   Shop,
 } from '../../types';
-import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { adminDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
   LOCATION_TYPE_LABELS,
   PARENT_TYPE_BY_CHILD,

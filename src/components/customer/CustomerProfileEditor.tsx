@@ -27,7 +27,7 @@ import {
   LocationNode,
   SelectedLocationChain,
 } from '../../types';
-import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { customerDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
   compressPrivateImage,
   formatBytes,

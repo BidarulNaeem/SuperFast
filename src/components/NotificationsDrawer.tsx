@@ -9,7 +9,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { Bell, Check, X } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { handleFirestoreError, OperationType } from '../lib/firebase';
 import { AppNotification } from '../types';
 import { useAuth } from '../context/AuthContext';
 
@@ -24,7 +24,7 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
   onClose,
   onSelectOrderNotification,
 }) => {
-  const { user, authReady } = useAuth();
+  const { user, authReady, db } = useAuth();
   const [items, setItems] = useState<AppNotification[]>([]);
 
   useEffect(() => {

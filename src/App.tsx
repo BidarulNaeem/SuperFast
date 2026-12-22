@@ -25,10 +25,10 @@ import {
   Shop,
 } from './types';
 import { COPY } from './lib/i18n';
-import { db } from './lib/firebase';
+import { customerDb as db } from './lib/firebase';
 import { getLocationLabel, resolveLocationChain } from './lib/locations';
 import { DEFAULT_PLATFORM_SETTINGS } from './lib/pricing';
-import { AuthProvider, useAuth } from './context/AuthContext';
+import { AuthProvider, PortalAuthScope, usePortalAuth } from './context/AuthContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ToastProvider } from './components/Toast';
 import { SuperFastLogo } from './components/Logo';
@@ -53,7 +53,10 @@ function isValidChainShape(raw: unknown): raw is SelectedLocationChain {
 }
 
 function SuperFastShell() {
-  const { user, profile, authReady, setProfileState, signOut, updateLanguagePreference } = useAuth();
+  const [portal, setPortal] = useState<PortalView>('customer');
+  const customerAuthState = usePortalAuth('customer');
+  const activeAuth = usePortalAuth(portal);
+  const { user, profile, authReady, setProfileState, updateLanguagePreference } = customerAuthState;
   const [lang, setLang] = useState<AppLang>(() => {
     try {
       return localStorage.getItem('superfast_lang') === 'en' ? 'en' : 'bn';
@@ -61,7 +64,6 @@ function SuperFastShell() {
       return 'bn';
     }
   });
-  const [portal, setPortal] = useState<PortalView>('customer');
 
   // Strictly Firestore-backed state (zero fake shops, riders, or customers)
   const [locations, setLocations] = useState<LocationNode[]>([]);
@@ -333,10 +335,10 @@ function SuperFastShell() {
                 </span>
               </button>
             )}
-            {user ? (
+            {activeAuth.user ? (
               <button
                 type="button"
-                onClick={() => void signOut()}
+                onClick={() => void activeAuth.signOut()}
                 className="px-4 py-2 text-xs font-semibold text-slate-800 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {t.signOut}
@@ -344,7 +346,7 @@ function SuperFastShell() {
             ) : (
               <button
                 type="button"
-                onClick={() => setPortal('customer')}
+                onClick={() => setPortal(portal)}
                 className="px-4 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {t.signIn}
@@ -376,75 +378,63 @@ function SuperFastShell() {
       </header>
 
       <div className="flex-1">
-        {portal === 'customer' &&
-          (!authReady ? (
-            <div className="max-w-lg mx-auto px-4 py-20 text-center text-sm text-slate-500">
-              Loading your account...
-            </div>
-          ) : user && profile && profile.role !== 'customer' ? (
-            <div className="max-w-lg mx-auto px-4 py-16 text-center space-y-4">
-              <ShoppingBag className="w-10 h-10 text-amber-600 mx-auto" />
-              <h1 className="font-display text-2xl font-bold text-slate-900">
-                {lang === 'bn' ? 'আলাদা ক্রেতা অ্যাকাউন্ট প্রয়োজন' : 'Separate Customer Account Required'}
-              </h1>
-              <p className="text-sm text-slate-600">
-                {lang === 'bn'
-                  ? `আপনি বর্তমানে একটি ${profile.role === 'admin' ? 'অ্যাডমিন' : 'রাইডার'} অ্যাকাউন্টে লগইন আছেন। ক্রেতা, রাইডার এবং অ্যাডমিন অ্যাকাউন্ট সম্পূর্ণ আলাদা। ক্রেতা পোর্টালে যেতে লগআউট করে আলাদা ক্রেতা অ্যাকাউন্ট দিয়ে লগইন করুন।`
-                  : `You are currently signed in with a ${profile.role} account. Customer, Rider, and Admin accounts are strictly separate. Sign out to use a dedicated Customer account.`}
-              </p>
-              <button
-                type="button"
-                onClick={() => void signOut()}
-                className="px-5 py-2.5 bg-slate-900 text-white text-sm font-semibold rounded-lg hover:bg-slate-800 cursor-pointer"
-              >
-                {lang === 'bn' ? 'লগআউট করুন' : 'Sign Out'}
-              </button>
-            </div>
-          ) : !customerIsActive || !selectedLocation ? (
-            <CustomerAuthOnboarding
-              lang={lang}
-              locations={locations}
-              locationsLoading={locationsLoading}
-              onCompleted={(chain) => persistSelectedLocation(chain)}
-              onOpenAdminPortal={() => setPortal('admin')}
-            />
-          ) : (
-            <CustomerPortal
-              lang={lang}
-              locations={locations}
-              selectedLocation={selectedLocation}
-              shops={shops}
-              products={products}
-              publicRiders={publicRiders}
-              settings={settings}
-              onChangeLocation={(chain) => persistSelectedLocation(chain)}
-              onResetLocation={() => {}}
-              cartOpen={cartOpen}
-              setCartOpen={setCartOpen}
-              cart={cart}
-              setCart={setCart}
-              activeTab={customerTab}
-              setActiveTab={setCustomerTab}
-            />
-          ))}
+        {portal === 'customer' && (
+          <PortalAuthScope portal="customer">
+            {!authReady ? (
+              <div className="max-w-lg mx-auto px-4 py-20 text-center text-sm text-slate-500">
+                Loading your account...
+              </div>
+            ) : !customerIsActive || !selectedLocation ? (
+              <CustomerAuthOnboarding
+                lang={lang}
+                locations={locations}
+                locationsLoading={locationsLoading}
+                onCompleted={(chain) => persistSelectedLocation(chain)}
+                onOpenAdminPortal={() => setPortal('admin')}
+              />
+            ) : (
+              <CustomerPortal
+                lang={lang}
+                locations={locations}
+                selectedLocation={selectedLocation}
+                shops={shops}
+                products={products}
+                publicRiders={publicRiders}
+                settings={settings}
+                onChangeLocation={(chain) => persistSelectedLocation(chain)}
+                onResetLocation={() => {}}
+                cartOpen={cartOpen}
+                setCartOpen={setCartOpen}
+                cart={cart}
+                setCart={setCart}
+                activeTab={customerTab}
+                setActiveTab={setCustomerTab}
+              />
+            )}
+          </PortalAuthScope>
+        )}
 
         {portal === 'rider' && (
-          <RiderPortal
-            lang={lang}
-            locations={locations}
-            focusOrderId={focusRiderOrderId}
-            onClearFocusOrder={() => setFocusRiderOrderId(null)}
-          />
+          <PortalAuthScope portal="rider">
+            <RiderPortal
+              lang={lang}
+              locations={locations}
+              focusOrderId={focusRiderOrderId}
+              onClearFocusOrder={() => setFocusRiderOrderId(null)}
+            />
+          </PortalAuthScope>
         )}
 
         {portal === 'admin' && (
-          <AdminPortal
-            locations={locations}
-            categories={categories}
-            shops={shops}
-            products={products}
-            settings={settings}
-          />
+          <PortalAuthScope portal="admin">
+            <AdminPortal
+              locations={locations}
+              categories={categories}
+              shops={shops}
+              products={products}
+              settings={settings}
+            />
+          </PortalAuthScope>
         )}
       </div>
 
@@ -484,11 +474,13 @@ function SuperFastShell() {
         </div>
       </footer>
 
-      <NotificationsDrawer
-        open={notifOpen}
-        onClose={() => setNotifOpen(false)}
-        onSelectOrderNotification={handleSelectOrderNotification}
-      />
+      <PortalAuthScope portal={portal}>
+        <NotificationsDrawer
+          open={notifOpen}
+          onClose={() => setNotifOpen(false)}
+          onSelectOrderNotification={handleSelectOrderNotification}
+        />
+      </PortalAuthScope>
     </div>
   );
 }

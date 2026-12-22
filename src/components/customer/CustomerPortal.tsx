@@ -44,7 +44,7 @@ import {
   Shop,
 } from '../../types';
 import { COPY, formatBDT, formatKg } from '../../lib/i18n';
-import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { customerDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
   calculateOrderPricingServer,
   calculateReturnPricingServer,

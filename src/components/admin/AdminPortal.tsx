@@ -56,7 +56,7 @@ import {
 } from '../../types';
 import { formatBDT } from '../../lib/i18n';
 import { formatCustomerContact, isSyntheticPhoneEmail } from '../../lib/photos';
-import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { adminDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
   BOGURA_MATIDALI_DRAFT_LOCATIONS,
   DEFAULT_CATEGORIES_TEMPLATE,
@@ -106,7 +106,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   products,
   settings,
 }) => {
-  const { user, isSuperAdmin, changeAccountPassword, signOut } = useAuth();
+  const { user, isSuperAdmin, changeAccountPassword } = useAuth();
   const { notify } = useToast();
 
   const [section, setSection] = useState<AdminSection>('overview');
@@ -614,35 +614,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   };
 
   if (!user || !isSuperAdmin) {
-    if (!user) {
-      return (
-        <EmailPasswordSignInCard
-          title="Super Admin Portal"
-          subtitle="Sign in with your configured administrator email and password. Public Admin registration is disabled."
-          icon={<ShieldAlert className="w-5 h-5 text-emerald-700" />}
-          allowRegistration={false}
-          emailPlaceholder="example@gmail.com"
-        />
-      );
-    }
     return (
-      <div className="max-w-lg mx-auto px-4 py-16 text-center space-y-4">
-        <ShieldAlert className="w-10 h-10 text-red-600 mx-auto" />
-        <h1 className="font-display text-2xl font-bold text-slate-900">Admin Access Required</h1>
-        <p className="text-sm text-slate-600">
-          Customer, Rider, and Admin accounts are strictly separate. Sign out to log in with your administrator account.
-        </p>
-        <p className="text-xs font-mono text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-3">
-          Signed in as {isSyntheticPhoneEmail(user.email) ? 'customer account' : user.email} — Admin privileges required.
-        </p>
-        <button
-          type="button"
-          onClick={() => void signOut()}
-          className="px-5 py-2.5 bg-slate-900 text-white text-sm font-semibold rounded-lg hover:bg-slate-800 cursor-pointer"
-        >
-          Sign Out
-        </button>
-      </div>
+      <EmailPasswordSignInCard
+        title="Super Admin Portal"
+        subtitle="Sign in with your configured administrator email and password. Public Admin registration is disabled."
+        icon={<ShieldAlert className="w-5 h-5 text-emerald-700" />}
+        allowRegistration={false}
+        emailPlaceholder="example@gmail.com"
+      />
     );
   }
 
