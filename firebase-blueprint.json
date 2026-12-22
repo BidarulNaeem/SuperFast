@@ -1,0 +1,297 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Core authenticated user record linking Firebase Auth UID to role (customer, rider, admin) and optional persisted manual location chain.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "normalizedPhone": { "type": "string", "maxLength": 30 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "residentialAddress": { "type": "string", "maxLength": 300 },
+        "role": { "type": "string", "enum": ["customer", "rider", "admin"] },
+        "language": { "type": "string", "enum": ["bn", "en"] },
+        "status": { "type": "string", "enum": ["active", "pending", "suspended"] },
+        "selectedLocation": { "type": "object" },
+        "locationLabel": { "type": "string", "maxLength": 200 },
+        "locationConfirmedAt": { "type": "string", "format": "date-time" },
+        "emailVerified": { "type": "boolean" },
+        "phoneVerified": { "type": "boolean" },
+        "hasProfilePhoto": { "type": "boolean" },
+        "hasHousePhoto": { "type": "boolean" },
+        "hasRoadPhoto": { "type": "boolean" },
+        "registrationComplete": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "role", "status", "createdAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Trusted admin allowlist marker document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email"]
+    },
+    "LocationNode": {
+      "title": "LocationNode",
+      "description": "Unified Admin-managed 6-level hierarchical manual location node (country -> division -> district -> upazila -> union_village -> neighborhood).",
+      "type": "object",
+      "properties": {
+        "locationId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "nameBn": { "type": "string", "maxLength": 120 },
+        "type": { "type": "string", "enum": ["country", "division", "district", "upazila", "union_village", "neighborhood"] },
+        "parentId": { "type": ["string", "null"], "maxLength": 64 },
+        "countryId": { "type": "string", "maxLength": 64 },
+        "divisionId": { "type": "string", "maxLength": 64 },
+        "districtId": { "type": "string", "maxLength": 64 },
+        "upazilaId": { "type": "string", "maxLength": 64 },
+        "unionVillageId": { "type": "string", "maxLength": 64 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["locationId", "name", "type", "parentId", "isActive"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Admin-managed shop/product category.",
+      "type": "object",
+      "properties": {
+        "categoryId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 80 },
+        "nameBn": { "type": "string", "maxLength": 80 },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["categoryId", "name", "isActive"]
+    },
+    "Shop": {
+      "title": "Shop",
+      "description": "Centrally Admin-managed storefront assigned to an exact leaf Neighborhood/Mohalla location.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "maxLength": 128 },
+        "managedByAdminId": { "type": "string", "maxLength": 128 },
+        "countryId": { "type": "string", "maxLength": 64 },
+        "divisionId": { "type": "string", "maxLength": 64 },
+        "districtId": { "type": "string", "maxLength": 64 },
+        "upazilaId": { "type": "string", "maxLength": 64 },
+        "unionVillageId": { "type": "string", "maxLength": 64 },
+        "neighborhoodId": { "type": "string", "maxLength": 64 },
+        "locationId": { "type": "string", "maxLength": 64 },
+        "locationLabel": { "type": "string", "maxLength": 200 },
+        "name": { "type": "string", "maxLength": 120 },
+        "nameBn": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 60 },
+        "address": { "type": "string", "maxLength": 240 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "openingHours": { "type": "string", "maxLength": 100 },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "rating": { "type": "number" },
+        "etaMinutes": { "type": "number" },
+        "isFeatured": { "type": "boolean" },
+        "isAvailable": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "districtId", "upazilaId", "unionVillageId", "neighborhoodId", "locationId", "name", "category", "address", "isAvailable", "isActive"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Admin-managed shop inventory item with registered weight in kg.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "maxLength": 128 },
+        "shopId": { "type": "string", "maxLength": 128 },
+        "locationId": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 140 },
+        "nameBn": { "type": "string", "maxLength": 140 },
+        "category": { "type": "string", "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 600 },
+        "price": { "type": "number" },
+        "discountPercent": { "type": "number" },
+        "unit": { "type": "string", "maxLength": 40 },
+        "weightKg": { "type": "number" },
+        "stock": { "type": "number" },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "isPopular": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "shopId", "locationId", "name", "category", "price", "unit", "weightKg", "stock", "isActive"]
+    },
+    "DeliveryPersonnel": {
+      "title": "DeliveryPersonnel",
+      "description": "Delivery rider profile with Admin-assigned authorized locations.",
+      "type": "object",
+      "properties": {
+        "riderId": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "email": { "type": "string", "maxLength": 200 },
+        "locationId": { "type": "string", "maxLength": 64 },
+        "assignedLocationIds": { "type": "array" },
+        "vehicleType": { "type": "string", "enum": ["bicycle", "motorbike", "van", "ebike"] },
+        "presentAddress": { "type": "string", "maxLength": 240 },
+        "emergencyContact": { "type": "string", "maxLength": 80 },
+        "nidLastFour": { "type": "string", "maxLength": 20 },
+        "approvalStatus": { "type": "string", "enum": ["pending", "approved", "suspended"] },
+        "isOnline": { "type": "boolean" },
+        "rating": { "type": "number" },
+        "completedDeliveries": { "type": "number" },
+        "totalEarnings": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["riderId", "uid", "fullName", "phone", "locationId", "assignedLocationIds", "vehicleType", "approvalStatus", "isOnline"]
+    },
+    "PublicRiderDispatch": {
+      "title": "PublicRiderDispatch",
+      "description": "Admin-synced non-PII rider dispatch directory enabling safe targeted order notifications.",
+      "type": "object",
+      "properties": {
+        "riderId": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "assignedLocationIds": { "type": "array" },
+        "approvalStatus": { "type": "string", "enum": ["approved", "suspended"] },
+        "isOnline": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["riderId", "displayName", "assignedLocationIds", "approvalStatus", "isOnline"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Single-shop order scoped to a manual location. Contains NO customer phone, NO full street address, and NO delivery OTP.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 128 },
+        "parentCheckoutId": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "shopId": { "type": "string", "maxLength": 128 },
+        "shopName": { "type": "string", "maxLength": 120 },
+        "shopAddress": { "type": "string", "maxLength": 240 },
+        "districtId": { "type": "string", "maxLength": 64 },
+        "upazilaId": { "type": "string", "maxLength": 64 },
+        "unionVillageId": { "type": "string", "maxLength": 64 },
+        "neighborhoodId": { "type": "string", "maxLength": 64 },
+        "locationId": { "type": "string", "maxLength": 64 },
+        "locationLabel": { "type": "string", "maxLength": 200 },
+        "riderId": { "type": "string", "maxLength": 128 },
+        "riderName": { "type": "string", "maxLength": 120 },
+        "riderPhone": { "type": "string", "maxLength": 30 },
+        "riderVehicle": { "type": "string", "maxLength": 60 },
+        "ignoredByRiderIds": { "type": "array" },
+        "items": { "type": "array" },
+        "totalWeightKg": { "type": "number" },
+        "subtotal": { "type": "number" },
+        "deliveryCharge": { "type": "number" },
+        "riderAllocation": { "type": "number" },
+        "platformFee": { "type": "number" },
+        "statutoryTax": { "type": "number" },
+        "finalAmount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cod", "bkash", "nagad"] },
+        "paymentStatus": { "type": "string", "enum": ["pending", "collected", "refunded", "awaiting_gateway"] },
+        "status": { "type": "string" },
+        "cancelReason": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "customerId", "shopId", "districtId", "upazilaId", "unionVillageId", "neighborhoodId", "locationId", "ignoredByRiderIds", "status", "subtotal", "deliveryCharge", "riderAllocation", "platformFee", "statutoryTax", "finalAmount", "totalWeightKg", "paymentMethod", "paymentStatus"]
+    },
+    "OrderPrivateContact": {
+      "title": "OrderPrivateContact",
+      "description": "Isolated customer PII readable ONLY by the customer, currently assigned rider, or Admin.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 30 },
+        "deliveryAddress": { "type": "string", "maxLength": 300 },
+        "deliveryInstructions": { "type": "string", "maxLength": 300 }
+      },
+      "required": ["orderId", "customerId", "customerName", "customerPhone", "deliveryAddress"]
+    },
+    "OrderOtpSecret": {
+      "title": "OrderOtpSecret",
+      "description": "Isolated 4-digit delivery verification OTP readable ONLY by the customer, currently assigned rider, or Admin.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "otp": { "type": "string", "minLength": 4, "maxLength": 4 }
+      },
+      "required": ["orderId", "customerId", "otp"]
+    },
+    "CustomerPrivatePhoto": {
+      "title": "CustomerPrivatePhoto",
+      "description": "Private Canvas-compressed JPEG/PNG/WebP data URL stored inside owner+Admin-only vault (profile, house, road). Never exposed via public URL.",
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "string", "maxLength": 128 },
+        "category": { "type": "string", "enum": ["profile", "house", "road"] },
+        "dataUrl": { "type": "string", "maxLength": 400000 },
+        "mimeType": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp"] },
+        "sizeBytes": { "type": "number", "maximum": 350000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["customerId", "category", "dataUrl", "mimeType", "sizeBytes"]
+    },
+    "OrderDeliveryPhotos": {
+      "title": "OrderDeliveryPhotos",
+      "description": "Snapshot of customer house and road photos copied at checkout for delivery identification; readable ONLY by customer, currently assigned rider, or Admin.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "housePhotoDataUrl": { "type": "string", "maxLength": 400000 },
+        "roadPhotoDataUrl": { "type": "string", "maxLength": 400000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "customerId", "housePhotoDataUrl", "roadPhotoDataUrl"]
+    },
+    "PhoneRegistry": {
+      "title": "PhoneRegistry",
+      "description": "SHA-256 hash registry preventing duplicate phone numbers without allowing phone enumeration.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/User" }, "description": "User profiles (owner or admin only)." },
+    "/admins/{adminId}": { "schema": { "$ref": "#/entities/AdminMarker" }, "description": "Trusted admin allowlist markers." },
+    "/customerPrivate/{customerId}/photos/{photoCategory}": { "schema": { "$ref": "#/entities/CustomerPrivatePhoto" }, "description": "Private customer verification photos (profile, house, road) readable only by owner and Super Admin." },
+    "/phoneRegistry/{phoneHash}": { "schema": { "$ref": "#/entities/PhoneRegistry" }, "description": "SHA-256 phone uniqueness registry (no list/enumeration)." },
+    "/locations/{locationId}": { "schema": { "$ref": "#/entities/LocationNode" }, "description": "Unified 6-level hierarchical manual locations." },
+    "/categories/{categoryId}": { "schema": { "$ref": "#/entities/Category" }, "description": "Admin-managed product/shop categories." },
+    "/shops/{shopId}": { "schema": { "$ref": "#/entities/Shop" }, "description": "Admin-managed local shops assigned to manual locations." },
+    "/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Admin-managed product catalog." },
+    "/deliveryPersonnel/{riderId}": { "schema": { "$ref": "#/entities/DeliveryPersonnel" }, "description": "Riders with Admin-assigned location IDs." },
+    "/publicRiders/{riderId}": { "schema": { "$ref": "#/entities/PublicRiderDispatch" }, "description": "Non-PII rider dispatch directory synced by Admin." },
+    "/orders/{orderId}": { "schema": { "$ref": "#/entities/Order" }, "description": "Location-validated orders without PII or OTP." },
+    "/orders/{orderId}/private/contact": { "schema": { "$ref": "#/entities/OrderPrivateContact" }, "description": "Customer contact PII isolated to participants." },
+    "/orders/{orderId}/private/deliveryPhotos": { "schema": { "$ref": "#/entities/OrderDeliveryPhotos" }, "description": "House and road delivery photo snapshot isolated to participants." },
+    "/orders/{orderId}/security/otp": { "schema": { "$ref": "#/entities/OrderOtpSecret" }, "description": "4-digit delivery OTP isolated to participants." },
+    "/conversations/{orderId}/messages/{messageId}": { "schema": "ChatMessage", "description": "Customer-Rider real-time chat with readBy and auto-lock on closure." },
+    "/notifications/{notificationId}": { "schema": "Notification", "description": "User-scoped and targeted order dispatch notifications." },
+    "/returns/{returnId}": { "schema": "ReturnRequest", "description": "Weight-based full and partial return requests (0-30kg=20, 30-60kg=40, 60-80kg=50, >80kg=80; fault=0; return fee separate from product refund)." },
+    "/transactions/{txId}": { "schema": "TransactionLedger", "description": "Immutable financial transaction ledger." },
+    "/platformSettings/{settingsId}": { "schema": "PlatformSettings", "description": "Global delivery pricing weight tiers and tax settings." },
+    "/addresses/{addressId}": { "schema": "SavedAddress", "description": "Customer saved manual addresses." },
+    "/auditLogs/{logId}": { "schema": "AuditLog", "description": "Immutable admin audit log." }
+  }
+}

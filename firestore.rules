@@ -1,0 +1,750 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ─── Global Helper Primitives ─────────────────────────────────────────
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isSafeImageUrl(url) {
+      return url is string && url.size() <= 500 && (
+        url.size() == 0 ||
+        url.matches('^https://.*') ||
+        url.matches('^http://.*') ||
+        url.matches('^/.*')
+      );
+    }
+
+    // Super Admin ONLY (verified email OR trusted /admins/{uid} allowlist marker)
+    function isAdmin() {
+      return isSignedIn() && (
+        (isVerified() && request.auth.token.email == 'naeem62.official@gmail.com') ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isApprovedRider() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/deliveryPersonnel/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/deliveryPersonnel/$(request.auth.uid)).data.approvalStatus == 'approved';
+    }
+
+    function isRiderAssignedToLocation(locId) {
+      return isApprovedRider() && (
+        get(/databases/$(database)/documents/deliveryPersonnel/$(request.auth.uid)).data.locationId == locId ||
+        (
+          get(/databases/$(database)/documents/deliveryPersonnel/$(request.auth.uid)).data.assignedLocationIds is list &&
+          locId in get(/databases/$(database)/documents/deliveryPersonnel/$(request.auth.uid)).data.assignedLocationIds
+        )
+      );
+    }
+
+    function isOrderParticipant(orderId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/orders/$(orderId)) && (
+          get(/databases/$(database)/documents/orders/$(orderId)).data.customerId == request.auth.uid ||
+          get(/databases/$(database)/documents/orders/$(orderId)).data.riderId == request.auth.uid ||
+          isAdmin()
+        );
+    }
+
+    function isOrderActiveForChat(orderId) {
+      return exists(/databases/$(database)/documents/orders/$(orderId)) &&
+        get(/databases/$(database)/documents/orders/$(orderId)).data.status in [
+          'Accepted', 'Shopping / Preparing', 'Picked Up', 'On The Way'
+        ];
+    }
+
+    function isActiveLocation(locId) {
+      return locId is string && locId.size() >= 1 &&
+        exists(/databases/$(database)/documents/locations/$(locId)) &&
+        get(/databases/$(database)/documents/locations/$(locId)).data.isActive == true;
+    }
+
+    // ─── Entity Validation Helpers ────────────────────────────────────────
+    function isValidUser(data) {
+      return data.uid is string && data.uid.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.email is string && data.email.size() <= 200 &&
+        data.role in ['customer', 'rider', 'admin'] &&
+        data.status in ['active', 'pending', 'suspended'];
+    }
+
+    function isValidLocation(data) {
+      return data.locationId is string && data.locationId.size() >= 1 && data.locationId.size() <= 64 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        (!('nameBn' in data) || (data.nameBn is string && data.nameBn.size() <= 120)) &&
+        data.type in ['country', 'division', 'district', 'upazila', 'union_village', 'neighborhood'] &&
+        data.isActive is bool &&
+        (
+          (data.type == 'country' && data.parentId == null) ||
+          (
+            data.type != 'country' &&
+            data.parentId is string &&
+            data.parentId.size() >= 1 &&
+            data.parentId.size() <= 64
+          )
+        );
+    }
+
+    function isValidCategory(data) {
+      return data.categoryId is string && data.categoryId.size() <= 64 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.isActive is bool;
+    }
+
+    function isValidShop(data) {
+      return data.shopId is string && data.shopId.size() <= 128 &&
+        data.districtId is string && data.districtId.size() <= 64 &&
+        data.upazilaId is string && data.upazilaId.size() <= 64 &&
+        data.unionVillageId is string && data.unionVillageId.size() <= 64 &&
+        data.neighborhoodId is string && data.neighborhoodId.size() <= 64 &&
+        data.locationId is string && data.locationId.size() <= 64 &&
+        data.locationId == data.neighborhoodId &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.category is string && data.category.size() <= 60 &&
+        data.address is string && data.address.size() <= 240 &&
+        (!('imageUrl' in data) || isSafeImageUrl(data.imageUrl)) &&
+        data.isAvailable is bool &&
+        data.isActive is bool;
+    }
+
+    function isValidProduct(data) {
+      return data.productId is string && data.productId.size() <= 128 &&
+        data.shopId is string && data.shopId.size() <= 128 &&
+        data.locationId is string && data.locationId.size() <= 64 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+        data.category is string && data.category.size() <= 60 &&
+        data.price is number && data.price >= 0 &&
+        data.weightKg is number && data.weightKg > 0 && data.weightKg <= 500 &&
+        data.stock is number && data.stock >= 0 &&
+        data.unit is string && data.unit.size() <= 40 &&
+        (!('imageUrl' in data) || isSafeImageUrl(data.imageUrl)) &&
+        data.isActive is bool;
+    }
+
+    function isValidRider(data) {
+      return data.riderId is string && data.riderId.size() <= 128 &&
+        data.uid is string && data.uid.size() <= 128 &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+        data.phone is string && data.phone.size() <= 30 &&
+        data.locationId is string && data.locationId.size() <= 64 &&
+        data.assignedLocationIds is list && data.assignedLocationIds.size() >= 1 && data.assignedLocationIds.size() <= 20 &&
+        data.vehicleType in ['bicycle', 'motorbike', 'van', 'ebike'] &&
+        data.approvalStatus in ['pending', 'approved', 'suspended'] &&
+        data.isOnline is bool;
+    }
+
+    function isValidPublicRider(data) {
+      return data.riderId is string && data.riderId.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.assignedLocationIds is list && data.assignedLocationIds.size() >= 1 && data.assignedLocationIds.size() <= 20 &&
+        data.approvalStatus in ['approved', 'suspended'] &&
+        data.isOnline is bool;
+    }
+
+    function isValidOrder(data) {
+      return data.orderId is string && data.orderId.size() <= 128 &&
+        data.customerId is string && data.customerId.size() <= 128 &&
+        data.shopId is string && data.shopId.size() <= 128 &&
+        data.districtId is string && data.districtId.size() <= 64 &&
+        data.upazilaId is string && data.upazilaId.size() <= 64 &&
+        data.unionVillageId is string && data.unionVillageId.size() <= 64 &&
+        data.neighborhoodId is string && data.neighborhoodId.size() <= 64 &&
+        data.locationId is string && data.locationId.size() <= 64 &&
+        data.locationId == data.neighborhoodId &&
+        !('deliveryOtp' in data) &&
+        !('customerPhone' in data) &&
+        !('deliveryAddress' in data) &&
+        data.ignoredByRiderIds is list && data.ignoredByRiderIds.size() <= 100 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 100 &&
+        data.subtotal is number && data.subtotal >= 0 &&
+        data.deliveryCharge is number && data.deliveryCharge >= 0 &&
+        data.riderAllocation is number && data.riderAllocation >= 0 &&
+        data.platformFee is number && data.platformFee >= 0 &&
+        data.statutoryTax is number && data.statutoryTax >= 0 &&
+        data.finalAmount is number && data.finalAmount >= 0 &&
+        data.totalWeightKg is number && data.totalWeightKg > 0 &&
+        data.paymentMethod in ['cod', 'bkash', 'nagad'] &&
+        data.paymentStatus in ['pending', 'collected', 'refunded', 'awaiting_gateway'] &&
+        data.status in [
+          'Pending', 'Confirmed', 'Accepted',
+          'Shopping / Preparing', 'Picked Up', 'On The Way',
+          'Delivered', 'Cancelled', 'Return Requested',
+          'Return Approved', 'Returned', 'Refund Processing', 'Refunded'
+        ];
+    }
+
+    function isValidPrivateContact(data) {
+      return data.orderId is string && data.orderId.size() <= 128 &&
+        data.customerId is string && data.customerId.size() <= 128 &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120 &&
+        data.customerPhone is string && data.customerPhone.size() <= 30 &&
+        data.deliveryAddress is string && data.deliveryAddress.size() >= 3 && data.deliveryAddress.size() <= 300 &&
+        (!('deliveryInstructions' in data) || (data.deliveryInstructions is string && data.deliveryInstructions.size() <= 300));
+    }
+
+    function isValidOtpSecret(data) {
+      return data.orderId is string && data.orderId.size() <= 128 &&
+        data.customerId is string && data.customerId.size() <= 128 &&
+        data.otp is string && data.otp.size() == 4;
+    }
+
+    function isValidMessage(data) {
+      return data.messageId is string && data.messageId.size() <= 128 &&
+        data.orderId is string && data.orderId.size() <= 128 &&
+        data.senderId is string && data.senderId.size() <= 128 &&
+        data.senderRole in ['customer', 'rider', 'admin'] &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+        data.readBy is list && data.readBy.size() >= 1 && data.readBy.size() <= 10;
+    }
+
+    function isValidNotification(data) {
+      return data.notificationId is string && data.notificationId.size() <= 128 &&
+        data.recipientId is string && data.recipientId.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 400 &&
+        data.type in ['order_placed', 'order_request', 'rider_accepted', 'order_update', 'chat'] &&
+        data.isRead is bool;
+    }
+
+    function expectedReturnFeeForWeight(weightKg) {
+      return weightKg <= 30 ? 20 : (weightKg <= 60 ? 40 : (weightKg <= 80 ? 50 : 80));
+    }
+
+    function isValidReturn(data) {
+      return data.returnId is string && data.returnId.size() <= 128 &&
+        data.orderId is string && data.orderId.size() <= 128 &&
+        data.customerId is string && data.customerId.size() <= 128 &&
+        data.faultType in ['voluntary', 'damaged_item', 'wrong_item', 'delivery_issue'] &&
+        data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 500 &&
+        data.isPartialReturn is bool &&
+        data.returnedItems is list && data.returnedItems.size() >= 1 && data.returnedItems.size() <= 100 &&
+        data.returnedWeightKg is number && data.returnedWeightKg > 0 && data.returnedWeightKg <= 5000 &&
+        data.returnedSubtotal is number && data.returnedSubtotal >= 0 &&
+        data.returnTierLabel is string && data.returnTierLabel.size() >= 1 && data.returnTierLabel.size() <= 60 &&
+        data.returnFeeCharged is number &&
+        (
+          (data.faultType == 'voluntary' && data.returnFeeCharged == expectedReturnFeeForWeight(data.returnedWeightKg)) ||
+          (data.faultType != 'voluntary' && data.returnFeeCharged == 0)
+        ) &&
+        data.refundAmount is number && data.refundAmount == data.returnedSubtotal &&
+        data.status in ['Return Requested', 'Return Approved', 'Rejected', 'Returned', 'Refund Processing', 'Refunded'];
+    }
+
+    function isValidTransaction(data) {
+      return data.txId is string && data.txId.size() <= 128 &&
+        data.orderId is string && data.orderId.size() <= 128 &&
+        data.type in ['order_charge', 'refund', 'adjustment', 'rider_payout'] &&
+        data.productSubtotal is number &&
+        data.deliveryFee is number &&
+        data.platformFee is number &&
+        data.statutoryTax is number &&
+        data.riderEarnings is number &&
+        data.recordedBy is string && data.recordedBy.size() <= 128;
+    }
+
+    function isValidSettings(data) {
+      return data.settingsId is string && data.settingsId.size() <= 64 &&
+        data.weightTiers is list && data.weightTiers.size() >= 1 && data.weightTiers.size() <= 10 &&
+        (!('voluntaryReturnFee' in data) || (data.voluntaryReturnFee is number && data.voluntaryReturnFee >= 0)) &&
+        data.statutoryTaxPercent is number && data.statutoryTaxPercent >= 0 && data.statutoryTaxPercent <= 50 &&
+        data.multiShopCheckoutEnabled is bool;
+    }
+
+    function isValidAddress(data) {
+      return data.addressId is string && data.addressId.size() <= 128 &&
+        data.customerId is string && data.customerId.size() <= 128 &&
+        data.label is string && data.label.size() >= 1 && data.label.size() <= 60 &&
+        data.street is string && data.street.size() >= 3 && data.street.size() <= 240 &&
+        data.districtId is string && data.districtId.size() <= 64 &&
+        data.upazilaId is string && data.upazilaId.size() <= 64 &&
+        data.unionVillageId is string && data.unionVillageId.size() <= 64 &&
+        data.neighborhoodId is string && data.neighborhoodId.size() <= 64 &&
+        data.locationId is string && data.locationId.size() <= 64;
+    }
+
+    function isValidAuditLog(data) {
+      return data.logId is string && data.logId.size() <= 128 &&
+        data.actorId is string && data.actorId.size() <= 128 &&
+        data.action is string && data.action.size() <= 120 &&
+        data.targetPath is string && data.targetPath.size() <= 200;
+    }
+
+    function isValidPrivatePhoto(data) {
+      return data.customerId is string && data.customerId.size() <= 128 &&
+        data.category in ['profile', 'house', 'road'] &&
+        data.mimeType in ['image/jpeg', 'image/png', 'image/webp'] &&
+        data.sizeBytes is number && data.sizeBytes > 0 && data.sizeBytes <= 350000 &&
+        data.dataUrl is string && data.dataUrl.size() <= 400000 &&
+        data.dataUrl.matches('^data:image/(jpeg|png|webp);base64,.*');
+    }
+
+    function isValidDeliveryPhotos(data) {
+      return data.orderId is string && data.orderId.size() <= 128 &&
+        data.customerId is string && data.customerId.size() <= 128 &&
+        data.housePhotoDataUrl is string && data.housePhotoDataUrl.size() <= 400000 &&
+        (data.housePhotoDataUrl.size() == 0 || data.housePhotoDataUrl.matches('^data:image/(jpeg|png|webp);base64,.*')) &&
+        data.roadPhotoDataUrl is string && data.roadPhotoDataUrl.size() <= 400000 &&
+        (data.roadPhotoDataUrl.size() == 0 || data.roadPhotoDataUrl.matches('^data:image/(jpeg|png|webp);base64,.*'));
+    }
+
+    // ─── /admins ──────────────────────────────────────────────────────────
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(adminId) && isAdmin();
+    }
+
+    // ─── /users (Customer, Rider, Admin; permanent location + registration gate) ─
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isSignedIn() && isOwner(userId) &&
+        isValidUser(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        (
+          isAdmin() ||
+          (
+            incoming().role == 'customer' &&
+            incoming().phoneVerified == false &&
+            (
+              incoming().status == 'pending' ||
+              (
+                incoming().status == 'active' &&
+                incoming().registrationComplete == true &&
+                incoming().hasProfilePhoto == true &&
+                incoming().hasHousePhoto == true &&
+                incoming().hasRoadPhoto == true &&
+                incoming().selectedLocation is map &&
+                isActiveLocation(incoming().selectedLocation.neighborhoodId)
+              )
+            )
+          ) ||
+          (incoming().role == 'rider' && incoming().status == 'pending')
+        );
+      allow update: if isValidId(userId) && isSignedIn() && isValidUser(incoming()) && (
+        isAdmin() ||
+        (
+          isOwner(userId) &&
+          incoming().uid == existing().uid &&
+          incoming().role == existing().role &&
+          existing().status != 'suspended' &&
+          (!('phoneVerified' in incoming()) || incoming().phoneVerified == false || incoming().phoneVerified == existing().phoneVerified) &&
+          (!('emailVerified' in incoming()) || incoming().emailVerified == existing().emailVerified || request.auth.token.email_verified == true) &&
+          (
+            (
+              incoming().status == existing().status &&
+              (!('email' in incoming().diff(existing()).affectedKeys()) || incoming().email == request.auth.token.email) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'displayName', 'email', 'phone', 'normalizedPhone', 'photoURL', 'residentialAddress',
+                'language', 'selectedLocation', 'locationLabel', 'locationConfirmedAt',
+                'emailVerified', 'hasProfilePhoto', 'hasHousePhoto', 'hasRoadPhoto',
+                'registrationComplete', 'updatedAt'
+              ])
+            ) ||
+            (
+              existing().status == 'pending' &&
+              incoming().status == 'active' &&
+              incoming().registrationComplete == true &&
+              incoming().hasProfilePhoto == true &&
+              incoming().hasHousePhoto == true &&
+              incoming().hasRoadPhoto == true &&
+              incoming().selectedLocation is map &&
+              isActiveLocation(incoming().selectedLocation.neighborhoodId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'displayName', 'email', 'phone', 'normalizedPhone', 'photoURL', 'residentialAddress',
+                'language', 'status', 'selectedLocation', 'locationLabel', 'locationConfirmedAt',
+                'emailVerified', 'phoneVerified', 'hasProfilePhoto', 'hasHousePhoto', 'hasRoadPhoto',
+                'registrationComplete', 'updatedAt'
+              ])
+            )
+          )
+        )
+      );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // ─── /customerPrivate/{customerId}/photos/{category} (NO public URLs) ─
+    match /customerPrivate/{customerId}/photos/{photoCategory} {
+      allow get: if isValidId(customerId) && photoCategory in ['profile', 'house', 'road'] && (isOwner(customerId) || isAdmin());
+      allow list: if isValidId(customerId) && (isOwner(customerId) || isAdmin());
+      allow create, update: if isValidId(customerId) && photoCategory in ['profile', 'house', 'road'] &&
+        (isOwner(customerId) || isAdmin()) &&
+        isValidPrivatePhoto(incoming()) &&
+        incoming().customerId == customerId &&
+        incoming().category == photoCategory;
+      allow delete: if isValidId(customerId) && (isOwner(customerId) || isAdmin());
+    }
+
+    // ─── /phoneRegistry/{phoneHash} (Duplicate prevention without enumeration) ─
+    match /phoneRegistry/{phoneHash} {
+      allow get: if isSignedIn() && phoneHash.size() == 64 && phoneHash.matches('^[a-f0-9]+$');
+      allow list: if false;
+      allow create: if isSignedIn() && phoneHash.size() == 64 && phoneHash.matches('^[a-f0-9]+$') &&
+        incoming().uid == request.auth.uid &&
+        !exists(/databases/$(database)/documents/phoneRegistry/$(phoneHash));
+      allow update: if false;
+      allow delete: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+    }
+
+    // ─── /locations (Unified 6-level hierarchy, strictly Admin managed) ───
+    match /locations/{locationId} {
+      allow get: if isValidId(locationId) && (existing().isActive == true || isAdmin());
+      allow list: if existing().isActive == true || isAdmin();
+      allow create, update: if isValidId(locationId) && isAdmin() &&
+        isValidLocation(incoming()) &&
+        incoming().locationId == locationId &&
+        (
+          incoming().parentId == null ||
+          existsAfter(/databases/$(database)/documents/locations/$(incoming().parentId))
+        );
+      allow delete: if isValidId(locationId) && isAdmin();
+    }
+
+    // ─── /categories ──────────────────────────────────────────────────────
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId) && (existing().isActive == true || isAdmin());
+      allow list: if existing().isActive == true || isAdmin();
+      allow create, update: if isValidId(categoryId) && isAdmin() && isValidCategory(incoming());
+      allow delete: if isValidId(categoryId) && isAdmin();
+    }
+
+    // ─── /shops & /products (Exclusively Super Admin managed) ─────────────
+    match /shops/{shopId} {
+      allow get: if isValidId(shopId) && (existing().isActive == true || isAdmin());
+      allow list: if existing().isActive == true || isAdmin();
+      allow create, update: if isValidId(shopId) && isAdmin() && isValidShop(incoming());
+      allow delete: if isValidId(shopId) && isAdmin();
+    }
+
+    match /products/{productId} {
+      allow get: if isValidId(productId) && (existing().isActive == true || isAdmin());
+      allow list: if existing().isActive == true || isAdmin();
+      allow create, update: if isValidId(productId) && isAdmin() && isValidProduct(incoming());
+      allow delete: if isValidId(productId) && isAdmin();
+    }
+
+    // ─── /publicRiders (Non-PII dispatch directory synced by Admin) ──────
+    match /publicRiders/{riderId} {
+      allow get: if isValidId(riderId);
+      allow list: if true;
+      allow create: if isValidId(riderId) && isAdmin() && isValidPublicRider(incoming()) && incoming().riderId == riderId;
+      allow update: if isValidId(riderId) && isValidPublicRider(incoming()) && (
+        isAdmin() ||
+        (
+          isOwner(riderId) &&
+          isApprovedRider() &&
+          existing().approvalStatus == 'approved' &&
+          incoming().riderId == existing().riderId &&
+          incoming().displayName == existing().displayName &&
+          incoming().assignedLocationIds == existing().assignedLocationIds &&
+          incoming().approvalStatus == existing().approvalStatus &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['isOnline', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(riderId) && isAdmin();
+    }
+
+    // ─── /deliveryPersonnel (Multi-location assignment controlled by Admin) ─
+    match /deliveryPersonnel/{riderId} {
+      allow get: if isValidId(riderId) && (isOwner(riderId) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+      allow create: if isValidId(riderId) && isSignedIn() && isValidRider(incoming()) && (
+        isAdmin() ||
+        (
+          incoming().uid == request.auth.uid &&
+          incoming().riderId == request.auth.uid &&
+          incoming().approvalStatus == 'pending' &&
+          incoming().isOnline == false &&
+          incoming().completedDeliveries == 0 &&
+          incoming().totalEarnings == 0
+        )
+      );
+      allow update: if isValidId(riderId) && isSignedIn() && isValidRider(incoming()) && (
+        isAdmin() ||
+        (
+          isOwner(existing().uid) &&
+          incoming().uid == existing().uid &&
+          incoming().approvalStatus == existing().approvalStatus &&
+          incoming().locationId == existing().locationId &&
+          incoming().assignedLocationIds == existing().assignedLocationIds &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['isOnline', 'phone', 'vehicleType', 'presentAddress', 'emergencyContact', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(riderId) && isAdmin();
+    }
+
+    // ─── /orders (No PII / No OTP on main doc; strict Accept/Ignore rules) ─
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isSignedIn() && (
+        existing().customerId == request.auth.uid ||
+        existing().riderId == request.auth.uid ||
+        (existing().status in ['Pending', 'Confirmed'] && isRiderAssignedToLocation(existing().locationId)) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().customerId == request.auth.uid ||
+        existing().riderId == request.auth.uid ||
+        (existing().status in ['Pending', 'Confirmed'] && isRiderAssignedToLocation(existing().locationId)) ||
+        isAdmin()
+      );
+      allow create: if isValidId(orderId) && isSignedIn() && isValidOrder(incoming()) && (
+        isAdmin() ||
+        (
+          incoming().customerId == request.auth.uid &&
+          incoming().status == 'Pending' &&
+          incoming().riderId == '' &&
+          incoming().ignoredByRiderIds.size() == 0 &&
+          incoming().paymentStatus in ['pending', 'awaiting_gateway'] &&
+          isActiveLocation(incoming().locationId) &&
+          exists(/databases/$(database)/documents/shops/$(incoming().shopId)) &&
+          get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.isActive == true &&
+          get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.locationId == incoming().locationId &&
+          get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.districtId == incoming().districtId &&
+          get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.upazilaId == incoming().upazilaId &&
+          get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.unionVillageId == incoming().unionVillageId
+        )
+      );
+      allow update: if isValidId(orderId) && isSignedIn() && isValidOrder(incoming()) && (
+        isAdmin() ||
+        // Customer cancel (Pending/Confirmed) or Return request (Delivered)
+        (
+          existing().customerId == request.auth.uid &&
+          incoming().customerId == existing().customerId &&
+          (
+            (existing().status in ['Pending', 'Confirmed'] && incoming().status == 'Cancelled' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cancelReason', 'updatedAt'])) ||
+            (existing().status == 'Delivered' && incoming().status == 'Return Requested' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          )
+        ) ||
+        // Eligible rider IGNORE (adds own uid only; does not block other riders)
+        (
+          existing().riderId == '' &&
+          existing().status in ['Pending', 'Confirmed'] &&
+          isRiderAssignedToLocation(existing().locationId) &&
+          incoming().ignoredByRiderIds.hasAll(existing().ignoredByRiderIds) &&
+          request.auth.uid in incoming().ignoredByRiderIds &&
+          incoming().ignoredByRiderIds.size() <= existing().ignoredByRiderIds.size() + 1 &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['ignoredByRiderIds', 'updatedAt'])
+        ) ||
+        // Atomic first-come rider ACCEPT strictly within Admin-assigned location(s)
+        (
+          existing().riderId == '' &&
+          existing().status in ['Pending', 'Confirmed'] &&
+          !(request.auth.uid in existing().ignoredByRiderIds) &&
+          isRiderAssignedToLocation(existing().locationId) &&
+          incoming().riderId == request.auth.uid &&
+          incoming().status == 'Accepted' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['riderId', 'riderName', 'riderPhone', 'riderVehicle', 'status', 'updatedAt'])
+        ) ||
+        // Currently assigned rider delivery status progression (COD-only collection on Delivered)
+        (
+          existing().riderId == request.auth.uid &&
+          incoming().riderId == existing().riderId &&
+          existing().status in ['Accepted', 'Shopping / Preparing', 'Picked Up', 'On The Way'] &&
+          incoming().status in ['Accepted', 'Shopping / Preparing', 'Picked Up', 'On The Way', 'Delivered'] &&
+          (
+            incoming().paymentStatus == existing().paymentStatus ||
+            (incoming().status == 'Delivered' && existing().paymentMethod == 'cod' && incoming().paymentStatus == 'collected')
+          ) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    // ─── /orders/{orderId}/private/contact (Isolated customer PII) ────────
+    match /orders/{orderId}/private/contact {
+      allow get: if isValidId(orderId) && isOrderParticipant(orderId);
+      allow list: if isValidId(orderId) && isAdmin();
+      allow create: if isValidId(orderId) && isSignedIn() && isValidPrivateContact(incoming()) &&
+        incoming().orderId == orderId &&
+        (
+          isAdmin() ||
+          (
+            incoming().customerId == request.auth.uid &&
+            existsAfter(/databases/$(database)/documents/orders/$(orderId)) &&
+            getAfter(/databases/$(database)/documents/orders/$(orderId)).data.customerId == request.auth.uid
+          )
+        );
+      allow update, delete: if isValidId(orderId) && isAdmin();
+    }
+
+    // ─── /orders/{orderId}/private/deliveryPhotos (House & Road photos ONLY) ─
+    match /orders/{orderId}/private/deliveryPhotos {
+      allow get: if isValidId(orderId) && isOrderParticipant(orderId);
+      allow list: if false;
+      allow create: if isValidId(orderId) && isSignedIn() && isValidDeliveryPhotos(incoming()) &&
+        incoming().orderId == orderId &&
+        (
+          isAdmin() ||
+          (
+            incoming().customerId == request.auth.uid &&
+            existsAfter(/databases/$(database)/documents/orders/$(orderId)) &&
+            getAfter(/databases/$(database)/documents/orders/$(orderId)).data.customerId == request.auth.uid
+          )
+        );
+      allow update, delete: if isValidId(orderId) && isAdmin();
+    }
+
+    // ─── /orders/{orderId}/security/otp (Isolated 4-digit OTP secret) ──────
+    match /orders/{orderId}/security/otp {
+      allow get: if isValidId(orderId) && isOrderParticipant(orderId);
+      allow list: if false;
+      allow create: if isValidId(orderId) && isSignedIn() && isValidOtpSecret(incoming()) &&
+        incoming().orderId == orderId &&
+        (
+          isAdmin() ||
+          (
+            incoming().customerId == request.auth.uid &&
+            existsAfter(/databases/$(database)/documents/orders/$(orderId)) &&
+            getAfter(/databases/$(database)/documents/orders/$(orderId)).data.customerId == request.auth.uid
+          )
+        );
+      allow update, delete: if isValidId(orderId) && isAdmin();
+    }
+
+    // ─── /conversations/{orderId}/messages (Immutable, auto-locked, revocable) ─
+    match /conversations/{orderId}/messages/{messageId} {
+      allow get: if isValidId(orderId) && isValidId(messageId) && isOrderParticipant(orderId);
+      allow list: if isValidId(orderId) && isOrderParticipant(orderId);
+      allow create: if isValidId(orderId) && isValidId(messageId) && isSignedIn() &&
+        isValidMessage(incoming()) &&
+        incoming().orderId == orderId &&
+        incoming().senderId == request.auth.uid &&
+        incoming().readBy == [request.auth.uid] &&
+        isOrderParticipant(orderId) &&
+        isOrderActiveForChat(orderId);
+      allow update: if isValidId(orderId) && isValidId(messageId) && isSignedIn() &&
+        isOrderParticipant(orderId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['readBy']) &&
+        incoming().readBy is list &&
+        incoming().readBy.hasAll(existing().readBy) &&
+        request.auth.uid in incoming().readBy &&
+        incoming().readBy.size() <= existing().readBy.size() + 1;
+      allow delete: if false;
+    }
+
+    // ─── /notifications (Targeted order_request & rider_accepted dispatch) ─
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isSignedIn() && (existing().recipientId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().recipientId == request.auth.uid || isAdmin());
+      allow create: if isValidId(notificationId) && isSignedIn() && isValidNotification(incoming()) && (
+        isAdmin() ||
+        incoming().recipientId == request.auth.uid ||
+        (
+          incoming().type == 'order_request' &&
+          'orderId' in incoming() &&
+          exists(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
+          get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == request.auth.uid &&
+          exists(/databases/$(database)/documents/publicRiders/$(incoming().recipientId)) &&
+          get(/databases/$(database)/documents/publicRiders/$(incoming().recipientId)).data.approvalStatus == 'approved' &&
+          get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.locationId in get(/databases/$(database)/documents/publicRiders/$(incoming().recipientId)).data.assignedLocationIds
+        ) ||
+        (
+          incoming().type == 'rider_accepted' &&
+          'orderId' in incoming() &&
+          exists(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
+          get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.riderId == request.auth.uid &&
+          get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == incoming().recipientId
+        )
+      );
+      allow update: if isValidId(notificationId) && isSignedIn() && isValidNotification(incoming()) && (
+        isAdmin() ||
+        (existing().recipientId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['isRead']))
+      );
+      allow delete: if isValidId(notificationId) && isSignedIn() && (existing().recipientId == request.auth.uid || isAdmin());
+    }
+
+    // ─── /returns (Verified against caller's own Delivered order) ─────────
+    match /returns/{returnId} {
+      allow get: if isValidId(returnId) && isSignedIn() && (existing().customerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().customerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(returnId) && isSignedIn() && isValidReturn(incoming()) && (
+        isAdmin() ||
+        (
+          incoming().customerId == request.auth.uid &&
+          incoming().status == 'Return Requested' &&
+          exists(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
+          get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == request.auth.uid &&
+          get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.status == 'Delivered'
+        )
+      );
+      allow update: if isValidId(returnId) && isAdmin() && isValidReturn(incoming());
+      allow delete: if isValidId(returnId) && isAdmin();
+    }
+
+    // ─── /transactions (Immutable financial ledger verified against order) ─
+    match /transactions/{txId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(txId) && isSignedIn() && isValidTransaction(incoming()) && (
+        isAdmin() ||
+        (
+          incoming().type == 'order_charge' &&
+          incoming().recordedBy == request.auth.uid &&
+          incoming().productSubtotal >= 0 &&
+          incoming().deliveryFee >= 0 &&
+          incoming().platformFee >= 0 &&
+          incoming().statutoryTax >= 0 &&
+          incoming().riderEarnings >= 0 &&
+          existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
+          getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == request.auth.uid
+        )
+      );
+      allow update, delete: if false;
+    }
+
+    // ─── /platformSettings ────────────────────────────────────────────────
+    match /platformSettings/{settingsId} {
+      allow get: if isValidId(settingsId);
+      allow list: if true;
+      allow create, update: if isValidId(settingsId) && isAdmin() && isValidSettings(incoming());
+      allow delete: if isValidId(settingsId) && isAdmin();
+    }
+
+    // ─── /addresses (Manual hierarchical location references, no coords) ──
+    match /addresses/{addressId} {
+      allow get: if isValidId(addressId) && isSignedIn() && (existing().customerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().customerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(addressId) && isSignedIn() && isValidAddress(incoming()) && incoming().customerId == request.auth.uid;
+      allow update: if isValidId(addressId) && isSignedIn() && isValidAddress(incoming()) && (
+        isAdmin() ||
+        (existing().customerId == request.auth.uid && incoming().customerId == existing().customerId)
+      );
+      allow delete: if isValidId(addressId) && isSignedIn() && (existing().customerId == request.auth.uid || isAdmin());
+    }
+
+    // ─── /auditLogs ───────────────────────────────────────────────────────
+    match /auditLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(logId) && isAdmin() && isValidAuditLog(incoming()) && incoming().actorId == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}

@@ -1,0 +1,1236 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  collection,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
+  BarChart3,
+  Eye,
+  LayoutDashboard,
+  Lock,
+  MapPin,
+  MessageSquare,
+  Package,
+  Receipt,
+  RotateCcw,
+  Settings,
+  ShieldAlert,
+  ShoppingBag,
+  Store,
+  Tag,
+  Truck,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  AuditLog,
+  Category,
+  CustomerPrivatePhoto,
+  DeliveryPersonnel,
+  LocationNode,
+  Order,
+  PlatformSettings,
+  Product,
+  ReturnRequest,
+  Shop,
+  TransactionLedger,
+  UserProfile,
+} from '../../types';
+import { formatBDT, SUPER_ADMIN_EMAIL } from '../../lib/i18n';
+import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import {
+  BOGURA_MATIDALI_DRAFT_LOCATIONS,
+  DEFAULT_CATEGORIES_TEMPLATE,
+} from '../../lib/seedData';
+import { DEFAULT_PLATFORM_SETTINGS } from '../../lib/pricing';
+import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../Toast';
+import { OrderChatModal } from '../OrderChatModal';
+import { LocationManagementSection } from './LocationManagementSection';
+import { CatalogManagementSection } from './CatalogManagementSection';
+import { EmailPasswordSignInCard } from '../auth/EmailPasswordSignInCard';
+
+type AdminSection =
+  | 'overview'
+  | 'locations'
+  | 'shops'
+  | 'products'
+  | 'categories'
+  | 'riders'
+  | 'customers'
+  | 'orders'
+  | 'chats'
+  | 'returns'
+  | 'pricing'
+  | 'ledger'
+  | 'analytics';
+
+interface AdminPortalProps {
+  locations: LocationNode[];
+  categories: Category[];
+  shops: Shop[];
+  products: Product[];
+  settings: PlatformSettings;
+}
+
+const ACTIVE_ORDER_STATUSES = [
+  'Accepted',
+  'Shopping / Preparing',
+  'Picked Up',
+  'On The Way',
+];
+
+export const AdminPortal: React.FC<AdminPortalProps> = ({
+  locations,
+  categories,
+  shops,
+  products,
+  settings,
+}) => {
+  const { user, isSuperAdmin } = useAuth();
+  const { notify } = useToast();
+
+  const [section, setSection] = useState<AdminSection>('overview');
+  const [adminLocations, setAdminLocations] = useState<LocationNode[]>(locations);
+  const [adminCategories, setAdminCategories] = useState<Category[]>(categories);
+  const [adminShops, setAdminShops] = useState<Shop[]>(shops);
+  const [adminProducts, setAdminProducts] = useState<Product[]>(products);
+
+  const [riders, setRiders] = useState<DeliveryPersonnel[]>([]);
+  const [customers, setCustomers] = useState<UserProfile[]>([]);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [returns, setReturns] = useState<ReturnRequest[]>([]);
+  const [transactions, setTransactions] = useState<TransactionLedger[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [initializing, setInitializing] = useState(false);
+  const [monitorOrder, setMonitorOrder] = useState<Order | null>(null);
+  const [selectedCustomer, setSelectedCustomer] = useState<UserProfile | null>(null);
+  const [selectedCustomerPhotos, setSelectedCustomerPhotos] = useState<{
+    profile?: string;
+    house?: string;
+    road?: string;
+    loading: boolean;
+  }>({ loading: false });
+
+  const [draftSettings, setDraftSettings] = useState<PlatformSettings>(settings);
+
+  const handleOpenCustomerProfile = async (c: UserProfile) => {
+    setSelectedCustomer(c);
+    setSelectedCustomerPhotos({ loading: true });
+    try {
+      const [pSnap, hSnap, rSnap] = await Promise.all([
+        getDoc(doc(db, 'customerPrivate', c.uid, 'photos', 'profile')),
+        getDoc(doc(db, 'customerPrivate', c.uid, 'photos', 'house')),
+        getDoc(doc(db, 'customerPrivate', c.uid, 'photos', 'road')),
+      ]);
+      setSelectedCustomerPhotos({
+        profile: pSnap.exists() ? (pSnap.data() as CustomerPrivatePhoto).dataUrl : undefined,
+        house: hSnap.exists() ? (hSnap.data() as CustomerPrivatePhoto).dataUrl : undefined,
+        road: rSnap.exists() ? (rSnap.data() as CustomerPrivatePhoto).dataUrl : undefined,
+        loading: false,
+      });
+      await recordAudit(
+        'view_customer_private_photos',
+        `customerPrivate/${c.uid}/photos`,
+        `Admin reviewed registration details & private photos for ${c.email}`
+      );
+    } catch {
+      setSelectedCustomerPhotos({ loading: false });
+    }
+  };
+
+  const handleUpdateCustomerStatus = async (c: UserProfile, status: 'active' | 'suspended') => {
+    try {
+      await updateDoc(doc(db, 'users', c.uid), {
+        status,
+        updatedAt: serverTimestamp(),
+      });
+      setSelectedCustomer((prev) => (prev && prev.uid === c.uid ? { ...prev, status } : prev));
+      await recordAudit(
+        'customer_account_status',
+        `users/${c.uid}`,
+        `Set customer status=${status} for ${c.email}`
+      );
+      notify(`${c.displayName} marked ${status}.`, 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${c.uid}`);
+    }
+  };
+
+  useEffect(() => {
+    setDraftSettings(settings);
+  }, [settings]);
+
+  useEffect(() => {
+    if (!isSuperAdmin) return;
+    const unsubs = [
+      onSnapshot(query(collection(db, 'locations'), limit(300)), (s) =>
+        setAdminLocations(s.docs.map((d) => d.data() as LocationNode))
+      ),
+      onSnapshot(query(collection(db, 'categories'), limit(100)), (s) =>
+        setAdminCategories(s.docs.map((d) => d.data() as Category))
+      ),
+      onSnapshot(query(collection(db, 'shops'), limit(200)), (s) =>
+        setAdminShops(s.docs.map((d) => d.data() as Shop))
+      ),
+      onSnapshot(query(collection(db, 'products'), limit(500)), (s) =>
+        setAdminProducts(s.docs.map((d) => d.data() as Product))
+      ),
+      onSnapshot(query(collection(db, 'deliveryPersonnel'), limit(100)), (s) =>
+        setRiders(s.docs.map((d) => d.data() as DeliveryPersonnel))
+      ),
+      onSnapshot(query(collection(db, 'users'), limit(150)), (s) =>
+        setCustomers(s.docs.map((d) => d.data() as UserProfile))
+      ),
+      onSnapshot(query(collection(db, 'orders'), limit(150)), (s) => {
+        const list = s.docs.map((d) => d.data() as Order);
+        list.sort((a, b) => b.orderId.localeCompare(a.orderId));
+        setOrders(list);
+      }),
+      onSnapshot(query(collection(db, 'returns'), limit(100)), (s) =>
+        setReturns(s.docs.map((d) => d.data() as ReturnRequest))
+      ),
+      onSnapshot(query(collection(db, 'transactions'), limit(150)), (s) =>
+        setTransactions(s.docs.map((d) => d.data() as TransactionLedger))
+      ),
+      onSnapshot(query(collection(db, 'auditLogs'), limit(150)), (s) => {
+        const list = s.docs.map((d) => d.data() as AuditLog);
+        list.sort((a, b) => b.logId.localeCompare(a.logId));
+        setAuditLogs(list);
+      }),
+    ];
+    return () => unsubs.forEach((u) => u());
+  }, [isSuperAdmin]);
+
+  const recordAudit = async (action: string, targetPath: string, details: string) => {
+    if (!user) return;
+    const logId = `LOG-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    try {
+      await setDoc(doc(db, 'auditLogs', logId), {
+        logId,
+        actorId: user.uid,
+        actorEmail: user.email || '',
+        action: action.slice(0, 120),
+        targetPath: targetPath.slice(0, 200),
+        details: details.slice(0, 400),
+        createdAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-blocking audit write
+    }
+  };
+
+  const neighborhoods = useMemo(
+    () => adminLocations.filter((l) => l.type === 'neighborhood'),
+    [adminLocations]
+  );
+
+  const locationMap = useMemo(
+    () => new Map(adminLocations.map((l) => [l.locationId, l])),
+    [adminLocations]
+  );
+
+  const kpis = useMemo(() => {
+    const gmv = orders.reduce((s, o) => s + o.subtotal, 0);
+    const deliveryRev = orders.reduce((s, o) => s + o.deliveryCharge, 0);
+    const platformRev = orders.reduce((s, o) => s + o.platformFee, 0);
+    const taxTotal = orders.reduce((s, o) => s + o.statutoryTax, 0);
+    return {
+      totalOrders: orders.length,
+      completedOrders: orders.filter((o) => o.status === 'Delivered').length,
+      cancelledOrders: orders.filter((o) => o.status === 'Cancelled').length,
+      returnRequests: returns.filter((r) => r.status === 'Return Requested').length,
+      activeShops: adminShops.filter((s) => s.isActive).length,
+      activeRiders: riders.filter((r) => r.approvalStatus === 'approved').length,
+      activeLocations: neighborhoods.filter((l) => l.isActive).length,
+      customerCount: customers.filter((c) => c.role === 'customer').length,
+      gmv,
+      deliveryRev,
+      platformRev,
+      taxTotal,
+    };
+  }, [orders, returns, adminShops, riders, neighborhoods, customers]);
+
+  const locationDemandChart = useMemo(() => {
+    const counts: Record<string, { area: string; orders: number }> = {};
+    neighborhoods.forEach((l) => {
+      counts[l.locationId] = { area: l.name, orders: 0 };
+    });
+    orders.forEach((o) => {
+      const key = o.locationId || o.neighborhoodId;
+      if (!counts[key]) {
+        counts[key] = { area: o.locationLabel || key, orders: 0 };
+      }
+      counts[key].orders += 1;
+    });
+    return Object.values(counts);
+  }, [neighborhoods, orders]);
+
+  /**
+   * Syncs the non-PII dispatch record (/publicRiders/{riderId}) whenever Admin
+   * approves, suspends, or updates assigned locations for a rider.
+   */
+  const syncPublicRiderRecord = async (
+    rider: DeliveryPersonnel,
+    overrides?: Partial<Pick<DeliveryPersonnel, 'approvalStatus' | 'assignedLocationIds' | 'isOnline'>>
+  ) => {
+    const approvalStatus = overrides?.approvalStatus ?? rider.approvalStatus;
+    const assignedLocationIds = overrides?.assignedLocationIds ?? rider.assignedLocationIds;
+    const isOnline = overrides?.isOnline ?? rider.isOnline;
+    if (approvalStatus === 'pending') return;
+
+    await setDoc(doc(db, 'publicRiders', rider.riderId), {
+      riderId: rider.riderId,
+      displayName: rider.fullName.slice(0, 120),
+      assignedLocationIds: Array.from(new Set(assignedLocationIds.filter(Boolean))).slice(0, 20),
+      approvalStatus: approvalStatus === 'approved' ? 'approved' : 'suspended',
+      isOnline: approvalStatus === 'approved' ? Boolean(isOnline) : false,
+      updatedAt: serverTimestamp(),
+    });
+  };
+
+  // Explicit Admin-only action: writes 6-level Bogura/Matidali draft hierarchy (ALL isActive: false) + categories + pricing
+  const handleInitBoguraLaunch = async () => {
+    if (!isSuperAdmin) return;
+    setInitializing(true);
+    try {
+      const batch = writeBatch(db);
+      for (const loc of BOGURA_MATIDALI_DRAFT_LOCATIONS) {
+        const exists = adminLocations.some((l) => l.locationId === loc.locationId);
+        if (!exists) {
+          batch.set(doc(db, 'locations', loc.locationId), {
+            ...loc,
+            isActive: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+      DEFAULT_CATEGORIES_TEMPLATE.forEach((cat) => {
+        if (!adminCategories.some((c) => c.categoryId === cat.categoryId)) {
+          batch.set(doc(db, 'categories', cat.categoryId), {
+            ...cat,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      });
+      batch.set(
+        doc(db, 'platformSettings', 'global'),
+        {
+          ...DEFAULT_PLATFORM_SETTINGS,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      await batch.commit();
+      await recordAudit(
+        'init_bogura_draft',
+        'locations/bangladesh..bogura-sadar-matidali-main',
+        'Created 6-level Bogura/Matidali draft hierarchy (all inactive) with zero fake shops or riders'
+      );
+      notify(
+        'Bogura / Matidali 6-level draft hierarchy created (ALL INACTIVE). Activate records manually in Locations.',
+        'success'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'batch-init-bogura-draft');
+    } finally {
+      setInitializing(false);
+    }
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await setDoc(doc(db, 'platformSettings', 'global'), {
+        ...draftSettings,
+        settingsId: 'global',
+        updatedAt: serverTimestamp(),
+      });
+      await recordAudit(
+        'update_pricing',
+        'platformSettings/global',
+        `Tax=${draftSettings.statutoryTaxPercent}% (returns use weight tiers)`
+      );
+      notify('Platform delivery pricing and tax settings saved.', 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, 'platformSettings/global');
+    }
+  };
+
+  const handleToggleRiderLocation = async (r: DeliveryPersonnel, locationId: string) => {
+    const current = new Set<string>([r.locationId, ...(r.assignedLocationIds || [])].filter(Boolean));
+    if (current.has(locationId)) {
+      if (current.size <= 1) {
+        notify('A rider must stay assigned to at least one location.', 'error');
+        return;
+      }
+      current.delete(locationId);
+    } else {
+      current.add(locationId);
+    }
+    const nextList = Array.from(current);
+    try {
+      await updateDoc(doc(db, 'deliveryPersonnel', r.riderId), {
+        locationId: nextList[0],
+        assignedLocationIds: nextList,
+        updatedAt: serverTimestamp(),
+      });
+      await syncPublicRiderRecord(r, { assignedLocationIds: nextList });
+      await recordAudit(
+        'rider_location_assignment',
+        `deliveryPersonnel/${r.riderId}`,
+        `Assigned locations: ${nextList.join(', ')}`
+      );
+      notify(`Updated authorized locations for ${r.fullName}.`, 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `deliveryPersonnel/${r.riderId}`);
+    }
+  };
+
+  const handleRiderApproval = async (r: DeliveryPersonnel, status: 'approved' | 'suspended') => {
+    try {
+      await updateDoc(doc(db, 'deliveryPersonnel', r.riderId), {
+        approvalStatus: status,
+        ...(status === 'suspended' ? { isOnline: false } : {}),
+        updatedAt: serverTimestamp(),
+      });
+      await syncPublicRiderRecord(r, {
+        approvalStatus: status,
+        isOnline: status === 'suspended' ? false : r.isOnline,
+      });
+      await recordAudit(
+        'rider_status',
+        `deliveryPersonnel/${r.riderId}`,
+        `Set approvalStatus=${status}`
+      );
+      notify(`${r.fullName} marked ${status}.`, 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `deliveryPersonnel/${r.riderId}`);
+    }
+  };
+
+  const handleReassignOrderRider = async (order: Order, nextRiderId: string) => {
+    try {
+      if (!nextRiderId) {
+        await updateDoc(doc(db, 'orders', order.orderId), {
+          riderId: '',
+          riderName: '',
+          riderPhone: '',
+          riderVehicle: '',
+          status: 'Pending',
+          updatedAt: serverTimestamp(),
+        });
+        await recordAudit(
+          'order_unassign_rider',
+          `orders/${order.orderId}`,
+          `Removed rider ${order.riderId}; returned to Pending`
+        );
+        notify(`Order ${order.orderId} unassigned and returned to Pending.`, 'success');
+        return;
+      }
+
+      const rider = riders.find((r) => r.riderId === nextRiderId && r.approvalStatus === 'approved');
+      if (!rider) {
+        notify('Select an approved rider.', 'error');
+        return;
+      }
+      const nextStatus =
+        order.status === 'Pending' || order.status === 'Confirmed' ? 'Accepted' : order.status;
+
+      await updateDoc(doc(db, 'orders', order.orderId), {
+        riderId: rider.riderId,
+        riderName: rider.fullName,
+        riderPhone: rider.phone,
+        riderVehicle: rider.vehicleType,
+        status: nextStatus,
+        updatedAt: serverTimestamp(),
+      });
+
+      const notifId = `NOTIF-REASSIGN-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+      await setDoc(doc(db, 'notifications', notifId), {
+        notificationId: notifId,
+        recipientId: rider.riderId,
+        title: `Assigned Order ${order.orderId}`,
+        body: `Super Admin assigned you to deliver from ${order.shopName} (${order.locationLabel || order.locationId}).`,
+        type: 'order_update',
+        orderId: order.orderId,
+        isRead: false,
+        createdAt: serverTimestamp(),
+      });
+
+      await recordAudit(
+        'order_reassign_rider',
+        `orders/${order.orderId}`,
+        `Reassigned from ${order.riderId || 'none'} to ${rider.riderId} (${rider.fullName})`
+      );
+      notify(
+        `Order ${order.orderId} assigned to ${rider.fullName}. Previous rider access revoked.`,
+        'success'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `orders/${order.orderId}`);
+    }
+  };
+
+  const handleReturnDecision = async (
+    ret: ReturnRequest,
+    decision: 'Return Approved' | 'Rejected' | 'Refunded'
+  ) => {
+    try {
+      await updateDoc(doc(db, 'returns', ret.returnId), {
+        status: decision,
+        adminNote: `Processed by admin (${decision})`,
+        updatedAt: serverTimestamp(),
+      });
+      await updateDoc(doc(db, 'orders', ret.orderId), {
+        status: decision === 'Rejected' ? 'Delivered' : decision,
+        ...(decision === 'Refunded' ? { paymentStatus: 'refunded' } : {}),
+        updatedAt: serverTimestamp(),
+      });
+      if (decision === 'Refunded') {
+        const txId = `TX-REF-${Date.now()}`;
+        await setDoc(doc(db, 'transactions', txId), {
+          txId,
+          orderId: ret.orderId,
+          type: 'refund',
+          productSubtotal: -ret.refundAmount,
+          deliveryFee: ret.returnFeeCharged,
+          platformFee: 0,
+          statutoryTax: 0,
+          riderEarnings: 0,
+          note: `Refund for ${ret.faultType} return`,
+          recordedBy: user?.uid || 'admin',
+          createdAt: serverTimestamp(),
+        });
+      }
+      await recordAudit('return_decision', `returns/${ret.returnId}`, `Decision=${decision}`);
+      notify(`Return ${ret.returnId} updated to ${decision}.`, 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `returns/${ret.returnId}`);
+    }
+  };
+
+  if (!user || !isSuperAdmin) {
+    if (!user) {
+      return (
+        <EmailPasswordSignInCard
+          title="Super Admin Portal"
+          subtitle={`Sign in with your manually configured administrator account (${SUPER_ADMIN_EMAIL}). Public Admin registration is disabled.`}
+          icon={<ShieldAlert className="w-5 h-5 text-emerald-700" />}
+          allowRegistration={false}
+          emailPlaceholder={SUPER_ADMIN_EMAIL}
+        />
+      );
+    }
+    return (
+      <div className="max-w-lg mx-auto px-4 py-16 text-center">
+        <ShieldAlert className="w-10 h-10 text-red-600 mx-auto mb-4" />
+        <h1 className="font-display text-2xl font-bold text-slate-900 mb-2">Admin Access Required</h1>
+        <p className="text-xs font-mono text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-3 mt-4">
+          Signed in as {user.email} — Admin privileges required.
+        </p>
+      </div>
+    );
+  }
+
+  const navItems: Array<{ id: AdminSection; label: string; icon: React.ReactNode }> = [
+    { id: 'overview', label: 'Overview', icon: <LayoutDashboard className="w-4 h-4" /> },
+    { id: 'locations', label: 'Locations', icon: <MapPin className="w-4 h-4" /> },
+    { id: 'shops', label: 'Shops', icon: <Store className="w-4 h-4" /> },
+    { id: 'products', label: 'Products', icon: <Package className="w-4 h-4" /> },
+    { id: 'categories', label: 'Categories', icon: <Tag className="w-4 h-4" /> },
+    { id: 'riders', label: 'Delivery Riders', icon: <Truck className="w-4 h-4" /> },
+    { id: 'customers', label: 'Customers', icon: <Users className="w-4 h-4" /> },
+    { id: 'orders', label: 'Orders', icon: <ShoppingBag className="w-4 h-4" /> },
+    { id: 'chats', label: 'Chat Monitoring', icon: <MessageSquare className="w-4 h-4" /> },
+    { id: 'returns', label: 'Returns', icon: <RotateCcw className="w-4 h-4" /> },
+    { id: 'ledger', label: 'Financials', icon: <Receipt className="w-4 h-4" /> },
+    { id: 'pricing', label: 'System Settings', icon: <Settings className="w-4 h-4" /> },
+    { id: 'analytics', label: 'Analytics & Logs', icon: <BarChart3 className="w-4 h-4" /> },
+  ];
+
+  const approvedRiders = riders.filter((r) => r.approvalStatus === 'approved');
+
+  return (
+    <div className="max-w-[1440px] mx-auto flex flex-col lg:flex-row min-h-[calc(100vh-64px)]">
+      <aside className="lg:w-60 border-b lg:border-b-0 lg:border-r border-slate-200 p-4 bg-slate-50/70 shrink-0">
+        <p className="text-xs font-medium text-slate-500 px-3 mb-2">Super Admin</p>
+        <nav className="flex lg:flex-col gap-1 overflow-x-auto no-scrollbar">
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setSection(item.id)}
+              className={`flex items-center gap-2.5 px-3 py-2 text-sm rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                section === item.id
+                  ? 'bg-emerald-700 text-white font-medium'
+                  : 'text-slate-700 hover:bg-slate-200/70'
+              }`}
+            >
+              {item.icon}
+              {item.label}
+            </button>
+          ))}
+        </nav>
+
+        <div className="mt-6 pt-4 border-t border-slate-200">
+          <button
+            type="button"
+            onClick={() => void handleInitBoguraLaunch()}
+            disabled={initializing}
+            className="w-full py-2 px-3 text-xs font-medium border border-slate-300 bg-white rounded-lg hover:bg-slate-100 cursor-pointer leading-snug"
+          >
+            {initializing ? 'Creating Draft...' : 'Create Bogura / Matidali Draft Hierarchy'}
+          </button>
+          <p className="text-[10px] text-slate-500 mt-1.5 px-1">
+            All draft locations start inactive. No fake shops or riders are added.
+          </p>
+        </div>
+      </aside>
+
+      <main className="flex-1 p-5 sm:p-8 space-y-6 min-w-0">
+        {section === 'overview' && (
+          <div className="space-y-6">
+            <div>
+              <h1 className="font-display text-2xl font-bold text-slate-900">Executive Overview</h1>
+              <p className="text-sm text-slate-600">
+                Centralized Super Admin control over manual locations, shops, products, riders, orders, and chat monitoring.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              {[
+                { label: 'Active neighborhoods', value: String(kpis.activeLocations) },
+                { label: 'Active shops', value: String(kpis.activeShops) },
+                { label: 'Approved riders', value: String(kpis.activeRiders) },
+                { label: 'Customers', value: String(kpis.customerCount) },
+                { label: 'Gross order value', value: formatBDT(kpis.gmv) },
+                { label: 'Delivery revenue', value: formatBDT(kpis.deliveryRev) },
+                { label: 'Platform fee (separate)', value: formatBDT(kpis.platformRev) },
+                { label: 'Statutory VAT / Tax', value: formatBDT(kpis.taxTotal) },
+              ].map((stat) => (
+                <div key={stat.label} className="border border-slate-200 rounded-xl p-4 bg-white">
+                  <p className="text-xs text-slate-500">{stat.label}</p>
+                  <p className="text-xl font-bold font-mono text-slate-900 tabular-nums mt-1">{stat.value}</p>
+                </div>
+              ))}
+            </div>
+            <div className="border border-slate-200 rounded-xl p-6 bg-white">
+              <h2 className="text-base font-semibold text-slate-900 mb-4">Location-wise order demand</h2>
+              <div className="h-64 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={locationDemandChart}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                    <XAxis dataKey="area" tick={{ fontSize: 12 }} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 12 }} />
+                    <Tooltip />
+                    <Bar dataKey="orders" fill="#047857" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {section === 'locations' && (
+          <LocationManagementSection
+            locations={adminLocations}
+            shops={adminShops}
+            riders={riders}
+            orders={orders}
+            onAudit={recordAudit}
+          />
+        )}
+
+        {(section === 'shops' || section === 'products' || section === 'categories') && (
+          <CatalogManagementSection
+            mode={section}
+            locations={adminLocations}
+            categories={adminCategories}
+            shops={adminShops}
+            products={adminProducts}
+            onAudit={recordAudit}
+          />
+        )}
+
+        {section === 'riders' && (
+          <div className="space-y-4">
+            <div>
+              <h1 className="font-display text-2xl font-bold text-slate-900">Delivery Personnel Management</h1>
+              <p className="text-sm text-slate-600">
+                Approve/suspend riders and assign active neighborhoods. Changes sync automatically to the non-PII dispatch directory.
+              </p>
+            </div>
+            <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 bg-white">
+              {riders.length === 0 ? (
+                <p className="p-8 text-center text-sm text-slate-500">No riders registered yet.</p>
+              ) : (
+                riders.map((r) => {
+                  const assignedSet = new Set([r.locationId, ...(r.assignedLocationIds || [])].filter(Boolean));
+                  const activeOrderCount = orders.filter(
+                    (o) => o.riderId === r.riderId && ACTIVE_ORDER_STATUSES.includes(o.status)
+                  ).length;
+
+                  return (
+                    <div key={r.riderId} className="p-5 space-y-3">
+                      <div className="flex flex-wrap justify-between gap-3">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-semibold text-slate-900">{r.fullName}</p>
+                            <span
+                              className={`text-[11px] font-medium px-2 py-0.5 rounded ${
+                                r.approvalStatus === 'approved'
+                                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                  : r.approvalStatus === 'pending'
+                                    ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                    : 'bg-red-50 text-red-700 border border-red-200'
+                              }`}
+                            >
+                              {r.approvalStatus}
+                            </span>
+                            <span
+                              className={`text-[11px] font-medium px-2 py-0.5 rounded ${
+                                r.isOnline
+                                  ? 'bg-sky-50 text-sky-800 border border-sky-200'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {r.isOnline ? 'Online' : 'Offline'}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            {r.phone} · {r.vehicleType} · NID ****{r.nidLastFour} · Active orders:{' '}
+                            <strong className="font-mono text-slate-800">{activeOrderCount}</strong>
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          {r.approvalStatus !== 'approved' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleRiderApproval(r, 'approved')}
+                              className="px-3 py-1.5 text-xs font-medium bg-emerald-700 text-white rounded-lg cursor-pointer"
+                            >
+                              Approve
+                            </button>
+                          )}
+                          {r.approvalStatus !== 'suspended' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleRiderApproval(r, 'suspended')}
+                              className="px-3 py-1.5 text-xs font-medium border border-red-200 text-red-700 rounded-lg cursor-pointer"
+                            >
+                              Suspend
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="pt-2 border-t border-slate-100">
+                        <p className="text-[11px] font-medium text-slate-500 mb-1.5">
+                          Assign authorized neighborhood/mohalla locations:
+                        </p>
+                        {neighborhoods.length === 0 ? (
+                          <p className="text-xs text-slate-500">No neighborhoods created yet.</p>
+                        ) : (
+                          <div className="flex flex-wrap gap-3">
+                            {neighborhoods.map((loc) => {
+                              const parent = loc.parentId ? locationMap.get(loc.parentId) : undefined;
+                              return (
+                                <label
+                                  key={loc.locationId}
+                                  className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={assignedSet.has(loc.locationId)}
+                                    onChange={() => void handleToggleRiderLocation(r, loc.locationId)}
+                                  />
+                                  {loc.name}
+                                  {parent ? ` (${parent.name})` : ''}
+                                  {!loc.isActive ? ' [Inactive]' : ''}
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
+
+        {section === 'customers' && (
+          <div className="space-y-4">
+            <div>
+              <h1 className="font-display text-2xl font-bold text-slate-900">Customer Management</h1>
+              <p className="text-sm text-slate-600">
+                Inspect registered profiles, saved permanent delivery locations, private verification photos (logged to Audit Log), account status, and order history.
+              </p>
+            </div>
+            <div className="border border-slate-200 rounded-xl overflow-x-auto bg-white">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">Customer</th>
+                    <th className="px-4 py-3 font-medium">Phone</th>
+                    <th className="px-4 py-3 font-medium">Saved Location</th>
+                    <th className="px-4 py-3 font-medium">Status</th>
+                    <th className="px-4 py-3 font-medium text-right">Orders</th>
+                    <th className="px-4 py-3 font-medium text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {customers.filter((c) => c.role === 'customer').length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
+                        No customers registered yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    customers
+                      .filter((c) => c.role === 'customer')
+                      .map((c) => (
+                        <tr key={c.uid}>
+                          <td className="px-4 py-3">
+                            <p className="font-medium text-slate-900">{c.displayName}</p>
+                            <p className="font-mono text-xs text-slate-500">{c.email}</p>
+                          </td>
+                          <td className="px-4 py-3 font-mono text-xs text-slate-700">
+                            {c.phone || '—'}
+                          </td>
+                          <td className="px-4 py-3 text-xs text-slate-600">
+                            {c.locationLabel || 'Not confirmed'}
+                          </td>
+                          <td className="px-4 py-3 text-xs">
+                            <span
+                              className={`px-2 py-0.5 rounded font-medium ${
+                                c.status === 'active'
+                                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                  : c.status === 'suspended'
+                                    ? 'bg-red-50 text-red-700 border border-red-200'
+                                    : 'bg-amber-50 text-amber-800 border border-amber-200'
+                              }`}
+                            >
+                              {c.status}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums">
+                            {orders.filter((o) => o.customerId === c.uid).length}
+                          </td>
+                          <td className="px-4 py-3 text-right space-x-3 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenCustomerProfile(c)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:underline cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              Review
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {section === 'orders' && (
+          <div className="space-y-4">
+            <div>
+              <h1 className="font-display text-2xl font-bold text-slate-900">Order Management</h1>
+              <p className="text-sm text-slate-600">
+                Monitor orders across all active locations. Reassigning a rider immediately revokes the previous rider&apos;s access to private contact info, OTP, and order chat.
+              </p>
+            </div>
+            <div className="border border-slate-200 rounded-xl overflow-x-auto bg-white">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">Order</th>
+                    <th className="px-4 py-3 font-medium">Shop / Location</th>
+                    <th className="px-4 py-3 font-medium">Status</th>
+                    <th className="px-4 py-3 font-medium text-right">Final Total</th>
+                    <th className="px-4 py-3 font-medium">Assigned Rider</th>
+                    <th className="px-4 py-3 font-medium text-right">Chat</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {orders.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
+                        No orders placed yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    orders.map((o) => (
+                      <tr key={o.orderId}>
+                        <td className="px-4 py-3 font-mono text-xs">{o.orderId}</td>
+                        <td className="px-4 py-3">
+                          <p className="font-medium text-slate-900">{o.shopName}</p>
+                          <p className="text-xs text-slate-500">{o.locationLabel || o.locationId}</p>
+                        </td>
+                        <td className="px-4 py-3 text-xs font-medium">{o.status}</td>
+                        <td className="px-4 py-3 text-right font-mono tabular-nums">{formatBDT(o.finalAmount)}</td>
+                        <td className="px-4 py-3">
+                          <select
+                            value={o.riderId || ''}
+                            disabled={['Delivered', 'Cancelled', 'Refunded'].includes(o.status)}
+                            onChange={(e) => void handleReassignOrderRider(o, e.target.value)}
+                            className="px-2 py-1 text-xs border border-slate-300 rounded-md bg-white disabled:bg-slate-50 disabled:text-slate-500 max-w-[190px]"
+                          >
+                            <option value="">Unassigned</option>
+                            {approvedRiders.map((r) => (
+                              <option key={r.riderId} value={r.riderId}>
+                                {r.fullName} ({r.vehicleType})
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setMonitorOrder(o)}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:underline cursor-pointer whitespace-nowrap"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            View chat
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {section === 'chats' && (
+          <div className="space-y-4">
+            <div>
+              <h1 className="font-display text-2xl font-bold text-slate-900">Chat Monitoring (Dispute Resolution)</h1>
+              <p className="text-sm text-slate-600">
+                Read-only oversight of Customer ↔ Delivery Personnel conversations. Chats automatically lock for new messages when an order is delivered or cancelled, while preserving history.
+              </p>
+            </div>
+            <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 bg-white">
+              {orders.length === 0 ? (
+                <p className="p-8 text-center text-sm text-slate-500">No order conversations available yet.</p>
+              ) : (
+                orders.map((o) => (
+                  <div key={o.orderId} className="p-4 flex flex-wrap items-center justify-between gap-4 text-sm">
+                    <div className="min-w-0">
+                      <p className="font-mono text-xs font-semibold text-slate-900">
+                        {o.orderId} · <span className="text-emerald-700">{o.status}</span>
+                      </p>
+                      <p className="text-xs text-slate-600 truncate">
+                        {o.shopName} · {o.locationLabel || o.locationId} · Rider: {o.riderName || 'Unassigned'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setMonitorOrder(o)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer shrink-0"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5 text-emerald-700" />
+                      View chat
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {section === 'returns' && (
+          <div className="space-y-3">
+            {returns.length === 0 ? (
+              <div className="border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500 bg-white">
+                No return requests yet.
+              </div>
+            ) : (
+              returns.map((ret) => (
+                <div key={ret.returnId} className="border border-slate-200 rounded-xl p-5 bg-white flex flex-wrap justify-between gap-4">
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-mono text-slate-500">
+                      {ret.returnId} · Order {ret.orderId} ·{' '}
+                      <span className="font-semibold text-slate-700">
+                        {ret.isPartialReturn ? 'Partial Return' : 'Full Return'}
+                      </span>
+                    </p>
+                    <p className="text-sm font-semibold text-slate-900">{ret.faultType} · {ret.status}</p>
+                    <p className="text-xs text-slate-600">{ret.reason}</p>
+                    {Array.isArray(ret.returnedItems) && ret.returnedItems.length > 0 && (
+                      <ul className="text-xs text-slate-600 space-y-0.5 pt-1">
+                        {ret.returnedItems.map((it) => (
+                          <li key={it.productId}>
+                            {it.name} × {it.quantity} ({it.lineWeightKg} kg · {formatBDT(it.lineSubtotal)})
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <p className="text-xs font-mono text-slate-700 pt-1 tabular-nums">
+                      Returned weight: <strong>{ret.returnedWeightKg ?? 0} kg</strong> ({ret.returnTierLabel || 'tier'}) · Separate return fee: <strong>{formatBDT(ret.returnFeeCharged)}</strong> · Product refund: <strong>{formatBDT(ret.refundAmount)}</strong>
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 self-start">
+                    <button type="button" onClick={() => void handleReturnDecision(ret, 'Return Approved')} className="px-3 py-1.5 text-xs font-medium bg-emerald-700 text-white rounded-lg cursor-pointer">Approve</button>
+                    <button type="button" onClick={() => void handleReturnDecision(ret, 'Refunded')} className="px-3 py-1.5 text-xs font-medium bg-slate-900 text-white rounded-lg cursor-pointer">Mark Refunded</button>
+                    <button type="button" onClick={() => void handleReturnDecision(ret, 'Rejected')} className="px-3 py-1.5 text-xs font-medium border border-red-200 text-red-700 rounded-lg cursor-pointer">Reject</button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {section === 'pricing' && (
+          <form onSubmit={handleSaveSettings} className="max-w-3xl border border-slate-200 rounded-xl p-6 bg-white space-y-5">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900">System Settings — Delivery Pricing &amp; Tax</h2>
+              <p className="text-xs text-slate-600 mt-1">
+                SuperFast platform fee and statutory VAT/tax are kept strictly separate.
+              </p>
+            </div>
+            <div className="space-y-3">
+              {draftSettings.weightTiers.map((tier, idx) => (
+                <div key={tier.id} className="grid grid-cols-2 sm:grid-cols-4 gap-3 items-end border-b border-slate-100 pb-3">
+                  <div>
+                    <label className="text-[11px] text-slate-500">Weight tier</label>
+                    <p className="text-sm font-medium text-slate-900 py-2">{tier.label}</p>
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-slate-500">Customer charge (৳)</label>
+                    <input type="number" value={tier.customerCharge} onChange={(e) => { const c = [...draftSettings.weightTiers]; c[idx] = { ...tier, customerCharge: Number(e.target.value) }; setDraftSettings({ ...draftSettings, weightTiers: c }); }} className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-lg" />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-slate-500">Rider allocation (৳)</label>
+                    <input type="number" value={tier.riderAllocation} onChange={(e) => { const c = [...draftSettings.weightTiers]; c[idx] = { ...tier, riderAllocation: Number(e.target.value) }; setDraftSettings({ ...draftSettings, weightTiers: c }); }} className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-lg" />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-slate-500">Platform fee (৳)</label>
+                    <input type="number" value={tier.platformFee} onChange={(e) => { const c = [...draftSettings.weightTiers]; c[idx] = { ...tier, platformFee: Number(e.target.value) }; setDraftSettings({ ...draftSettings, weightTiers: c }); }} className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-lg" />
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="text-xs text-slate-600">Statutory VAT / Tax (%)</label>
+                <input type="number" step="0.5" min="0" max="50" value={draftSettings.statutoryTaxPercent} onChange={(e) => setDraftSettings({ ...draftSettings, statutoryTaxPercent: Number(e.target.value) })} className="w-full mt-1 px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
+              </div>
+              <label className="flex items-center gap-2 text-sm text-slate-700 pt-6 cursor-pointer">
+                <input type="checkbox" checked={draftSettings.multiShopCheckoutEnabled} onChange={(e) => setDraftSettings({ ...draftSettings, multiShopCheckoutEnabled: e.target.checked })} />
+                Multi-shop checkout
+              </label>
+            </div>
+            <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-3">
+              Voluntary return charges no longer use a fixed ৳20 fee. Returns are automatically calculated on the backend from the exact returned product weight: <strong>0–30 kg = ৳20</strong>, <strong>&gt;30–60 kg = ৳40</strong>, <strong>&gt;60–80 kg = ৳50</strong>, <strong>&gt;80 kg = ৳80</strong> (separate from refund amount).
+            </p>
+            <button type="submit" className="px-6 py-2.5 bg-emerald-700 text-white text-sm font-semibold rounded-lg hover:bg-emerald-800 cursor-pointer">
+              Save System Settings
+            </button>
+          </form>
+        )}
+
+        {section === 'ledger' && (
+          <div className="border border-slate-200 rounded-xl overflow-x-auto bg-white">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                <tr>
+                  <th className="px-4 py-3 font-medium">Transaction ID</th>
+                  <th className="px-4 py-3 font-medium">Type</th>
+                  <th className="px-4 py-3 font-medium text-right">Subtotal</th>
+                  <th className="px-4 py-3 font-medium text-right">Delivery</th>
+                  <th className="px-4 py-3 font-medium text-right">Platform</th>
+                  <th className="px-4 py-3 font-medium text-right">Tax</th>
+                  <th className="px-4 py-3 font-medium text-right">Rider</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 font-mono text-xs tabular-nums">
+                {transactions.map((tx) => (
+                  <tr key={tx.txId}>
+                    <td className="px-4 py-3">{tx.txId}</td>
+                    <td className="px-4 py-3">{tx.type}</td>
+                    <td className="px-4 py-3 text-right">{formatBDT(tx.productSubtotal)}</td>
+                    <td className="px-4 py-3 text-right">{formatBDT(tx.deliveryFee)}</td>
+                    <td className="px-4 py-3 text-right">{formatBDT(tx.platformFee)}</td>
+                    <td className="px-4 py-3 text-right">{formatBDT(tx.statutoryTax)}</td>
+                    <td className="px-4 py-3 text-right">{formatBDT(tx.riderEarnings)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {section === 'analytics' && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="border border-slate-200 rounded-xl p-5 bg-white">
+                <p className="text-xs text-slate-500">Order completion rate</p>
+                <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums mt-1">
+                  {kpis.totalOrders > 0 ? `${Math.round((kpis.completedOrders / kpis.totalOrders) * 100)}%` : '0%'}
+                </p>
+              </div>
+              <div className="border border-slate-200 rounded-xl p-5 bg-white">
+                <p className="text-xs text-slate-500">Cancellation rate</p>
+                <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums mt-1">
+                  {kpis.totalOrders > 0 ? `${Math.round((kpis.cancelledOrders / kpis.totalOrders) * 100)}%` : '0%'}
+                </p>
+              </div>
+              <div className="border border-slate-200 rounded-xl p-5 bg-white">
+                <p className="text-xs text-slate-500">Recorded audit actions</p>
+                <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums mt-1">{auditLogs.length}</p>
+              </div>
+            </div>
+            <div className="border border-slate-200 rounded-xl overflow-hidden bg-white">
+              <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700">
+                Immutable Admin Audit Log
+              </div>
+              <div className="divide-y divide-slate-100 text-xs">
+                {auditLogs.map((l) => (
+                  <div key={l.logId} className="px-4 py-3 flex flex-wrap justify-between gap-2">
+                    <div>
+                      <span className="font-mono font-semibold text-slate-900">{l.action}</span>
+                      <span className="text-slate-500 ml-2">{l.targetPath}</span>
+                      <p className="text-slate-600 mt-0.5">{l.details}</p>
+                    </div>
+                    <span className="font-mono text-slate-500">{l.actorEmail}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+
+      {selectedCustomer && (
+        <div className="fixed inset-0 z-[85] bg-slate-900/45 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 space-y-5 shadow-xl">
+            <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">{selectedCustomer.displayName}</h3>
+                <p className="text-xs font-mono text-slate-500">{selectedCustomer.email} · UID: {selectedCustomer.uid}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedCustomer(null)}
+                className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-slate-50 p-4 rounded-lg border border-slate-200">
+              <p><strong>Phone:</strong> {selectedCustomer.phone || 'Not provided'} ({selectedCustomer.phoneVerified ? 'Verified' : 'Unverified — no SMS OTP'})</p>
+              <p><strong>Gmail Verified:</strong> {selectedCustomer.emailVerified ? 'Yes' : 'No'}</p>
+              <p><strong>Account Status:</strong> {selectedCustomer.status}</p>
+              <p><strong>Registration Complete:</strong> {selectedCustomer.registrationComplete ? 'Yes' : 'Incomplete'}</p>
+              <p className="sm:col-span-2"><strong>Permanent Location:</strong> {selectedCustomer.locationLabel || 'Not selected'}</p>
+              <p className="sm:col-span-2"><strong>Residential Address:</strong> {selectedCustomer.residentialAddress || 'Not provided'}</p>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 text-emerald-700" />
+                Authorized Private Registration Photos (access recorded in Audit Log)
+              </p>
+              {selectedCustomerPhotos.loading ? (
+                <p className="text-xs text-slate-500 py-4">Loading private photos...</p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {[
+                    { label: 'Profile Photo', src: selectedCustomerPhotos.profile },
+                    { label: 'House / Building', src: selectedCustomerPhotos.house },
+                    { label: 'Road / Street', src: selectedCustomerPhotos.road },
+                  ].map((item) => (
+                    <div key={item.label} className="space-y-1">
+                      <div className="h-36 rounded-lg overflow-hidden border border-slate-200 bg-slate-100 flex items-center justify-center">
+                        {item.src ? (
+                          <img src={item.src} alt={item.label} className="w-full h-full object-cover" />
+                        ) : (
+                          <span className="text-[11px] text-slate-400">Not uploaded</span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-600 text-center font-medium">{item.label}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-slate-800">Order History</p>
+              <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 text-xs max-h-44 overflow-y-auto">
+                {orders.filter((o) => o.customerId === selectedCustomer.uid).length === 0 ? (
+                  <p className="p-3 text-slate-500 text-center">No orders yet.</p>
+                ) : (
+                  orders
+                    .filter((o) => o.customerId === selectedCustomer.uid)
+                    .map((o) => (
+                      <div key={o.orderId} className="px-3 py-2 flex items-center justify-between gap-3">
+                        <span className="font-mono">{o.orderId} · {o.shopName}</span>
+                        <span>{o.status} · <strong>{formatBDT(o.finalAmount)}</strong></span>
+                      </div>
+                    ))
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-100">
+              {selectedCustomer.status !== 'active' && (
+                <button
+                  type="button"
+                  onClick={() => void handleUpdateCustomerStatus(selectedCustomer, 'active')}
+                  className="px-4 py-2 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 cursor-pointer"
+                >
+                  Activate Account
+                </button>
+              )}
+              {selectedCustomer.status !== 'suspended' && (
+                <button
+                  type="button"
+                  onClick={() => void handleUpdateCustomerStatus(selectedCustomer, 'suspended')}
+                  className="px-4 py-2 text-xs font-semibold border border-red-200 text-red-700 rounded-lg hover:bg-red-50 cursor-pointer"
+                >
+                  Suspend Account
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {monitorOrder && (
+        <OrderChatModal
+          order={monitorOrder}
+          senderRole="admin"
+          readOnlyMonitor
+          onClose={() => setMonitorOrder(null)}
+        />
+      )}
+    </div>
+  );
+};

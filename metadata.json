@@ -1,0 +1,6 @@
+{
+  "name": "SuperFast",
+  "description": "Bangladesh hyperlocal multi-vendor marketplace and delivery platform with manual hierarchical location selection, weight-based pricing, real-time order communication, and three role-based portals (Customer, Delivery, Super Admin).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

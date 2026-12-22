@@ -1,0 +1,373 @@
+export type UserRole = 'customer' | 'rider' | 'admin';
+export type AppLang = 'bn' | 'en';
+export type PortalView = 'customer' | 'rider' | 'admin';
+
+export type LocationType =
+  | 'country'
+  | 'division'
+  | 'district'
+  | 'upazila'
+  | 'union_village'
+  | 'neighborhood';
+
+export type OrderStatus =
+  | 'Pending'
+  | 'Confirmed'
+  | 'Accepted'
+  | 'Shopping / Preparing'
+  | 'Picked Up'
+  | 'On The Way'
+  | 'Delivered'
+  | 'Cancelled'
+  | 'Return Requested'
+  | 'Return Approved'
+  | 'Returned'
+  | 'Refund Processing'
+  | 'Refunded';
+
+export type PaymentMethod = 'cod' | 'bkash' | 'nagad';
+export type PaymentStatus = 'pending' | 'collected' | 'refunded' | 'awaiting_gateway';
+export type VehicleType = 'bicycle' | 'motorbike' | 'van' | 'ebike';
+export type FaultType = 'voluntary' | 'damaged_item' | 'wrong_item' | 'delivery_issue';
+
+export interface SelectedLocationChain {
+  districtId: string;
+  upazilaId: string;
+  unionVillageId: string;
+  neighborhoodId: string;
+}
+
+export interface LocationNode {
+  locationId: string;
+  name: string;
+  nameBn: string;
+  type: LocationType;
+  parentId: string | null;
+  isActive: boolean;
+  countryId?: string;
+  divisionId?: string;
+  districtId?: string;
+  upazilaId?: string;
+  unionVillageId?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type CustomerPhotoCategory = 'profile' | 'house' | 'road';
+
+export interface CustomerPrivatePhoto {
+  customerId: string;
+  category: CustomerPhotoCategory;
+  dataUrl: string;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  sizeBytes: number;
+  updatedAt?: unknown;
+}
+
+/** Stored at /orders/{orderId}/private/deliveryPhotos — readable ONLY by customer, currently assigned rider, or Admin. */
+export interface OrderDeliveryPhotos {
+  orderId: string;
+  customerId: string;
+  housePhotoDataUrl: string;
+  roadPhotoDataUrl: string;
+}
+
+export interface UserProfile {
+  uid: string;
+  displayName: string;
+  email: string;
+  phone: string;
+  normalizedPhone?: string;
+  photoURL: string;
+  role: UserRole;
+  language: AppLang;
+  status: 'active' | 'pending' | 'suspended';
+  residentialAddress?: string;
+  selectedLocation?: SelectedLocationChain | null;
+  locationLabel?: string;
+  locationConfirmedAt?: unknown;
+  emailVerified?: boolean;
+  phoneVerified?: boolean;
+  hasProfilePhoto?: boolean;
+  hasHousePhoto?: boolean;
+  hasRoadPhoto?: boolean;
+  registrationComplete?: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Category {
+  categoryId: string;
+  name: string;
+  nameBn: string;
+  isActive: boolean;
+  updatedAt?: unknown;
+}
+
+export interface Shop {
+  shopId: string;
+  managedByAdminId: string;
+  countryId?: string;
+  divisionId?: string;
+  districtId: string;
+  upazilaId: string;
+  unionVillageId: string;
+  neighborhoodId: string;
+  locationId: string; // Exact leaf assigned location (neighborhoodId)
+  locationLabel: string;
+  name: string;
+  nameBn: string;
+  category: string;
+  address: string;
+  phone: string;
+  openingHours: string;
+  imageUrl: string;
+  rating: number;
+  etaMinutes: number;
+  isFeatured: boolean;
+  isAvailable: boolean;
+  isActive: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Product {
+  productId: string;
+  shopId: string;
+  locationId: string; // Matches shop.locationId
+  name: string;
+  nameBn: string;
+  category: string;
+  description: string;
+  price: number;
+  discountPercent: number;
+  unit: string;
+  weightKg: number;
+  stock: number;
+  imageUrl: string;
+  isPopular: boolean;
+  isActive: boolean;
+  updatedAt?: unknown;
+}
+
+export interface DeliveryPersonnel {
+  riderId: string;
+  uid: string;
+  fullName: string;
+  phone: string;
+  email: string;
+  locationId: string; // Primary assigned leaf location ID
+  assignedLocationIds: string[]; // One or more Admin-authorized location IDs
+  vehicleType: VehicleType;
+  presentAddress: string;
+  emergencyContact: string;
+  nidLastFour: string;
+  approvalStatus: 'pending' | 'approved' | 'suspended';
+  isOnline: boolean;
+  rating: number;
+  completedDeliveries: number;
+  totalEarnings: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+/** Non-PII rider dispatch directory synced by Admin so customers can notify eligible riders safely. */
+export interface PublicRiderDispatch {
+  riderId: string;
+  displayName: string;
+  assignedLocationIds: string[];
+  approvalStatus: 'approved' | 'suspended';
+  isOnline: boolean;
+  updatedAt?: unknown;
+}
+
+export interface OrderItem {
+  productId: string;
+  name: string;
+  nameBn: string;
+  price: number;
+  discountPercent: number;
+  unit: string;
+  weightKg: number;
+  quantity: number;
+  imageUrl: string;
+}
+
+/**
+ * Main order document — contains NO deliveryOtp, NO customerPhone, and NO full street address
+ * so unassigned riders or riders who ignore an order never receive private customer PII or OTP.
+ */
+export interface Order {
+  orderId: string;
+  parentCheckoutId: string;
+  customerId: string;
+  shopId: string;
+  shopName: string;
+  shopAddress: string;
+  districtId: string;
+  upazilaId: string;
+  unionVillageId: string;
+  neighborhoodId: string;
+  locationId: string;
+  locationLabel: string;
+  riderId: string;
+  riderName: string;
+  riderPhone: string;
+  riderVehicle: string;
+  ignoredByRiderIds: string[];
+  items: OrderItem[];
+  totalWeightKg: number;
+  subtotal: number;
+  deliveryCharge: number;
+  riderAllocation: number;
+  platformFee: number;
+  statutoryTax: number;
+  finalAmount: number;
+  paymentMethod: PaymentMethod;
+  paymentStatus: PaymentStatus;
+  status: OrderStatus;
+  cancelReason?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+/** Stored at /orders/{orderId}/private/contact — readable ONLY by customer, assigned rider, or Admin. */
+export interface OrderPrivateContact {
+  orderId: string;
+  customerId: string;
+  customerName: string;
+  customerPhone: string;
+  deliveryAddress: string;
+  deliveryInstructions: string;
+}
+
+/** Stored at /orders/{orderId}/security/otp — readable ONLY by customer, assigned rider, or Admin. */
+export interface OrderOtpSecret {
+  orderId: string;
+  customerId: string;
+  otp: string;
+}
+
+export interface ChatMessage {
+  messageId: string;
+  orderId: string;
+  senderId: string;
+  senderRole: 'customer' | 'rider' | 'admin';
+  senderName: string;
+  text: string;
+  readBy: string[];
+  createdAt?: unknown;
+}
+
+export interface AppNotification {
+  notificationId: string;
+  recipientId: string;
+  title: string;
+  body: string;
+  type: 'order_placed' | 'order_request' | 'rider_accepted' | 'order_update' | 'chat';
+  orderId?: string;
+  isRead: boolean;
+  createdAt?: unknown;
+}
+
+export interface ReturnItem {
+  productId: string;
+  name: string;
+  unit: string;
+  weightKg: number;
+  unitPrice: number;
+  quantity: number;
+  lineWeightKg: number;
+  lineSubtotal: number;
+}
+
+export interface ReturnRequest {
+  returnId: string;
+  orderId: string;
+  customerId: string;
+  shopId: string;
+  faultType: FaultType;
+  reason: string;
+  isPartialReturn: boolean;
+  returnedItems: ReturnItem[];
+  returnedWeightKg: number;
+  returnedSubtotal: number;
+  returnTierLabel: string;
+  returnFeeCharged: number;
+  refundAmount: number;
+  status: 'Return Requested' | 'Return Approved' | 'Rejected' | 'Returned' | 'Refund Processing' | 'Refunded';
+  adminNote?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface TransactionLedger {
+  txId: string;
+  orderId: string;
+  type: 'order_charge' | 'refund' | 'adjustment' | 'rider_payout';
+  productSubtotal: number;
+  deliveryFee: number;
+  platformFee: number;
+  statutoryTax: number;
+  riderEarnings: number;
+  note: string;
+  recordedBy: string;
+  createdAt?: unknown;
+}
+
+export interface WeightTier {
+  id: string;
+  label: string;
+  minKg: number;
+  maxKg: number | null;
+  customerCharge: number;
+  riderAllocation: number;
+  platformFee: number;
+}
+
+export interface PaymentMethodConfig {
+  id: PaymentMethod;
+  label: string;
+  labelBn: string;
+  enabled: boolean;
+  requiresGateway: boolean;
+}
+
+export interface PlatformSettings {
+  settingsId: string;
+  weightTiers: WeightTier[];
+  statutoryTaxPercent: number;
+  taxLabel: string;
+  multiShopCheckoutEnabled: boolean;
+  paymentMethods: PaymentMethodConfig[];
+  updatedAt?: unknown;
+}
+
+export interface SavedAddress {
+  addressId: string;
+  customerId: string;
+  label: string;
+  street: string;
+  districtId: string;
+  upazilaId: string;
+  unionVillageId: string;
+  neighborhoodId: string;
+  locationId: string;
+  locationLabel: string;
+}
+
+export interface AuditLog {
+  logId: string;
+  actorId: string;
+  actorEmail: string;
+  action: string;
+  targetPath: string;
+  details: string;
+  createdAt?: unknown;
+}
+
+export interface CartItem {
+  product: Product;
+  shop: Shop;
+  quantity: number;
+}

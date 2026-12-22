@@ -1,0 +1,773 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  arrayUnion,
+  collection,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { Bike, Check, Lock, MessageSquare, ShieldCheck, X } from 'lucide-react';
+import {
+  AppLang,
+  DeliveryPersonnel,
+  LocationNode,
+  Order,
+  OrderDeliveryPhotos,
+  OrderOtpSecret,
+  OrderPrivateContact,
+  SelectedLocationChain,
+  VehicleType,
+} from '../../types';
+import { COPY, formatBDT, formatKg } from '../../lib/i18n';
+import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { getLocationLabel } from '../../lib/locations';
+import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../Toast';
+import { OrderChatModal } from '../OrderChatModal';
+import { SearchableLocationSelect } from '../SearchableLocationSelect';
+import { EmailPasswordSignInCard } from '../auth/EmailPasswordSignInCard';
+
+interface RiderPortalProps {
+  lang: AppLang;
+  locations: LocationNode[];
+  focusOrderId?: string | null;
+  onClearFocusOrder?: () => void;
+}
+
+export const RiderPortal: React.FC<RiderPortalProps> = ({
+  lang,
+  locations,
+  focusOrderId,
+  onClearFocusOrder,
+}) => {
+  const t = COPY[lang];
+  const { user, authReady } = useAuth();
+  const { notify } = useToast();
+
+  const [rider, setRider] = useState<DeliveryPersonnel | null>(null);
+  const [availableOrders, setAvailableOrders] = useState<Order[]>([]);
+  const [myOrders, setMyOrders] = useState<Order[]>([]);
+  const [privateContacts, setPrivateContacts] = useState<Record<string, OrderPrivateContact>>({});
+  const [deliveryPhotos, setDeliveryPhotos] = useState<Record<string, OrderDeliveryPhotos>>({});
+  const [zoomedPhoto, setZoomedPhoto] = useState<{ label: string; src: string } | null>(null);
+  const [previewOrder, setPreviewOrder] = useState<Order | null>(null);
+  const [chatOrder, setChatOrder] = useState<Order | null>(null);
+  const [otpInputs, setOtpInputs] = useState<Record<string, string>>({});
+
+  // Registration form state
+  const [fullName, setFullName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [locSel, setLocSel] = useState<SelectedLocationChain>({
+    districtId: '',
+    upazilaId: '',
+    unionVillageId: '',
+    neighborhoodId: '',
+  });
+  const [vehicleType, setVehicleType] = useState<VehicleType>('motorbike');
+  const [presentAddress, setPresentAddress] = useState('');
+  const [emergencyContact, setEmergencyContact] = useState('');
+  const [nidLastFour, setNidLastFour] = useState('');
+
+  useEffect(() => {
+    if (!authReady || !user) return;
+    const unsub = onSnapshot(
+      doc(db, 'deliveryPersonnel', user.uid),
+      (snap) => setRider(snap.exists() ? (snap.data() as DeliveryPersonnel) : null),
+      (err) => console.warn('Rider profile listener:', err.message)
+    );
+    return unsub;
+  }, [authReady, user]);
+
+  const authorizedLocationIds = useMemo(() => {
+    if (!rider) return [];
+    const set = new Set<string>([rider.locationId, ...(rider.assignedLocationIds || [])].filter(Boolean));
+    return Array.from(set).slice(0, 10);
+  }, [rider]);
+
+  // Real-time available order requests strictly inside rider's Admin-assigned active locations
+  useEffect(() => {
+    if (!authReady || !user || !rider || rider.approvalStatus !== 'approved' || authorizedLocationIds.length === 0) {
+      setAvailableOrders([]);
+      return;
+    }
+    const q = query(
+      collection(db, 'orders'),
+      where('locationId', 'in', authorizedLocationIds),
+      where('status', 'in', ['Pending', 'Confirmed']),
+      limit(25)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as Order)
+          .filter(
+            (o) =>
+              !o.riderId &&
+              !(o.ignoredByRiderIds || []).includes(user.uid)
+          );
+        setAvailableOrders(list);
+      },
+      (err) => console.warn('Available rider orders listener:', err.message)
+    );
+    return unsub;
+  }, [authReady, user, rider, authorizedLocationIds]);
+
+  // Focus an incoming order directly when clicking a notification
+  useEffect(() => {
+    if (!focusOrderId) return;
+    const match = availableOrders.find((o) => o.orderId === focusOrderId);
+    if (match) {
+      setPreviewOrder(match);
+      onClearFocusOrder?.();
+    }
+  }, [focusOrderId, availableOrders, onClearFocusOrder]);
+
+  useEffect(() => {
+    if (!authReady || !user || !rider) return;
+    const q = query(collection(db, 'orders'), where('riderId', '==', user.uid), limit(40));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as Order);
+        list.sort((a, b) => b.orderId.localeCompare(a.orderId));
+        setMyOrders(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
+    );
+    return unsub;
+  }, [authReady, user, rider]);
+
+  // Load isolated customer contact PII and house/road photos strictly for orders currently assigned to THIS rider.
+  // Clears cached records immediately when an order is unassigned/reassigned away from this rider.
+  useEffect(() => {
+    if (!authReady || !user) {
+      setPrivateContacts({});
+      setDeliveryPhotos({});
+      return;
+    }
+    const activeOrderIds = new Set(myOrders.map((o) => o.orderId));
+    setPrivateContacts((prev) => {
+      const pruned: Record<string, OrderPrivateContact> = {};
+      Object.entries(prev).forEach(([id, val]) => {
+        if (activeOrderIds.has(id)) pruned[id] = val;
+      });
+      return pruned;
+    });
+    setDeliveryPhotos((prev) => {
+      const pruned: Record<string, OrderDeliveryPhotos> = {};
+      Object.entries(prev).forEach(([id, val]) => {
+        if (activeOrderIds.has(id)) pruned[id] = val;
+      });
+      return pruned;
+    });
+
+    if (myOrders.length === 0) return;
+    let active = true;
+    const loadPrivateDetails = async () => {
+      const nextContacts: Record<string, OrderPrivateContact> = {};
+      const nextPhotos: Record<string, OrderDeliveryPhotos> = {};
+      for (const ord of myOrders) {
+        if (!privateContacts[ord.orderId]) {
+          try {
+            const snap = await getDoc(doc(db, 'orders', ord.orderId, 'private', 'contact'));
+            if (snap.exists()) {
+              nextContacts[ord.orderId] = snap.data() as OrderPrivateContact;
+            }
+          } catch {
+            // Revoked or unavailable
+          }
+        }
+        if (!deliveryPhotos[ord.orderId]) {
+          try {
+            const pSnap = await getDoc(doc(db, 'orders', ord.orderId, 'private', 'deliveryPhotos'));
+            if (pSnap.exists()) {
+              nextPhotos[ord.orderId] = pSnap.data() as OrderDeliveryPhotos;
+            }
+          } catch {
+            // Revoked or unavailable
+          }
+        }
+      }
+      if (!active) return;
+      if (Object.keys(nextContacts).length > 0) {
+        setPrivateContacts((prev) => ({ ...prev, ...nextContacts }));
+      }
+      if (Object.keys(nextPhotos).length > 0) {
+        setDeliveryPhotos((prev) => ({ ...prev, ...nextPhotos }));
+      }
+    };
+    void loadPrivateDetails();
+    return () => {
+      active = false;
+    };
+  }, [authReady, user, myOrders]);
+
+  const earnings = useMemo(() => {
+    const delivered = myOrders.filter((o) => o.status === 'Delivered');
+    const pending = myOrders.filter((o) =>
+      ['Accepted', 'Shopping / Preparing', 'Picked Up', 'On The Way'].includes(o.status)
+    );
+    return {
+      completedCount: delivered.length,
+      total: delivered.reduce((s, o) => s + o.riderAllocation, 0),
+      pending: pending.reduce((s, o) => s + o.riderAllocation, 0),
+    };
+  }, [myOrders]);
+
+  const handleRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !locSel.neighborhoodId) {
+      notify('Select your preferred District → Upazila → Village/Union → Neighborhood/Mohalla.', 'error');
+      return;
+    }
+    try {
+      await setDoc(doc(db, 'deliveryPersonnel', user.uid), {
+        riderId: user.uid,
+        uid: user.uid,
+        fullName: fullName.trim().slice(0, 120),
+        phone: phone.trim().slice(0, 30),
+        email: (user.email || '').slice(0, 200),
+        locationId: locSel.neighborhoodId,
+        assignedLocationIds: [locSel.neighborhoodId],
+        vehicleType,
+        presentAddress: presentAddress.trim().slice(0, 240),
+        emergencyContact: emergencyContact.trim().slice(0, 80),
+        nidLastFour: nidLastFour.trim().slice(0, 20),
+        approvalStatus: 'pending',
+        isOnline: false,
+        rating: 5.0,
+        completedDeliveries: 0,
+        totalEarnings: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      notify('Rider application submitted. Admin approval and location assignment required.', 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `deliveryPersonnel/${user.uid}`);
+    }
+  };
+
+  const toggleOnline = async () => {
+    if (!user || !rider) return;
+    try {
+      await updateDoc(doc(db, 'deliveryPersonnel', user.uid), {
+        isOnline: !rider.isOnline,
+        updatedAt: serverTimestamp(),
+      });
+      // Sync online state to non-PII dispatch record if approved
+      if (rider.approvalStatus === 'approved') {
+        await updateDoc(doc(db, 'publicRiders', user.uid), {
+          isOnline: !rider.isOnline,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `deliveryPersonnel/${user.uid}`);
+    }
+  };
+
+  const handleIgnoreOrder = async (order: Order) => {
+    if (!user || !rider || rider.approvalStatus !== 'approved') return;
+    try {
+      await updateDoc(doc(db, 'orders', order.orderId), {
+        ignoredByRiderIds: arrayUnion(user.uid),
+        updatedAt: serverTimestamp(),
+      });
+      setPreviewOrder(null);
+      notify(`Order ${order.orderId} ignored. Other eligible riders can still accept it.`, 'info');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `orders/${order.orderId}`);
+    }
+  };
+
+  const handleAtomicAccept = async (order: Order) => {
+    if (!user || !rider) return;
+    if (rider.approvalStatus !== 'approved') {
+      notify('Your rider account must be approved by Admin before accepting orders.', 'error');
+      return;
+    }
+    if (!authorizedLocationIds.includes(order.locationId)) {
+      notify('You are not authorized to accept orders outside your assigned locations.', 'error');
+      return;
+    }
+    const orderRef = doc(db, 'orders', order.orderId);
+    try {
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(orderRef);
+        if (!snap.exists()) throw new Error('Order no longer exists.');
+        const current = snap.data() as Order;
+        if (current.riderId && current.riderId !== '') {
+          throw new Error('Another rider already accepted this order.');
+        }
+        if ((current.ignoredByRiderIds || []).includes(user.uid)) {
+          throw new Error('You have already ignored this order.');
+        }
+        if (!['Pending', 'Confirmed'].includes(current.status)) {
+          throw new Error('Order is no longer available.');
+        }
+        tx.update(orderRef, {
+          riderId: user.uid,
+          riderName: rider.fullName,
+          riderPhone: rider.phone,
+          riderVehicle: rider.vehicleType,
+          status: 'Accepted',
+          updatedAt: serverTimestamp(),
+        });
+      });
+
+      // Notify customer immediately with accepted rider profile (no OTP)
+      const nId = `NTF-${Date.now()}-ACC`;
+      await setDoc(doc(db, 'notifications', nId), {
+        notificationId: nId,
+        recipientId: order.customerId,
+        title: `Rider assigned for ${order.orderId}`,
+        body: `${rider.fullName} (${rider.vehicleType}) · ${rider.phone} accepted your order. Live chat is now open.`,
+        type: 'rider_accepted',
+        orderId: order.orderId,
+        isRead: false,
+        createdAt: serverTimestamp(),
+      }).catch(() => {});
+
+      setPreviewOrder(null);
+      notify(`Accepted ${order.orderId}. Customer contact and chat are now unlocked.`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to accept order.', 'error');
+    }
+  };
+
+  const advanceStatus = async (order: Order, nextStatus: 'Picked Up' | 'On The Way' | 'Delivered') => {
+    if (nextStatus === 'Delivered') {
+      const entered = (otpInputs[order.orderId] || '').trim();
+      if (entered.length !== 4) {
+        notify('Enter the 4-digit OTP provided by the customer.', 'error');
+        return;
+      }
+      // Verify securely against isolated /orders/{orderId}/security/otp without displaying OTP on screen
+      try {
+        const otpSnap = await getDoc(doc(db, 'orders', order.orderId, 'security', 'otp'));
+        if (!otpSnap.exists()) {
+          notify('OTP record not found for this order.', 'error');
+          return;
+        }
+        const secret = otpSnap.data() as OrderOtpSecret;
+        if (entered !== secret.otp) {
+          notify('Incorrect delivery OTP. Ask the customer to confirm their 4-digit OTP.', 'error');
+          return;
+        }
+      } catch {
+        notify('Unable to verify delivery OTP.', 'error');
+        return;
+      }
+    }
+
+    try {
+      await updateDoc(doc(db, 'orders', order.orderId), {
+        status: nextStatus,
+        ...(nextStatus === 'Delivered'
+          ? {
+              paymentStatus: order.paymentMethod === 'cod' ? 'collected' : order.paymentStatus,
+            }
+          : {}),
+        updatedAt: serverTimestamp(),
+      });
+      notify(`Order ${order.orderId} marked as ${nextStatus}.`, 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `orders/${order.orderId}`);
+    }
+  };
+
+  const resolveLocName = (locId: string) => {
+    const node = locations.find((l) => l.locationId === locId);
+    if (!node) return locId;
+    return lang === 'bn' ? node.nameBn || node.name : node.name;
+  };
+
+  if (!user) {
+    return (
+      <EmailPasswordSignInCard
+        title="Delivery Portal"
+        subtitle="Sign in or create a rider account with Email & Password to apply for delivery access in your Admin-assigned locations."
+        icon={<Bike className="w-5 h-5 text-emerald-700" />}
+        allowRegistration
+        emailPlaceholder="rider@example.com"
+      />
+    );
+  }
+
+  if (!rider) {
+    return (
+      <div className="max-w-3xl mx-auto px-4 py-10">
+        <h1 className="font-display text-2xl font-bold text-slate-900 mb-2">Delivery rider application</h1>
+        <p className="text-sm text-slate-600 mb-6">
+          Select your preferred active location below. Final location assignments are controlled by the Super Admin.
+        </p>
+        <form onSubmit={handleRegister} className="border border-slate-200 rounded-xl p-6 space-y-4 bg-white">
+          <SearchableLocationSelect
+            lang={lang}
+            locations={locations}
+            value={locSel}
+            onChange={setLocSel}
+            activeOnly
+          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <input required value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Full name" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+            <input required value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Mobile (+880 17XX...)" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+            <select value={vehicleType} onChange={(e) => setVehicleType(e.target.value as VehicleType)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
+              <option value="motorbike">Motorbike</option>
+              <option value="bicycle">Bicycle</option>
+              <option value="ebike">E-Bike</option>
+              <option value="van">Mini Van</option>
+            </select>
+            <input required value={emergencyContact} onChange={(e) => setEmergencyContact(e.target.value)} placeholder="Emergency contact name & phone" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+            <input required value={nidLastFour} onChange={(e) => setNidLastFour(e.target.value)} placeholder="NID reference (last 4 digits)" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          </div>
+          <input required value={presentAddress} onChange={(e) => setPresentAddress(e.target.value)} placeholder="Present address" className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          <button
+            type="submit"
+            disabled={!locSel.neighborhoodId}
+            className="px-6 py-2.5 bg-emerald-700 text-white text-sm font-semibold rounded-lg hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+          >
+            Submit Rider Application
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  return (
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200">
+        <div>
+          <p className="text-xs text-slate-500">
+            Delivery Portal · {rider.vehicleType} · Assigned locations:{' '}
+            <strong className="text-slate-800">
+              {authorizedLocationIds.map(resolveLocName).join(', ')}
+            </strong>{' '}
+            · Status: <strong>{rider.approvalStatus}</strong>
+          </p>
+          <h1 className="font-display text-2xl font-bold text-slate-900">{rider.fullName}</h1>
+        </div>
+        {rider.approvalStatus === 'approved' && (
+          <button
+            type="button"
+            onClick={() => void toggleOnline()}
+            className={`px-5 py-2.5 rounded-lg text-sm font-semibold cursor-pointer ${
+              rider.isOnline
+                ? 'bg-emerald-700 text-white hover:bg-emerald-800'
+                : 'bg-slate-200 text-slate-800 hover:bg-slate-300'
+            }`}
+          >
+            {rider.isOnline ? t.online : t.offline}
+          </button>
+        )}
+      </div>
+
+      {rider.approvalStatus !== 'approved' && (
+        <div className="border border-amber-200 bg-amber-50 rounded-xl p-4 text-sm text-amber-900 flex items-center gap-2">
+          <ShieldCheck className="w-5 h-5 shrink-0" />
+          Awaiting Super Admin approval and location authorization before order requests appear.
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="border border-slate-200 rounded-xl p-5">
+          <p className="text-xs text-slate-500">Completed deliveries</p>
+          <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums mt-1">{earnings.completedCount}</p>
+        </div>
+        <div className="border border-slate-200 rounded-xl p-5">
+          <p className="text-xs text-slate-500">Total rider earnings</p>
+          <p className="text-2xl font-bold font-mono text-emerald-700 tabular-nums mt-1">{formatBDT(earnings.total)}</p>
+        </div>
+        <div className="border border-slate-200 rounded-xl p-5">
+          <p className="text-xs text-slate-500">Pending earnings (active)</p>
+          <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums mt-1">{formatBDT(earnings.pending)}</p>
+        </div>
+      </div>
+
+      <section className="space-y-3">
+        <h2 className="text-lg font-semibold text-slate-900">
+          Incoming order requests ({availableOrders.length})
+        </h2>
+        {availableOrders.length === 0 ? (
+          <div className="border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
+            No unassigned orders in your assigned locations right now.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {availableOrders.map((ord) => (
+              <div key={ord.orderId} className="border border-slate-200 rounded-xl p-5 bg-white space-y-3">
+                <div className="flex justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-mono text-slate-500">{ord.orderId}</p>
+                    <h3 className="text-base font-semibold text-slate-900">{ord.shopName}</h3>
+                    <p className="text-xs text-slate-600">{ord.locationLabel}</p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-xs text-slate-500">Your fee</p>
+                    <p className="font-mono font-bold text-emerald-700 text-lg tabular-nums">
+                      {formatBDT(ord.riderAllocation)}
+                    </p>
+                  </div>
+                </div>
+                <p className="text-xs font-mono text-slate-600 tabular-nums">
+                  {ord.items.length} item(s) · {formatKg(ord.totalWeightKg)} · Order total: {formatBDT(ord.finalAmount)}
+                </p>
+                <p className="text-[11px] text-slate-500 flex items-center gap-1">
+                  <Lock className="w-3 h-3 shrink-0" />
+                  Customer contact details &amp; OTP are protected until acceptance.
+                </p>
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewOrder(ord)}
+                    className="col-span-2 py-2 text-xs font-medium border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  >
+                    Inspect order details
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleIgnoreOrder(ord)}
+                    className="py-2.5 text-xs font-semibold border border-red-200 text-red-700 rounded-lg hover:bg-red-50 cursor-pointer"
+                  >
+                    {t.ignoreOrder}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleAtomicAccept(ord)}
+                    className="py-2.5 bg-emerald-700 text-white text-xs font-semibold rounded-lg hover:bg-emerald-800 cursor-pointer"
+                  >
+                    {t.acceptOrder}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="space-y-4">
+        <h2 className="text-lg font-semibold text-slate-900">My assigned deliveries</h2>
+        {myOrders.length === 0 ? (
+          <div className="border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
+            Accept an incoming request to start delivering.
+          </div>
+        ) : (
+          myOrders.map((ord) => {
+            const active = ['Accepted', 'Shopping / Preparing', 'Picked Up', 'On The Way'].includes(ord.status);
+            const contact = privateContacts[ord.orderId];
+            const dPhotos = deliveryPhotos[ord.orderId];
+            return (
+              <div key={ord.orderId} className="border border-slate-200 rounded-xl p-5 bg-white space-y-4">
+                <div className="flex flex-wrap justify-between gap-2 pb-3 border-b border-slate-100">
+                  <div>
+                    <p className="text-xs font-mono text-slate-500">{ord.orderId} · {ord.status}</p>
+                    <h3 className="text-base font-semibold text-slate-900">
+                      {ord.shopName} → {contact?.customerName || 'Loading customer...'}
+                    </h3>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      {contact ? `${contact.deliveryAddress} · ${contact.customerPhone}` : ord.locationLabel}
+                    </p>
+                    {contact?.deliveryInstructions && (
+                      <p className="text-xs text-emerald-800 mt-1">
+                        Instructions: {contact.deliveryInstructions}
+                      </p>
+                    )}
+                  </div>
+                  <div className="text-right font-mono tabular-nums">
+                    <p className="text-xs text-slate-500">Collect ({ord.paymentMethod.toUpperCase()})</p>
+                    <p className="text-base font-bold text-slate-900">{formatBDT(ord.finalAmount)}</p>
+                    <p className="text-xs text-emerald-700">Your fee: {formatBDT(ord.riderAllocation)}</p>
+                  </div>
+                </div>
+
+                {dPhotos && (dPhotos.housePhotoDataUrl || dPhotos.roadPhotoDataUrl) && (
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-medium text-slate-600 flex items-center gap-1.5">
+                      <Lock className="w-3 h-3 text-emerald-700" />
+                      Destination photos (private — revoked if reassigned)
+                    </p>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      {dPhotos.housePhotoDataUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setZoomedPhoto({ label: 'House / Building Photo', src: dPhotos.housePhotoDataUrl })}
+                          className="text-left space-y-1 cursor-pointer group"
+                        >
+                          <div className="h-24 rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
+                            <img src={dPhotos.housePhotoDataUrl} alt="House" className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
+                          </div>
+                          <span className="text-[11px] text-slate-600">House / Building</span>
+                        </button>
+                      )}
+                      {dPhotos.roadPhotoDataUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setZoomedPhoto({ label: 'Road / Street Photo', src: dPhotos.roadPhotoDataUrl })}
+                          className="text-left space-y-1 cursor-pointer group"
+                        >
+                          <div className="h-24 rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
+                            <img src={dPhotos.roadPhotoDataUrl} alt="Road" className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
+                          </div>
+                          <span className="text-[11px] text-slate-600">Road / Street</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setChatOrder(ord)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium border border-slate-300 text-slate-800 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    {active ? 'Chat customer' : 'View chat history'}
+                  </button>
+
+                  {active && ['Accepted', 'Shopping / Preparing'].includes(ord.status) && (
+                    <button
+                      type="button"
+                      onClick={() => void advanceStatus(ord, 'Picked Up')}
+                      className="px-4 py-2 text-xs font-semibold bg-slate-900 text-white rounded-lg cursor-pointer"
+                    >
+                      Confirm Pickup
+                    </button>
+                  )}
+                  {active && ord.status === 'Picked Up' && (
+                    <button
+                      type="button"
+                      onClick={() => void advanceStatus(ord, 'On The Way')}
+                      className="px-4 py-2 text-xs font-semibold bg-slate-900 text-white rounded-lg cursor-pointer"
+                    >
+                      Start Delivery
+                    </button>
+                  )}
+                  {active && ord.status === 'On The Way' && (
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        maxLength={4}
+                        value={otpInputs[ord.orderId] || ''}
+                        onChange={(e) => setOtpInputs((p) => ({ ...p, [ord.orderId]: e.target.value }))}
+                        placeholder="4-digit customer OTP"
+                        className="w-36 px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void advanceStatus(ord, 'Delivered')}
+                        className="px-4 py-2 text-xs font-semibold bg-emerald-700 text-white rounded-lg cursor-pointer"
+                      >
+                        Complete Delivery
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </section>
+
+      {/* INCOMING ORDER DETAILS MODAL (Accept / Ignore) */}
+      {previewOrder && (
+        <div className="fixed inset-0 z-[80] bg-slate-900/45 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg p-6 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Incoming Order Request</h3>
+                <p className="text-xs font-mono text-slate-500">{previewOrder.orderId}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewOrder(null)}
+                className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-2 text-sm">
+              <p><strong>Shop:</strong> {previewOrder.shopName}</p>
+              <p className="text-xs text-slate-600">{previewOrder.shopAddress}</p>
+              <p><strong>Delivery location:</strong> {previewOrder.locationLabel || getLocationLabel({ districtId: previewOrder.districtId, upazilaId: previewOrder.upazilaId, unionVillageId: previewOrder.unionVillageId, neighborhoodId: previewOrder.neighborhoodId }, locations, lang)}</p>
+            </div>
+
+            <div className="border-t border-b border-slate-200 py-3 space-y-1.5 text-xs">
+              <p className="font-semibold text-slate-800">Ordered products</p>
+              {previewOrder.items.map((it) => (
+                <div key={it.productId} className="flex justify-between gap-2 font-mono tabular-nums">
+                  <span>{it.name} × {it.quantity}</span>
+                  <span>{formatKg(it.weightKg * it.quantity)}</span>
+                </div>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums bg-slate-50 p-3 rounded-lg">
+              <span>Order total: <strong>{formatBDT(previewOrder.finalAmount)}</strong></span>
+              <span>Delivery charge: <strong>{formatBDT(previewOrder.deliveryCharge)}</strong></span>
+              <span>Your fee: <strong className="text-emerald-700">{formatBDT(previewOrder.riderAllocation)}</strong></span>
+              <span>Weight: <strong>{formatKg(previewOrder.totalWeightKg)}</strong></span>
+            </div>
+
+            <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
+              <Lock className="w-3.5 h-3.5 shrink-0" />
+              Customer phone, full street address, and delivery OTP remain protected until you accept this order.
+            </p>
+
+            <div className="grid grid-cols-2 gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => void handleIgnoreOrder(previewOrder)}
+                className="py-2.5 border border-red-200 text-red-700 text-sm font-semibold rounded-lg hover:bg-red-50 cursor-pointer"
+              >
+                {t.ignoreOrder}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleAtomicAccept(previewOrder)}
+                className="inline-flex items-center justify-center gap-1.5 py-2.5 bg-emerald-700 text-white text-sm font-semibold rounded-lg hover:bg-emerald-800 cursor-pointer"
+              >
+                <Check className="w-4 h-4" />
+                {t.acceptOrder}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {zoomedPhoto && (
+        <div
+          className="fixed inset-0 z-[90] bg-slate-950/80 flex items-center justify-center p-4"
+          onClick={() => setZoomedPhoto(null)}
+        >
+          <div className="bg-white rounded-xl overflow-hidden max-w-xl w-full" onClick={(e) => e.stopPropagation()}>
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+              <p className="text-sm font-semibold text-slate-900">{zoomedPhoto.label}</p>
+              <button
+                type="button"
+                onClick={() => setZoomedPhoto(null)}
+                className="p-1 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <img src={zoomedPhoto.src} alt={zoomedPhoto.label} className="w-full max-h-[75vh] object-contain bg-slate-100" />
+          </div>
+        </div>
+      )}
+
+      {chatOrder && (
+        <OrderChatModal order={chatOrder} senderRole="rider" onClose={() => setChatOrder(null)} />
+      )}
+    </div>
+  );
+};
