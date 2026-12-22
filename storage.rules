@@ -1,0 +1,62 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Global default-deny safety net
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email_verified == true && request.auth.token.email == 'naeem62.official@gmail.com') ||
+        firestore.exists(/databases/ai-studio-fb502e31-7982-4582-b96c-f71d719329c5/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOrderParticipant(orderId) {
+      return isSignedIn() &&
+        firestore.exists(/databases/ai-studio-fb502e31-7982-4582-b96c-f71d719329c5/documents/orders/$(orderId)) && (
+          firestore.get(/databases/ai-studio-fb502e31-7982-4582-b96c-f71d719329c5/documents/orders/$(orderId)).data.customerId == request.auth.uid ||
+          firestore.get(/databases/ai-studio-fb502e31-7982-4582-b96c-f71d719329c5/documents/orders/$(orderId)).data.riderId == request.auth.uid ||
+          isAdmin()
+        );
+    }
+
+    function isValidImageUpload() {
+      return request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+
+    // Customer private location photos: house, road1, road2 (owner and Super Admin ONLY)
+    match /customerPhotos/{customerId}/{photoCategory} {
+      allow read: if isSignedIn() &&
+        photoCategory in ['house', 'road1', 'road2'] &&
+        (request.auth.uid == customerId || isAdmin());
+      allow create, update: if isSignedIn() &&
+        photoCategory in ['house', 'road1', 'road2'] &&
+        (request.auth.uid == customerId || isAdmin()) &&
+        isValidImageUpload();
+      allow delete: if isSignedIn() &&
+        photoCategory in ['house', 'road1', 'road2'] &&
+        (request.auth.uid == customerId || isAdmin());
+    }
+
+    // Order delivery photos: customer, currently assigned rider, and Super Admin ONLY (revoked on reassignment)
+    match /orderDeliveryPhotos/{orderId}/{photoCategory} {
+      allow read: if photoCategory in ['house', 'road1', 'road2'] && isOrderParticipant(orderId);
+      allow create, update: if isSignedIn() &&
+        photoCategory in ['house', 'road1', 'road2'] &&
+        isValidImageUpload() && (
+          isAdmin() ||
+          firestore.get(/databases/ai-studio-fb502e31-7982-4582-b96c-f71d719329c5/documents/orders/$(orderId)).data.customerId == request.auth.uid
+        );
+      allow delete: if isAdmin();
+    }
+  }
+}

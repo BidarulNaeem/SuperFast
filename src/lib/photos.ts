@@ -2,7 +2,11 @@ import { CustomerPhotoCategory } from '../types';
 
 export const ALLOWED_IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
 export const MAX_RAW_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB raw upload limit
-export const MAX_COMPRESSED_DATA_URL_LENGTH = 360_000; // Fits safely under Firestore 1 MB doc limit
+export const MAX_COMPRESSED_DATA_URL_LENGTH = 260_000; // Fits 3 photos safely under Firestore 1 MB doc limit
+
+export function getPrivatePhotoPath(uid: string, category: CustomerPhotoCategory): string {
+  return `customerPrivate/${uid}/photos/${category}`;
+}
 
 export interface CompressedPhotoResult {
   category: CustomerPhotoCategory;

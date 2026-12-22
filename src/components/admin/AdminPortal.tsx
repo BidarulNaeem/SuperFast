@@ -123,11 +123,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [monitorOrder, setMonitorOrder] = useState<Order | null>(null);
   const [selectedCustomer, setSelectedCustomer] = useState<UserProfile | null>(null);
   const [selectedCustomerPhotos, setSelectedCustomerPhotos] = useState<{
-    profile?: string;
     house?: string;
-    road?: string;
+    road1?: string;
+    road2?: string;
     loading: boolean;
   }>({ loading: false });
+  const [selectedOrderPhotos, setSelectedOrderPhotos] = useState<{
+    order: Order | null;
+    house?: string;
+    road1?: string;
+    road2?: string;
+    loading: boolean;
+  }>({ order: null, loading: false });
 
   const [draftSettings, setDraftSettings] = useState<PlatformSettings>(settings);
 
@@ -135,15 +142,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setSelectedCustomer(c);
     setSelectedCustomerPhotos({ loading: true });
     try {
-      const [pSnap, hSnap, rSnap] = await Promise.all([
-        getDoc(doc(db, 'customerPrivate', c.uid, 'photos', 'profile')),
+      const [hSnap, r1Snap, r2Snap] = await Promise.all([
         getDoc(doc(db, 'customerPrivate', c.uid, 'photos', 'house')),
-        getDoc(doc(db, 'customerPrivate', c.uid, 'photos', 'road')),
+        getDoc(doc(db, 'customerPrivate', c.uid, 'photos', 'road1')),
+        getDoc(doc(db, 'customerPrivate', c.uid, 'photos', 'road2')),
       ]);
       setSelectedCustomerPhotos({
-        profile: pSnap.exists() ? (pSnap.data() as CustomerPrivatePhoto).dataUrl : undefined,
         house: hSnap.exists() ? (hSnap.data() as CustomerPrivatePhoto).dataUrl : undefined,
-        road: rSnap.exists() ? (rSnap.data() as CustomerPrivatePhoto).dataUrl : undefined,
+        road1: r1Snap.exists() ? (r1Snap.data() as CustomerPrivatePhoto).dataUrl : undefined,
+        road2: r2Snap.exists() ? (r2Snap.data() as CustomerPrivatePhoto).dataUrl : undefined,
         loading: false,
       });
       await recordAudit(
@@ -153,6 +160,36 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       );
     } catch {
       setSelectedCustomerPhotos({ loading: false });
+    }
+  };
+
+  const handleOpenOrderPhotos = async (o: Order) => {
+    setSelectedOrderPhotos({ order: o, loading: true });
+    try {
+      const snap = await getDoc(doc(db, 'orders', o.orderId, 'private', 'deliveryPhotos'));
+      if (snap.exists()) {
+        const d = snap.data() as {
+          housePhotoDataUrl?: string;
+          roadSidePhoto1DataUrl?: string;
+          roadSidePhoto2DataUrl?: string;
+        };
+        setSelectedOrderPhotos({
+          order: o,
+          house: d.housePhotoDataUrl || undefined,
+          road1: d.roadSidePhoto1DataUrl || undefined,
+          road2: d.roadSidePhoto2DataUrl || undefined,
+          loading: false,
+        });
+      } else {
+        setSelectedOrderPhotos({ order: o, loading: false });
+      }
+      await recordAudit(
+        'view_order_delivery_photos',
+        `orders/${o.orderId}/private/deliveryPhotos`,
+        `Admin reviewed delivery location photos for order ${o.orderId}`
+      );
+    } catch {
+      setSelectedOrderPhotos({ order: o, loading: false });
     }
   };
 
@@ -907,11 +944,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             ))}
                           </select>
                         </td>
-                        <td className="px-4 py-3 text-right">
+                        <td className="px-4 py-3 text-right space-x-3 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenOrderPhotos(o)}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:underline cursor-pointer"
+                          >
+                            <Lock className="w-3.5 h-3.5 text-emerald-700" />
+                            Photos
+                          </button>
                           <button
                             type="button"
                             onClick={() => setMonitorOrder(o)}
-                            className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:underline cursor-pointer whitespace-nowrap"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:underline cursor-pointer"
                           >
                             <MessageSquare className="w-3.5 h-3.5" />
                             View chat
@@ -1144,8 +1189,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-slate-50 p-4 rounded-lg border border-slate-200">
-              <p><strong>Phone:</strong> {selectedCustomer.phone || 'Not provided'} ({selectedCustomer.phoneVerified ? 'Verified' : 'Unverified — no SMS OTP'})</p>
-              <p><strong>Gmail Verified:</strong> {selectedCustomer.emailVerified ? 'Yes' : 'No'}</p>
+              <p><strong>Phone:</strong> {selectedCustomer.phone || 'Not provided'} (user-provided)</p>
+              <p><strong>Gmail:</strong> {selectedCustomer.email || 'Not provided'} (user-provided)</p>
               <p><strong>Account Status:</strong> {selectedCustomer.status}</p>
               <p><strong>Registration Complete:</strong> {selectedCustomer.registrationComplete ? 'Yes' : 'Incomplete'}</p>
               <p className="sm:col-span-2"><strong>Permanent Location:</strong> {selectedCustomer.locationLabel || 'Not selected'}</p>
@@ -1155,16 +1200,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             <div className="space-y-2">
               <p className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
                 <Lock className="w-3.5 h-3.5 text-emerald-700" />
-                Authorized Private Registration Photos (access recorded in Audit Log)
+                Authorized Private Location Photos (access recorded in Audit Log)
               </p>
               {selectedCustomerPhotos.loading ? (
                 <p className="text-xs text-slate-500 py-4">Loading private photos...</p>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   {[
-                    { label: 'Profile Photo', src: selectedCustomerPhotos.profile },
-                    { label: 'House / Building', src: selectedCustomerPhotos.house },
-                    { label: 'Road / Street', src: selectedCustomerPhotos.road },
+                    { label: 'বাড়ির ছবি (House Photo)', src: selectedCustomerPhotos.house },
+                    { label: 'রাস্তার পাশ ১ (Road Side 1)', src: selectedCustomerPhotos.road1 },
+                    { label: 'রাস্তার পাশ ২ (Road Side 2)', src: selectedCustomerPhotos.road2 },
                   ].map((item) => (
                     <div key={item.label} className="space-y-1">
                       <div className="h-36 rounded-lg overflow-hidden border border-slate-200 bg-slate-100 flex items-center justify-center">
@@ -1219,6 +1264,53 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </button>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {selectedOrderPhotos.order && (
+        <div className="fixed inset-0 z-[86] bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl p-6 space-y-4 shadow-xl">
+            <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-1.5">
+                  <Lock className="w-4 h-4 text-emerald-700" />
+                  Order Delivery Location Photos
+                </h3>
+                <p className="text-xs font-mono text-slate-500">
+                  {selectedOrderPhotos.order.orderId} · {selectedOrderPhotos.order.shopName}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedOrderPhotos({ order: null, loading: false })}
+                className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {selectedOrderPhotos.loading ? (
+              <p className="text-xs text-slate-500 py-8 text-center">Loading delivery photos...</p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {[
+                  { label: 'বাড়ির ছবি (House Photo)', src: selectedOrderPhotos.house },
+                  { label: 'রাস্তার পাশ ১ (Road Side 1)', src: selectedOrderPhotos.road1 },
+                  { label: 'রাস্তার পাশ ২ (Road Side 2)', src: selectedOrderPhotos.road2 },
+                ].map((item) => (
+                  <div key={item.label} className="space-y-1">
+                    <div className="h-40 rounded-lg overflow-hidden border border-slate-200 bg-slate-100 flex items-center justify-center">
+                      {item.src ? (
+                        <img src={item.src} alt={item.label} className="w-full h-full object-cover" />
+                      ) : (
+                        <span className="text-[11px] text-slate-400">No photo snapshot</span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-600 text-center font-medium">{item.label}</p>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

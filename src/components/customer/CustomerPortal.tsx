@@ -131,9 +131,9 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const [changeLocModalOpen, setChangeLocModalOpen] = useState(false);
   const [changeLocStep, setChangeLocStep] = useState<'confirm' | 'pick'>('confirm');
   const [privatePhotos, setPrivatePhotos] = useState<{
-    profile?: string;
     house?: string;
-    road?: string;
+    road1?: string;
+    road2?: string;
   }>({});
 
   const leafLocationId = selectedLocation.neighborhoodId;
@@ -161,16 +161,16 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     let active = true;
     const loadPrivatePhotos = async () => {
       try {
-        const [pSnap, hSnap, rSnap] = await Promise.all([
-          getDoc(doc(db, 'customerPrivate', user.uid, 'photos', 'profile')),
+        const [hSnap, r1Snap, r2Snap] = await Promise.all([
           getDoc(doc(db, 'customerPrivate', user.uid, 'photos', 'house')),
-          getDoc(doc(db, 'customerPrivate', user.uid, 'photos', 'road')),
+          getDoc(doc(db, 'customerPrivate', user.uid, 'photos', 'road1')),
+          getDoc(doc(db, 'customerPrivate', user.uid, 'photos', 'road2')),
         ]);
         if (!active) return;
         setPrivatePhotos({
-          profile: pSnap.exists() ? (pSnap.data() as CustomerPrivatePhoto).dataUrl : undefined,
           house: hSnap.exists() ? (hSnap.data() as CustomerPrivatePhoto).dataUrl : undefined,
-          road: rSnap.exists() ? (rSnap.data() as CustomerPrivatePhoto).dataUrl : undefined,
+          road1: r1Snap.exists() ? (r1Snap.data() as CustomerPrivatePhoto).dataUrl : undefined,
+          road2: r2Snap.exists() ? (r2Snap.data() as CustomerPrivatePhoto).dataUrl : undefined,
         });
       } catch {
         // Non-blocking private photo fetch
@@ -559,13 +559,14 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           otp,
         });
 
-        // Snapshot house & road photos strictly for the currently assigned rider + Admin (revoked automatically on reassignment)
-        if (privatePhotos.house || privatePhotos.road) {
+        // Snapshot all 3 location photos (House, Road Side 1, Road Side 2) strictly for the currently assigned rider + Admin
+        if (privatePhotos.house || privatePhotos.road1 || privatePhotos.road2) {
           batch.set(doc(db, 'orders', orderId, 'private', 'deliveryPhotos'), {
             orderId,
             customerId: user.uid,
             housePhotoDataUrl: privatePhotos.house || '',
-            roadPhotoDataUrl: privatePhotos.road || '',
+            roadSidePhoto1DataUrl: privatePhotos.road1 || '',
+            roadSidePhoto2DataUrl: privatePhotos.road2 || '',
           });
         }
 
@@ -799,17 +800,9 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       {/* Sub-navigation & Permanent Customer Profile + Locked Location Bar */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 mb-6 border-b border-slate-200">
         <div className="flex items-center gap-3 min-w-0">
-          {privatePhotos.profile ? (
-            <img
-              src={privatePhotos.profile}
-              alt={profile?.displayName || 'Customer'}
-              className="w-10 h-10 rounded-full object-cover border border-slate-200 shrink-0"
-            />
-          ) : (
-            <div className="w-10 h-10 rounded-full bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
-              <UserIcon className="w-5 h-5 text-emerald-700" />
-            </div>
-          )}
+          <div className="w-10 h-10 rounded-full bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
+            <UserIcon className="w-5 h-5 text-emerald-700" />
+          </div>
           <div className="min-w-0">
             <p className="text-sm font-semibold text-slate-900 truncate">
               {profile?.displayName || user?.displayName || 'Customer'}

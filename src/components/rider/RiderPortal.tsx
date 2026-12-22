@@ -588,40 +588,82 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                   </div>
                 </div>
 
-                {dPhotos && (dPhotos.housePhotoDataUrl || dPhotos.roadPhotoDataUrl) && (
-                  <div className="space-y-2">
-                    <p className="text-[11px] font-medium text-slate-600 flex items-center gap-1.5">
-                      <Lock className="w-3 h-3 text-emerald-700" />
-                      Destination photos (private — revoked if reassigned)
-                    </p>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                      {dPhotos.housePhotoDataUrl && (
-                        <button
-                          type="button"
-                          onClick={() => setZoomedPhoto({ label: 'House / Building Photo', src: dPhotos.housePhotoDataUrl })}
-                          className="text-left space-y-1 cursor-pointer group"
-                        >
-                          <div className="h-24 rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
-                            <img src={dPhotos.housePhotoDataUrl} alt="House" className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
-                          </div>
-                          <span className="text-[11px] text-slate-600">House / Building</span>
-                        </button>
-                      )}
-                      {dPhotos.roadPhotoDataUrl && (
-                        <button
-                          type="button"
-                          onClick={() => setZoomedPhoto({ label: 'Road / Street Photo', src: dPhotos.roadPhotoDataUrl })}
-                          className="text-left space-y-1 cursor-pointer group"
-                        >
-                          <div className="h-24 rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
-                            <img src={dPhotos.roadPhotoDataUrl} alt="Road" className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
-                          </div>
-                          <span className="text-[11px] text-slate-600">Road / Street</span>
-                        </button>
-                      )}
+                {dPhotos &&
+                  (dPhotos.housePhotoDataUrl ||
+                    dPhotos.roadSidePhoto1DataUrl ||
+                    dPhotos.roadSidePhoto2DataUrl) && (
+                    <div className="space-y-2">
+                      <p className="text-[11px] font-medium text-slate-600 flex items-center gap-1.5">
+                        <Lock className="w-3 h-3 text-emerald-700" />
+                        Destination photos (private — revoked immediately if reassigned)
+                      </p>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                        {dPhotos.housePhotoDataUrl && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setZoomedPhoto({
+                                label: 'বাড়ির ছবি (House Photo)',
+                                src: dPhotos.housePhotoDataUrl,
+                              })
+                            }
+                            className="text-left space-y-1 cursor-pointer group"
+                          >
+                            <div className="h-24 rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
+                              <img
+                                src={dPhotos.housePhotoDataUrl}
+                                alt="House Photo"
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                              />
+                            </div>
+                            <span className="text-[11px] text-slate-600">বাড়ির ছবি (House)</span>
+                          </button>
+                        )}
+                        {dPhotos.roadSidePhoto1DataUrl && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setZoomedPhoto({
+                                label: 'রাস্তার পাশের ছবি ১ (Road Side Photo 1)',
+                                src: dPhotos.roadSidePhoto1DataUrl,
+                              })
+                            }
+                            className="text-left space-y-1 cursor-pointer group"
+                          >
+                            <div className="h-24 rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
+                              <img
+                                src={dPhotos.roadSidePhoto1DataUrl}
+                                alt="Road Side Photo 1"
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                              />
+                            </div>
+                            <span className="text-[11px] text-slate-600">রাস্তার পাশ ১ (Road 1)</span>
+                          </button>
+                        )}
+                        {dPhotos.roadSidePhoto2DataUrl && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setZoomedPhoto({
+                                label: 'রাস্তার পাশের ছবি ২ (Road Side Photo 2)',
+                                src: dPhotos.roadSidePhoto2DataUrl,
+                              })
+                            }
+                            className="text-left space-y-1 cursor-pointer group"
+                          >
+                            <div className="h-24 rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
+                              <img
+                                src={dPhotos.roadSidePhoto2DataUrl}
+                                alt="Road Side Photo 2"
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                              />
+                            </div>
+                            <span className="text-[11px] text-slate-600">রাস্তার পাশ ২ (Road 2)</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
 
                 <div className="flex flex-wrap items-center gap-2.5">
                   <button

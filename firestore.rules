@@ -299,20 +299,22 @@ service cloud.firestore {
 
     function isValidPrivatePhoto(data) {
       return data.customerId is string && data.customerId.size() <= 128 &&
-        data.category in ['profile', 'house', 'road'] &&
+        data.category in ['house', 'road1', 'road2'] &&
         data.mimeType in ['image/jpeg', 'image/png', 'image/webp'] &&
-        data.sizeBytes is number && data.sizeBytes > 0 && data.sizeBytes <= 350000 &&
-        data.dataUrl is string && data.dataUrl.size() <= 400000 &&
+        data.sizeBytes is number && data.sizeBytes > 0 && data.sizeBytes <= 260000 &&
+        data.dataUrl is string && data.dataUrl.size() <= 280000 &&
         data.dataUrl.matches('^data:image/(jpeg|png|webp);base64,.*');
     }
 
     function isValidDeliveryPhotos(data) {
       return data.orderId is string && data.orderId.size() <= 128 &&
         data.customerId is string && data.customerId.size() <= 128 &&
-        data.housePhotoDataUrl is string && data.housePhotoDataUrl.size() <= 400000 &&
+        data.housePhotoDataUrl is string && data.housePhotoDataUrl.size() <= 280000 &&
         (data.housePhotoDataUrl.size() == 0 || data.housePhotoDataUrl.matches('^data:image/(jpeg|png|webp);base64,.*')) &&
-        data.roadPhotoDataUrl is string && data.roadPhotoDataUrl.size() <= 400000 &&
-        (data.roadPhotoDataUrl.size() == 0 || data.roadPhotoDataUrl.matches('^data:image/(jpeg|png|webp);base64,.*'));
+        data.roadSidePhoto1DataUrl is string && data.roadSidePhoto1DataUrl.size() <= 280000 &&
+        (data.roadSidePhoto1DataUrl.size() == 0 || data.roadSidePhoto1DataUrl.matches('^data:image/(jpeg|png|webp);base64,.*')) &&
+        data.roadSidePhoto2DataUrl is string && data.roadSidePhoto2DataUrl.size() <= 280000 &&
+        (data.roadSidePhoto2DataUrl.size() == 0 || data.roadSidePhoto2DataUrl.matches('^data:image/(jpeg|png|webp);base64,.*'));
     }
 
     // ─── /admins ──────────────────────────────────────────────────────────
@@ -334,14 +336,15 @@ service cloud.firestore {
           (
             incoming().role == 'customer' &&
             incoming().phoneVerified == false &&
+            (!('emailVerified' in incoming()) || incoming().emailVerified == false) &&
             (
               incoming().status == 'pending' ||
               (
                 incoming().status == 'active' &&
                 incoming().registrationComplete == true &&
-                incoming().hasProfilePhoto == true &&
                 incoming().hasHousePhoto == true &&
-                incoming().hasRoadPhoto == true &&
+                incoming().hasRoadSidePhoto1 == true &&
+                incoming().hasRoadSidePhoto2 == true &&
                 incoming().selectedLocation is map &&
                 isActiveLocation(incoming().selectedLocation.neighborhoodId)
               )
@@ -357,7 +360,7 @@ service cloud.firestore {
           incoming().role == existing().role &&
           existing().status != 'suspended' &&
           (!('phoneVerified' in incoming()) || incoming().phoneVerified == false || incoming().phoneVerified == existing().phoneVerified) &&
-          (!('emailVerified' in incoming()) || incoming().emailVerified == existing().emailVerified || request.auth.token.email_verified == true) &&
+          (!('emailVerified' in incoming()) || incoming().emailVerified == false || incoming().emailVerified == existing().emailVerified || request.auth.token.email_verified == true) &&
           (
             (
               incoming().status == existing().status &&
@@ -365,7 +368,8 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'displayName', 'email', 'phone', 'normalizedPhone', 'photoURL', 'residentialAddress',
                 'language', 'selectedLocation', 'locationLabel', 'locationConfirmedAt',
-                'emailVerified', 'hasProfilePhoto', 'hasHousePhoto', 'hasRoadPhoto',
+                'emailVerified', 'hasHousePhoto', 'hasRoadSidePhoto1', 'hasRoadSidePhoto2',
+                'housePhotoUrl', 'roadSidePhoto1Url', 'roadSidePhoto2Url',
                 'registrationComplete', 'updatedAt'
               ])
             ) ||
@@ -373,15 +377,16 @@ service cloud.firestore {
               existing().status == 'pending' &&
               incoming().status == 'active' &&
               incoming().registrationComplete == true &&
-              incoming().hasProfilePhoto == true &&
               incoming().hasHousePhoto == true &&
-              incoming().hasRoadPhoto == true &&
+              incoming().hasRoadSidePhoto1 == true &&
+              incoming().hasRoadSidePhoto2 == true &&
               incoming().selectedLocation is map &&
               isActiveLocation(incoming().selectedLocation.neighborhoodId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'displayName', 'email', 'phone', 'normalizedPhone', 'photoURL', 'residentialAddress',
                 'language', 'status', 'selectedLocation', 'locationLabel', 'locationConfirmedAt',
-                'emailVerified', 'phoneVerified', 'hasProfilePhoto', 'hasHousePhoto', 'hasRoadPhoto',
+                'emailVerified', 'phoneVerified', 'hasHousePhoto', 'hasRoadSidePhoto1', 'hasRoadSidePhoto2',
+                'housePhotoUrl', 'roadSidePhoto1Url', 'roadSidePhoto2Url',
                 'registrationComplete', 'updatedAt'
               ])
             )
@@ -393,9 +398,9 @@ service cloud.firestore {
 
     // ─── /customerPrivate/{customerId}/photos/{category} (NO public URLs) ─
     match /customerPrivate/{customerId}/photos/{photoCategory} {
-      allow get: if isValidId(customerId) && photoCategory in ['profile', 'house', 'road'] && (isOwner(customerId) || isAdmin());
+      allow get: if isValidId(customerId) && photoCategory in ['house', 'road1', 'road2'] && (isOwner(customerId) || isAdmin());
       allow list: if isValidId(customerId) && (isOwner(customerId) || isAdmin());
-      allow create, update: if isValidId(customerId) && photoCategory in ['profile', 'house', 'road'] &&
+      allow create, update: if isValidId(customerId) && photoCategory in ['house', 'road1', 'road2'] &&
         (isOwner(customerId) || isAdmin()) &&
         isValidPrivatePhoto(incoming()) &&
         incoming().customerId == customerId &&
@@ -596,7 +601,7 @@ service cloud.firestore {
       allow update, delete: if isValidId(orderId) && isAdmin();
     }
 
-    // ─── /orders/{orderId}/private/deliveryPhotos (House & Road photos ONLY) ─
+    // ─── /orders/{orderId}/private/deliveryPhotos (House, Road Side 1 & 2 ONLY) ─
     match /orders/{orderId}/private/deliveryPhotos {
       allow get: if isValidId(orderId) && isOrderParticipant(orderId);
       allow list: if false;

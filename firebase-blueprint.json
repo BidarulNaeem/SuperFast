@@ -20,9 +20,12 @@
         "locationConfirmedAt": { "type": "string", "format": "date-time" },
         "emailVerified": { "type": "boolean" },
         "phoneVerified": { "type": "boolean" },
-        "hasProfilePhoto": { "type": "boolean" },
         "hasHousePhoto": { "type": "boolean" },
-        "hasRoadPhoto": { "type": "boolean" },
+        "hasRoadSidePhoto1": { "type": "boolean" },
+        "hasRoadSidePhoto2": { "type": "boolean" },
+        "housePhotoUrl": { "type": "string", "maxLength": 240 },
+        "roadSidePhoto1Url": { "type": "string", "maxLength": 240 },
+        "roadSidePhoto2Url": { "type": "string", "maxLength": 240 },
         "registrationComplete": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -235,30 +238,31 @@
     },
     "CustomerPrivatePhoto": {
       "title": "CustomerPrivatePhoto",
-      "description": "Private Canvas-compressed JPEG/PNG/WebP data URL stored inside owner+Admin-only vault (profile, house, road). Never exposed via public URL.",
+      "description": "Private Canvas-compressed JPEG/PNG/WebP data URL stored inside owner+Admin-only vault (house, road1, road2). Never exposed via public URL.",
       "type": "object",
       "properties": {
         "customerId": { "type": "string", "maxLength": 128 },
-        "category": { "type": "string", "enum": ["profile", "house", "road"] },
-        "dataUrl": { "type": "string", "maxLength": 400000 },
+        "category": { "type": "string", "enum": ["house", "road1", "road2"] },
+        "dataUrl": { "type": "string", "maxLength": 280000 },
         "mimeType": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp"] },
-        "sizeBytes": { "type": "number", "maximum": 350000 },
+        "sizeBytes": { "type": "number", "maximum": 260000 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["customerId", "category", "dataUrl", "mimeType", "sizeBytes"]
     },
     "OrderDeliveryPhotos": {
       "title": "OrderDeliveryPhotos",
-      "description": "Snapshot of customer house and road photos copied at checkout for delivery identification; readable ONLY by customer, currently assigned rider, or Admin.",
+      "description": "Snapshot of customer house, road side 1, and road side 2 photos copied at checkout for delivery identification; readable ONLY by customer, currently assigned rider, or Admin.",
       "type": "object",
       "properties": {
         "orderId": { "type": "string", "maxLength": 128 },
         "customerId": { "type": "string", "maxLength": 128 },
-        "housePhotoDataUrl": { "type": "string", "maxLength": 400000 },
-        "roadPhotoDataUrl": { "type": "string", "maxLength": 400000 },
+        "housePhotoDataUrl": { "type": "string", "maxLength": 280000 },
+        "roadSidePhoto1DataUrl": { "type": "string", "maxLength": 280000 },
+        "roadSidePhoto2DataUrl": { "type": "string", "maxLength": 280000 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["orderId", "customerId", "housePhotoDataUrl", "roadPhotoDataUrl"]
+      "required": ["orderId", "customerId", "housePhotoDataUrl", "roadSidePhoto1DataUrl", "roadSidePhoto2DataUrl"]
     },
     "PhoneRegistry": {
       "title": "PhoneRegistry",
@@ -274,7 +278,7 @@
   "firestore": {
     "/users/{userId}": { "schema": { "$ref": "#/entities/User" }, "description": "User profiles (owner or admin only)." },
     "/admins/{adminId}": { "schema": { "$ref": "#/entities/AdminMarker" }, "description": "Trusted admin allowlist markers." },
-    "/customerPrivate/{customerId}/photos/{photoCategory}": { "schema": { "$ref": "#/entities/CustomerPrivatePhoto" }, "description": "Private customer verification photos (profile, house, road) readable only by owner and Super Admin." },
+    "/customerPrivate/{customerId}/photos/{photoCategory}": { "schema": { "$ref": "#/entities/CustomerPrivatePhoto" }, "description": "Private customer location photos (house, road1, road2) readable only by owner and Super Admin." },
     "/phoneRegistry/{phoneHash}": { "schema": { "$ref": "#/entities/PhoneRegistry" }, "description": "SHA-256 phone uniqueness registry (no list/enumeration)." },
     "/locations/{locationId}": { "schema": { "$ref": "#/entities/LocationNode" }, "description": "Unified 6-level hierarchical manual locations." },
     "/categories/{categoryId}": { "schema": { "$ref": "#/entities/Category" }, "description": "Admin-managed product/shop categories." },
@@ -284,7 +288,7 @@
     "/publicRiders/{riderId}": { "schema": { "$ref": "#/entities/PublicRiderDispatch" }, "description": "Non-PII rider dispatch directory synced by Admin." },
     "/orders/{orderId}": { "schema": { "$ref": "#/entities/Order" }, "description": "Location-validated orders without PII or OTP." },
     "/orders/{orderId}/private/contact": { "schema": { "$ref": "#/entities/OrderPrivateContact" }, "description": "Customer contact PII isolated to participants." },
-    "/orders/{orderId}/private/deliveryPhotos": { "schema": { "$ref": "#/entities/OrderDeliveryPhotos" }, "description": "House and road delivery photo snapshot isolated to participants." },
+    "/orders/{orderId}/private/deliveryPhotos": { "schema": { "$ref": "#/entities/OrderDeliveryPhotos" }, "description": "House, road side 1, and road side 2 delivery photo snapshot isolated to participants." },
     "/orders/{orderId}/security/otp": { "schema": { "$ref": "#/entities/OrderOtpSecret" }, "description": "4-digit delivery OTP isolated to participants." },
     "/conversations/{orderId}/messages/{messageId}": { "schema": "ChatMessage", "description": "Customer-Rider real-time chat with readBy and auto-lock on closure." },
     "/notifications/{notificationId}": { "schema": "Notification", "description": "User-scoped and targeted order dispatch notifications." },

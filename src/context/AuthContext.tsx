@@ -83,13 +83,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         photoURL: '',
         role: isBootstrapAdmin ? 'admin' : 'customer',
         language: 'bn',
-        // Non-admin accounts stay pending until registration, Gmail OTP, 3 photos, and location are completed
+        // Non-admin accounts stay pending until registration, 3 required location photos, and delivery location are completed
         status: isBootstrapAdmin ? 'active' : 'pending',
         emailVerified: Boolean(firebaseUser.emailVerified),
         phoneVerified: false,
-        hasProfilePhoto: false,
         hasHousePhoto: false,
-        hasRoadPhoto: false,
+        hasRoadSidePhoto1: false,
+        hasRoadSidePhoto2: false,
         registrationComplete: Boolean(isBootstrapAdmin),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),

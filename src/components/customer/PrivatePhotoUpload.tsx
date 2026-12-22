@@ -12,6 +12,7 @@ interface PrivatePhotoUploadProps {
   label: string;
   helperText: string;
   value: CompressedPhotoResult | null;
+  progressPercent?: number | null;
   onChange: (next: CompressedPhotoResult | null) => void;
 }
 
@@ -20,6 +21,7 @@ export const PrivatePhotoUpload: React.FC<PrivatePhotoUploadProps> = ({
   label,
   helperText,
   value,
+  progressPercent = null,
   onChange,
 }) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -36,7 +38,11 @@ export const PrivatePhotoUpload: React.FC<PrivatePhotoUploadProps> = ({
       const compressed = await compressPrivateImage(file, category);
       onChange(compressed);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to process image.');
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'ছবি প্রসেস করা যায়নি। JPG, PNG বা WebP (সর্বোচ্চ ৫ MB) নির্বাচন করুন।'
+      );
     } finally {
       setProcessing(false);
     }
@@ -73,6 +79,19 @@ export const PrivatePhotoUpload: React.FC<PrivatePhotoUploadProps> = ({
               className="w-full h-full object-cover"
             />
           </div>
+          {progressPercent !== null && (
+            <div className="space-y-1">
+              <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-emerald-600 transition-all duration-200"
+                  style={{ width: `${Math.min(100, Math.max(0, progressPercent))}%` }}
+                />
+              </div>
+              <p className="text-[10px] font-mono text-emerald-700">
+                {progressPercent >= 100 ? 'আপলোড সম্পন্ন (100%)' : `আপলোড হচ্ছে... ${progressPercent}%`}
+              </p>
+            </div>
+          )}
           <div className="flex items-center justify-between gap-2 text-[11px]">
             <span className="text-slate-500 font-mono">{formatBytes(value.sizeBytes)}</span>
             <div className="flex items-center gap-2">
@@ -82,7 +101,7 @@ export const PrivatePhotoUpload: React.FC<PrivatePhotoUploadProps> = ({
                 className="inline-flex items-center gap-1 text-emerald-700 font-medium hover:underline cursor-pointer"
               >
                 <RefreshCw className="w-3 h-3" />
-                Replace
+                পরিবর্তন
               </button>
               <button
                 type="button"
@@ -93,7 +112,7 @@ export const PrivatePhotoUpload: React.FC<PrivatePhotoUploadProps> = ({
                 className="inline-flex items-center gap-1 text-red-600 font-medium hover:underline cursor-pointer"
               >
                 <Trash2 className="w-3 h-3" />
-                Remove
+                মুছে ফেলুন
               </button>
             </div>
           </div>
@@ -106,8 +125,10 @@ export const PrivatePhotoUpload: React.FC<PrivatePhotoUploadProps> = ({
           className="mt-auto h-32 border border-dashed border-slate-300 rounded-lg bg-slate-50 hover:bg-emerald-50/40 hover:border-emerald-600/60 transition-colors flex flex-col items-center justify-center gap-1.5 text-xs text-slate-600 cursor-pointer disabled:opacity-60"
         >
           <Upload className="w-5 h-5 text-slate-400" />
-          <span className="font-medium">{processing ? 'Compressing...' : 'Upload JPG, PNG, WebP'}</span>
-          <span className="text-[10px] text-slate-400">Max 5 MB · Stored privately</span>
+          <span className="font-medium">
+            {processing ? 'ছবি প্রস্তুত হচ্ছে...' : 'ছবি নির্বাচন করুন (JPG, PNG, WebP)'}
+          </span>
+          <span className="text-[10px] text-slate-400">সর্বোচ্চ ৫ MB · গোপনে সংরক্ষিত হবে</span>
         </button>
       )}
 

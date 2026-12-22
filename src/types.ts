@@ -53,7 +53,7 @@ export interface LocationNode {
   updatedAt?: unknown;
 }
 
-export type CustomerPhotoCategory = 'profile' | 'house' | 'road';
+export type CustomerPhotoCategory = 'house' | 'road1' | 'road2';
 
 export interface CustomerPrivatePhoto {
   customerId: string;
@@ -69,7 +69,8 @@ export interface OrderDeliveryPhotos {
   orderId: string;
   customerId: string;
   housePhotoDataUrl: string;
-  roadPhotoDataUrl: string;
+  roadSidePhoto1DataUrl: string;
+  roadSidePhoto2DataUrl: string;
 }
 
 export interface UserProfile {
@@ -88,9 +89,12 @@ export interface UserProfile {
   locationConfirmedAt?: unknown;
   emailVerified?: boolean;
   phoneVerified?: boolean;
-  hasProfilePhoto?: boolean;
+  housePhotoUrl?: string;
+  roadSidePhoto1Url?: string;
+  roadSidePhoto2Url?: string;
   hasHousePhoto?: boolean;
-  hasRoadPhoto?: boolean;
+  hasRoadSidePhoto1?: boolean;
+  hasRoadSidePhoto2?: boolean;
   registrationComplete?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
