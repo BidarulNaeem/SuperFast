@@ -1,0 +1,293 @@
+import React, { useMemo } from 'react';
+import { Minus, Plus, ShoppingCart } from 'lucide-react';
+import { AppLang, CartItem, Product, Shop } from '../../types';
+import { COPY, formatBDT, formatKg } from '../../lib/i18n';
+import { SafeImage } from '../SafeImage';
+
+export type CatalogViewMode = 'grid' | 'list';
+
+interface ShopProductGridProps {
+  products: Product[];
+  shops: Shop[];
+  cart: CartItem[];
+  lang: AppLang;
+  insideShop: boolean;
+  groupByCategory: boolean;
+  viewMode: CatalogViewMode;
+  onAddToCart: (product: Product) => void;
+  onUpdateCartQty: (productId: string, delta: number) => void;
+}
+
+export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
+  products,
+  shops,
+  cart,
+  lang,
+  insideShop,
+  groupByCategory,
+  viewMode,
+  onAddToCart,
+  onUpdateCartQty,
+}) => {
+  const t = COPY[lang];
+
+  const qtyByProductId = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const item of cart) {
+      map[item.product.productId] = (map[item.product.productId] || 0) + item.quantity;
+    }
+    return map;
+  }, [cart]);
+
+  const shopById = useMemo(() => {
+    const map = new Map<string, Shop>();
+    for (const s of shops) map.set(s.shopId, s);
+    return map;
+  }, [shops]);
+
+  const sections = useMemo(() => {
+    if (!groupByCategory) {
+      return [{ key: '__all__', label: '', items: products }];
+    }
+    const grouped = new Map<string, Product[]>();
+    for (const prod of products) {
+      const cat = prod.category || (lang === 'bn' ? 'অন্যান্য' : 'Other');
+      if (!grouped.has(cat)) grouped.set(cat, []);
+      grouped.get(cat)!.push(prod);
+    }
+    return Array.from(grouped.entries()).map(([cat, items]) => ({
+      key: cat,
+      label: cat,
+      items,
+    }));
+  }, [products, groupByCategory, lang]);
+
+  const renderAction = (product: Product, qtyInCart: number, compact = false) => {
+    if (product.stock <= 0) {
+      return (
+        <span className="text-[11px] font-medium text-slate-400 whitespace-nowrap shrink-0">
+          {t.outOfStock}
+        </span>
+      );
+    }
+
+    if (qtyInCart > 0) {
+      return (
+        <div
+          className="inline-flex items-center border border-emerald-700/30 bg-emerald-50 rounded-lg overflow-hidden shrink-0"
+          role="group"
+          aria-label={lang === 'bn' ? 'পরিমাণ পরিবর্তন' : 'Adjust quantity'}
+        >
+          <button
+            type="button"
+            onClick={() => onUpdateCartQty(product.productId, -1)}
+            className="w-7 h-7 flex items-center justify-center text-emerald-800 hover:bg-emerald-100 cursor-pointer transition-colors"
+            aria-label={lang === 'bn' ? 'কমান' : 'Decrease'}
+          >
+            <Minus className="w-3.5 h-3.5" />
+          </button>
+          <span className="w-6 text-center text-xs font-mono font-bold text-emerald-900 tabular-nums">
+            {qtyInCart}
+          </span>
+          <button
+            type="button"
+            disabled={qtyInCart >= product.stock}
+            onClick={() => onUpdateCartQty(product.productId, 1)}
+            className="w-7 h-7 flex items-center justify-center text-emerald-800 hover:bg-emerald-100 disabled:opacity-35 cursor-pointer transition-colors"
+            aria-label={lang === 'bn' ? 'বাড়ান' : 'Increase'}
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <button
+        type="button"
+        onClick={() => onAddToCart(product)}
+        className={`inline-flex items-center gap-1 bg-emerald-700 text-white text-xs font-semibold rounded-lg hover:bg-emerald-800 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+          compact ? 'px-3 py-1.5' : 'px-3 py-1.5'
+        }`}
+      >
+        <ShoppingCart className="w-3.5 h-3.5" />
+        <span>{lang === 'bn' ? 'যোগ করুন' : 'Add'}</span>
+      </button>
+    );
+  };
+
+  const renderGridCard = (product: Product) => {
+    const discount = Math.max(0, Number(product.discountPercent) || 0);
+    const discountedPrice = product.price * (1 - discount / 100);
+    const qtyInCart = qtyByProductId[product.productId] || 0;
+    const shop = shopById.get(product.shopId);
+    const displayName = lang === 'bn' ? product.nameBn || product.name : product.name;
+    const secondaryName =
+      lang === 'bn' && product.nameBn && product.name && product.nameBn !== product.name
+        ? product.name
+        : '';
+
+    return (
+      <article
+        key={product.productId}
+        className={`group border rounded-xl overflow-hidden bg-white flex flex-col transition-colors ${
+          qtyInCart > 0
+            ? 'border-emerald-600/60'
+            : 'border-slate-200 hover:border-slate-300'
+        }`}
+      >
+        <div className="relative aspect-square bg-slate-50 overflow-hidden border-b border-slate-100">
+          <SafeImage
+            src={product.imageUrl}
+            alt={displayName}
+            className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+          />
+          {discount > 0 && (
+            <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold font-mono tabular-nums">
+              -{discount}%
+            </span>
+          )}
+          {product.stock <= 0 && (
+            <div className="absolute inset-0 bg-white/75 flex items-center justify-center">
+              <span className="px-2.5 py-1 rounded bg-slate-900/85 text-white text-[11px] font-semibold">
+                {t.outOfStock}
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="p-3.5 flex flex-col flex-1">
+          <p className="text-[11px] text-slate-500 truncate tabular-nums">
+            {product.unit} · {formatKg(product.weightKg)}
+            {!insideShop && shop ? ` · ${shop.nameBn || shop.name}` : ''}
+          </p>
+
+          <h3 className="text-sm font-semibold text-slate-900 leading-snug line-clamp-2 min-h-[2.5rem] mt-1">
+            {displayName}
+          </h3>
+
+          {secondaryName && (
+            <p className="text-[11px] text-slate-400 truncate mt-0.5">{secondaryName}</p>
+          )}
+
+          <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+            {product.stock > 0
+              ? lang === 'bn'
+                ? `স্টক: ${product.stock} টি`
+                : `${product.stock} in stock`
+              : t.outOfStock}
+          </p>
+
+          <div className="mt-auto pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="font-mono text-sm sm:text-[15px] font-bold text-slate-900 tabular-nums leading-tight">
+                {formatBDT(discountedPrice)}
+              </p>
+              {discount > 0 && (
+                <p className="font-mono text-[11px] text-slate-400 line-through tabular-nums leading-tight">
+                  {formatBDT(product.price)}
+                </p>
+              )}
+            </div>
+            {renderAction(product, qtyInCart, true)}
+          </div>
+        </div>
+      </article>
+    );
+  };
+
+  const renderListRow = (product: Product) => {
+    const discount = Math.max(0, Number(product.discountPercent) || 0);
+    const discountedPrice = product.price * (1 - discount / 100);
+    const qtyInCart = qtyByProductId[product.productId] || 0;
+    const shop = shopById.get(product.shopId);
+    const displayName = lang === 'bn' ? product.nameBn || product.name : product.name;
+
+    return (
+      <article
+        key={product.productId}
+        className={`border rounded-xl bg-white p-3 flex items-center gap-3.5 transition-colors ${
+          qtyInCart > 0
+            ? 'border-emerald-600/60'
+            : 'border-slate-200 hover:border-slate-300'
+        }`}
+      >
+        <div className="relative w-20 h-20 sm:w-22 sm:h-22 rounded-lg overflow-hidden bg-slate-50 border border-slate-100 shrink-0">
+          <SafeImage
+            src={product.imageUrl}
+            alt={displayName}
+            className="w-full h-full object-cover"
+          />
+          {discount > 0 && (
+            <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-rose-600 text-white text-[9px] font-bold font-mono tabular-nums">
+              -{discount}%
+            </span>
+          )}
+        </div>
+
+        <div className="min-w-0 flex-1">
+          <p className="text-[11px] text-slate-500 truncate tabular-nums">
+            {product.category} · {product.unit} · {formatKg(product.weightKg)}
+            {!insideShop && shop ? ` · ${shop.nameBn || shop.name}` : ''}
+          </p>
+          <h3 className="text-sm font-semibold text-slate-900 truncate mt-0.5">
+            {displayName}
+          </h3>
+          {product.description && (
+            <p className="text-xs text-slate-500 line-clamp-1 mt-0.5">{product.description}</p>
+          )}
+          <div className="flex items-baseline gap-2 mt-1.5">
+            <span className="font-mono text-sm font-bold text-slate-900 tabular-nums">
+              {formatBDT(discountedPrice)}
+            </span>
+            {discount > 0 && (
+              <span className="font-mono text-xs text-slate-400 line-through tabular-nums">
+                {formatBDT(product.price)}
+              </span>
+            )}
+            <span className="text-[11px] text-slate-500 tabular-nums">
+              · {product.stock > 0 ? (lang === 'bn' ? `স্টক ${product.stock}` : `${product.stock} left`) : t.outOfStock}
+            </span>
+          </div>
+        </div>
+
+        <div className="shrink-0">{renderAction(product, qtyInCart)}</div>
+      </article>
+    );
+  };
+
+  if (products.length === 0) {
+    return (
+      <div className="border border-dashed border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
+        {lang === 'bn' ? 'কোনো পণ্য পাওয়া যায়নি।' : 'No matching products found.'}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-8">
+      {sections.map((section) => (
+        <div key={section.key} className="space-y-4">
+          {section.label && (
+            <div className="flex items-baseline justify-between gap-3 pb-2 border-b border-slate-200">
+              <h3 className="text-base font-bold text-slate-900">{section.label}</h3>
+              <span className="text-xs text-slate-500 tabular-nums">
+                {lang === 'bn' ? `${section.items.length} টি পণ্য` : `${section.items.length} items`}
+              </span>
+            </div>
+          )}
+
+          {viewMode === 'grid' ? (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-5">
+              {section.items.map(renderGridCard)}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {section.items.map(renderListRow)}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+};

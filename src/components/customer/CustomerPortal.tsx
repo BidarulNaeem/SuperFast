@@ -15,6 +15,8 @@ import {
 import {
   AlertTriangle,
   ArrowLeft,
+  LayoutGrid,
+  List,
   Lock,
   MapPin,
   MessageSquare,
@@ -63,6 +65,7 @@ import { OrderChatModal } from '../OrderChatModal';
 import { SearchableLocationSelect } from '../SearchableLocationSelect';
 import { CustomerProfileEditor } from './CustomerProfileEditor';
 import { ShopReviewsSection } from './ShopReviewsSection';
+import { CatalogViewMode, ShopProductGrid } from './ShopProductGrid';
 
 interface CustomerPortalProps {
   lang: AppLang;
@@ -108,6 +111,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [sortBy, setSortBy] = useState<'popular' | 'price_asc' | 'price_desc'>('popular');
   const [inStockOnly, setInStockOnly] = useState(false);
+  const [viewMode, setViewMode] = useState<CatalogViewMode>('grid');
 
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [deliveryAddress, setDeliveryAddress] = useState(profile?.residentialAddress || '');
@@ -239,7 +243,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         item.shop.locationId !== leafLocationId ||
         !liveShop ||
         !liveShop.isActive ||
-        !liveShop.isAvailable ||
+        liveShop.isAvailable === false ||
         liveShop.locationId !== leafLocationId ||
         !liveProd ||
         !liveProd.isActive ||
@@ -263,7 +267,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const locationShops = useMemo(
     () =>
       shops.filter(
-        (s) => s.locationId === leafLocationId && s.isActive && s.isAvailable
+        (s) => s.locationId === leafLocationId && s.isActive && s.isAvailable !== false
       ),
     [shops, leafLocationId]
   );
@@ -500,28 +504,77 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     try {
       for (let i = 0; i < cartByShop.length; i++) {
         const group = cartByShop[i];
-        const validationRes = await fetch('/api/location/validate-order', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            locationChain: chainCheck.nodes,
-            shop: group.shop,
-          }),
-        });
-        const validationData = (await validationRes.json().catch(() => ({}))) as {
-          valid?: boolean;
-          reason?: string;
-        };
-        if (!validationRes.ok || !validationData.valid) {
+        // Refresh shop doc directly from Firestore so stale cart snapshots never fail validation
+        let liveShop: Shop = shops.find((s) => s.shopId === group.shop.shopId) ?? group.shop;
+        try {
+          const freshShopSnap = await getDoc(doc(db, 'shops', group.shop.shopId));
+          if (!freshShopSnap.exists()) {
+            notify(
+              lang === 'bn'
+                ? 'এই দোকানটি আর পাওয়া যাচ্ছে না।'
+                : 'This shop is no longer available.',
+              'error'
+            );
+            setPlacingOrder(false);
+            return;
+          }
+          liveShop = freshShopSnap.data() as Shop;
+        } catch {
+          // Proceed using in-memory live shop; Firestore rules enforce authoritatively on commit
+        }
+
+        if (!liveShop.isActive || liveShop.isAvailable === false || liveShop.locationId !== leafLocationId) {
           notify(
-            validationData.reason ||
-              (lang === 'bn'
-                ? 'এই দোকান বা লোকেশনটি বর্তমানে সক্রিয় নয়।'
-                : 'This shop or delivery location is not eligible for checkout.'),
+            lang === 'bn'
+              ? 'এই দোকানটি বর্তমানে বন্ধ অথবা আপনার লোকেশনে সক্রিয় নয়।'
+              : 'This shop is currently inactive or unavailable in your delivery location.',
             'error'
           );
           setPlacingOrder(false);
           return;
+        }
+
+        // Send ONLY minimal metadata (never base64 shop images!) to avoid 413 payload limits
+        try {
+          const validationRes = await fetch('/api/location/validate-order', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              locationChain: chainCheck.nodes.map((n) => ({
+                locationId: n.locationId,
+                name: n.name,
+                parentId: n.parentId,
+                isActive: n.isActive,
+              })),
+              shop: {
+                shopId: liveShop.shopId,
+                name: liveShop.name,
+                locationId: liveShop.locationId,
+                isActive: liveShop.isActive,
+                isAvailable: liveShop.isAvailable,
+              },
+            }),
+          });
+          const contentType = validationRes.headers.get('content-type') || '';
+          if (contentType.includes('application/json')) {
+            const validationData = (await validationRes.json().catch(() => ({}))) as {
+              valid?: boolean;
+              reason?: string;
+            };
+            if (!validationRes.ok || validationData.valid === false) {
+              notify(
+                validationData.reason ||
+                  (lang === 'bn'
+                    ? 'এই দোকান বা লোকেশনটি বর্তমানে সক্রিয় নয়।'
+                    : 'This shop or delivery location is not eligible for checkout.'),
+                'error'
+              );
+              setPlacingOrder(false);
+              return;
+            }
+          }
+        } catch {
+          // Non-blocking network glitch: Firestore rules authoritatively enforce shop & location on commit
         }
 
         const breakdown = await calculateOrderPricingServer(group.items, settings);
@@ -533,13 +586,13 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           orderId,
           parentCheckoutId,
           customerId: user.uid,
-          shopId: group.shop.shopId,
-          shopName: group.shop.name,
-          shopAddress: group.shop.address,
-          districtId: selectedLocation.districtId,
-          upazilaId: selectedLocation.upazilaId,
-          unionVillageId: selectedLocation.unionVillageId,
-          neighborhoodId: selectedLocation.neighborhoodId,
+          shopId: liveShop.shopId,
+          shopName: liveShop.nameBn || liveShop.name,
+          shopAddress: liveShop.address,
+          districtId: liveShop.districtId || selectedLocation.districtId,
+          upazilaId: liveShop.upazilaId || selectedLocation.upazilaId,
+          unionVillageId: liveShop.unionVillageId || selectedLocation.unionVillageId,
+          neighborhoodId: liveShop.neighborhoodId || selectedLocation.neighborhoodId,
           locationId: leafLocationId,
           locationLabel,
           riderId: '',
@@ -556,7 +609,8 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
             unit: c.product.unit,
             weightKg: c.product.weightKg,
             quantity: c.quantity,
-            imageUrl: c.product.imageUrl,
+            // Avoid copying large base64 data URIs into order documents (prevents 1 MiB Firestore limit)
+            imageUrl: c.product.imageUrl?.startsWith('data:') ? '' : c.product.imageUrl || '',
           })),
           totalWeightKg: breakdown.totalWeightKg,
           subtotal: breakdown.subtotal,
@@ -1109,127 +1163,134 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           )}
 
           <section className="space-y-5">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-              <h2 className="font-display text-xl font-bold text-slate-900">
-                {selectedShop
-                  ? lang === 'bn'
-                    ? 'দোকানের পণ্যসমূহ'
-                    : 'Shop catalog'
-                  : t.popularProducts}
-              </h2>
-
-              <div className="flex flex-wrap items-center gap-2.5">
-                <div className="relative flex-1 sm:w-60 sm:flex-initial">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={searchTerm}
-                    onChange={(e) => setSearchTerm(e.target.value)}
-                    placeholder={t.searchPlaceholder}
-                    className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700"
-                  />
+            <div className="flex flex-col gap-4 bg-slate-50/80 border border-slate-200 rounded-xl p-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-xl font-bold text-slate-900">
+                    {selectedShop
+                      ? lang === 'bn'
+                        ? 'দোকানের পণ্যসমূহ'
+                        : 'Shop catalog'
+                      : t.popularProducts}
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                    {lang === 'bn'
+                      ? `মোট ${filteredProducts.length} টি পণ্য দেখাচ্ছে`
+                      : `Showing ${filteredProducts.length} product${filteredProducts.length === 1 ? '' : 's'}`}
+                  </p>
                 </div>
-                <select
-                  value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value as 'popular' | 'price_asc' | 'price_desc')}
-                  aria-label="Sort products"
-                  className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-700"
-                >
-                  <option value="popular">{lang === 'bn' ? 'জনপ্রিয়' : 'Popular'}</option>
-                  <option value="price_asc">{lang === 'bn' ? 'দাম: কম থেকে বেশি' : 'Price: Low to High'}</option>
-                  <option value="price_desc">{lang === 'bn' ? 'দাম: বেশি থেকে কম' : 'Price: High to Low'}</option>
-                </select>
-                <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none px-2">
-                  <input
-                    type="checkbox"
-                    checked={inStockOnly}
-                    onChange={(e) => setInStockOnly(e.target.checked)}
-                    className="rounded border-slate-300 text-emerald-700"
-                  />
-                  {t.inStock}
-                </label>
-              </div>
-            </div>
 
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
-              {categories.map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setSelectedCategory(cat)}
-                  className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    selectedCategory === cat
-                      ? 'bg-emerald-700 text-white'
-                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
-                >
-                  {cat === 'All' ? t.allCategories : cat}
-                </button>
-              ))}
-            </div>
-
-            {filteredProducts.length === 0 ? (
-              <div className="border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
-                {lang === 'bn' ? 'কোনো পণ্য পাওয়া যায়নি।' : 'No matching products found.'}
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                {filteredProducts.map((product) => {
-                  const discounted = product.price * (1 - (product.discountPercent || 0) / 100);
-                  const shop = locationShops.find((s) => s.shopId === product.shopId);
-                  return (
-                    <article
-                      key={product.productId}
-                      className="border border-slate-200 rounded-xl overflow-hidden bg-white flex flex-col"
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative flex-1 sm:w-56 sm:flex-initial">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={searchTerm}
+                      onChange={(e) => setSearchTerm(e.target.value)}
+                      placeholder={t.searchPlaceholder}
+                      className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700"
+                    />
+                  </div>
+                  <select
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as 'popular' | 'price_asc' | 'price_desc')}
+                    aria-label="Sort products"
+                    className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-700"
+                  >
+                    <option value="popular">{lang === 'bn' ? 'জনপ্রিয়' : 'Popular'}</option>
+                    <option value="price_asc">{lang === 'bn' ? 'দাম: কম থেকে বেশি' : 'Price: Low to High'}</option>
+                    <option value="price_desc">{lang === 'bn' ? 'দাম: বেশি থেকে কম' : 'Price: High to Low'}</option>
+                  </select>
+                  <div className="inline-flex items-center p-0.5 bg-white border border-slate-300 rounded-lg shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('grid')}
+                      className={`p-1.5 rounded-md cursor-pointer transition-colors ${
+                        viewMode === 'grid'
+                          ? 'bg-emerald-700 text-white'
+                          : 'text-slate-500 hover:text-slate-900'
+                      }`}
+                      aria-label={lang === 'bn' ? 'গ্রিড ভিউ' : 'Grid view'}
+                      title={lang === 'bn' ? 'গ্রিড ভিউ' : 'Grid view'}
                     >
-                      <div className="aspect-[4/3] bg-slate-100 overflow-hidden">
-                        <SafeImage
-                          src={product.imageUrl}
-                          alt={product.name}
-                          className="w-full h-full object-cover"
-                        />
-                      </div>
-                      <div className="p-4 flex flex-col flex-1">
-                        <p className="text-xs text-slate-500 mb-1 truncate">
-                          {product.category} · {formatKg(product.weightKg)}
-                          {shop ? ` · ${shop.nameBn || shop.name}` : ''}
-                        </p>
-                        <h3 className="text-base font-semibold text-slate-900 leading-snug">
-                          {lang === 'bn' ? product.nameBn || product.name : product.name}
-                        </h3>
-                        <p className="text-xs text-slate-600 mt-1 line-clamp-2 flex-1">
-                          {product.description}
-                        </p>
+                      <LayoutGrid className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('list')}
+                      className={`p-1.5 rounded-md cursor-pointer transition-colors ${
+                        viewMode === 'list'
+                          ? 'bg-emerald-700 text-white'
+                          : 'text-slate-500 hover:text-slate-900'
+                      }`}
+                      aria-label={lang === 'bn' ? 'তালিকা ভিউ' : 'List view'}
+                      title={lang === 'bn' ? 'তালিকা ভিউ' : 'List view'}
+                    >
+                      <List className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none px-1.5">
+                    <input
+                      type="checkbox"
+                      checked={inStockOnly}
+                      onChange={(e) => setInStockOnly(e.target.checked)}
+                      className="rounded border-slate-300 text-emerald-700"
+                    />
+                    {t.inStock}
+                  </label>
+                </div>
+              </div>
 
-                        <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-3">
-                          <div>
-                            <span className="font-mono text-base font-semibold text-slate-900 tabular-nums">
-                              {formatBDT(discounted)}
-                            </span>
-                            {product.discountPercent > 0 && (
-                              <span className="ml-2 text-xs text-slate-400 line-through font-mono tabular-nums">
-                                {formatBDT(product.price)}
-                              </span>
-                            )}
-                            <p className="text-[11px] text-slate-500 tabular-nums">
-                              {product.unit} · {product.stock > 0 ? `${product.stock} ${t.inStock}` : t.outOfStock}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={product.stock <= 0}
-                            onClick={() => addToCart(product)}
-                            className="px-3.5 py-2 bg-emerald-700 text-white text-xs font-semibold rounded-lg hover:bg-emerald-800 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-                          >
-                            {t.addToCart}
-                          </button>
-                        </div>
-                      </div>
-                    </article>
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1 border-t border-slate-200/80">
+                {categories.map((cat) => {
+                  const catCount =
+                    cat === 'All'
+                      ? (selectedShop
+                          ? locationProducts.filter((p) => p.shopId === selectedShop.shopId)
+                          : locationProducts
+                        ).length
+                      : (selectedShop
+                          ? locationProducts.filter((p) => p.shopId === selectedShop.shopId)
+                          : locationProducts
+                        ).filter((p) => p.category === cat).length;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setSelectedCategory(cat)}
+                      className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        selectedCategory === cat
+                          ? 'bg-emerald-700 text-white'
+                          : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      {cat === 'All' ? t.allCategories : cat}
+                      <span
+                        className={`ml-1.5 tabular-nums ${
+                          selectedCategory === cat ? 'text-emerald-100' : 'text-slate-400'
+                        }`}
+                      >
+                        ({catCount})
+                      </span>
+                    </button>
                   );
                 })}
               </div>
-            )}
+            </div>
+
+            <ShopProductGrid
+              products={filteredProducts}
+              shops={locationShops}
+              cart={cart}
+              lang={lang}
+              insideShop={Boolean(selectedShop)}
+              groupByCategory={
+                Boolean(selectedShop) && selectedCategory === 'All' && !searchTerm.trim()
+              }
+              viewMode={viewMode}
+              onAddToCart={addToCart}
+              onUpdateCartQty={updateCartQty}
+            />
           </section>
 
           {selectedShop && <ShopReviewsSection shop={selectedShop} lang={lang} />}

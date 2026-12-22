@@ -318,9 +318,10 @@ app.post('/api/location/validate-order', (req, res) => {
       }
     }
     const leaf = locationChain[locationChain.length - 1];
-    if (!shop || !shop.isActive || !shop.isAvailable) {
+    if (!shop || shop.isActive !== true || shop.isAvailable === false) {
       res.status(400).json({
         valid: false,
+        code: 'shop_inactive',
         reason: 'Selected shop is currently inactive or unavailable.',
       });
       return;
@@ -328,6 +329,7 @@ app.post('/api/location/validate-order', (req, res) => {
     if (shop.locationId !== leaf.locationId) {
       res.status(400).json({
         valid: false,
+        code: 'location_mismatch',
         reason: 'Shop is not assigned to the selected delivery location.',
       });
       return;
