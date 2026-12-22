@@ -124,11 +124,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return loaded;
         }
 
-        // Never auto-create a mismatched role when someone signs in on the wrong portal.
+        // Check trusted /admins/{uid} marker document as well as verified bootstrap email
+        let hasAdminMarker = false;
+        if (portal === 'admin') {
+          const adminSnap = await getDoc(doc(pDb, 'admins', firebaseUser.uid)).catch(() => null);
+          hasAdminMarker = Boolean(adminSnap?.exists());
+        }
+
         const isBootstrapAdmin =
           portal === 'admin' &&
-          firebaseUser.emailVerified &&
-          firebaseUser.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
+          (hasAdminMarker ||
+            (firebaseUser.emailVerified &&
+              firebaseUser.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()));
 
         if (portal === 'admin' && !isBootstrapAdmin) {
           setStates((prev) => ({
@@ -273,8 +280,10 @@ export function usePortalAuth(portal: PortalView): AuthContextValue {
         throw new Error('এই অ্যাকাউন্টটি রাইডার অ্যাকাউন্ট নয়। আলাদা রাইডার অ্যাকাউন্ট ব্যবহার করুন।');
       }
       if (portal === 'admin') {
+        const adminSnap = await getDoc(doc(pDb, 'admins', cred.user.uid)).catch(() => null);
         const isAllowedAdmin =
           existingRole === 'admin' ||
+          Boolean(adminSnap?.exists()) ||
           (cred.user.emailVerified &&
             cred.user.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase());
         if (!isAllowedAdmin) {
