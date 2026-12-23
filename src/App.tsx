@@ -157,8 +157,43 @@ function isValidChainShape(raw: unknown): raw is SelectedLocationChain {
   );
 }
 
+function getPortalFromPath(pathname: string): PortalView {
+  const clean = pathname.replace(/\/+$/, '').toLowerCase();
+  if (clean === '/rider' || clean.startsWith('/rider/')) return 'rider';
+  if (clean === '/admin' || clean.startsWith('/admin/')) return 'admin';
+  return 'customer';
+}
+
+function getPathForPortal(portal: PortalView): string {
+  if (portal === 'rider') return '/rider';
+  if (portal === 'admin') return '/admin';
+  return '/';
+}
+
 function SuperFastShell() {
-  const [portal, setPortal] = useState<PortalView>('customer');
+  const [portal, setPortalState] = useState<PortalView>(() =>
+    typeof window !== 'undefined' ? getPortalFromPath(window.location.pathname) : 'customer'
+  );
+
+  const setPortal = useCallback((next: PortalView) => {
+    setPortalState(next);
+    if (typeof window !== 'undefined') {
+      const targetPath = getPathForPortal(next);
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({ portal: next }, '', targetPath);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      setPortalState(getPortalFromPath(window.location.pathname));
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
   const customerAuthState = usePortalAuth('customer');
   const activeAuth = usePortalAuth(portal);
   const { user, profile, authReady, setProfileState, updateLanguagePreference } = customerAuthState;
@@ -486,40 +521,24 @@ function SuperFastShell() {
 
   return (
     <div className="min-h-screen flex flex-col bg-white text-slate-900">
-      {/* Strict 3-Portal Header (Customer | Delivery | Admin) */}
+      {/* Dedicated Route Header (/ = Customer | /rider = Delivery | /admin = Admin) */}
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-slate-200">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
-          <button
-            type="button"
-            onClick={() => setPortal('customer')}
-            className="cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 rounded-md"
-            aria-label="SuperFast Home"
-          >
-            <SuperFastLogo />
-          </button>
-
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
-            {(
-              [
-                { id: 'customer', label: t.customerPortal },
-                { id: 'rider', label: t.riderPortal },
-                { id: 'admin', label: t.adminPortal },
-              ] as const
-            ).map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setPortal(item.id)}
-                className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
-                  portal === item.id
-                    ? 'text-emerald-800 border-emerald-700'
-                    : 'border-transparent hover:text-slate-900'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </nav>
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setPortal(portal)}
+              className="cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 rounded-md"
+              aria-label="SuperFast Home"
+            >
+              <SuperFastLogo />
+            </button>
+            {portal !== 'customer' && (
+              <span className="px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold whitespace-nowrap shrink-0">
+                {portal === 'rider' ? t.riderPortal : t.adminPortal}
+              </span>
+            )}
+          </div>
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             {activeAuth.user && (
@@ -568,27 +587,6 @@ function SuperFastShell() {
               </button>
             )}
           </div>
-        </div>
-
-        <div className="md:hidden border-t border-slate-100 px-3 py-2 flex items-center gap-1 overflow-x-auto no-scrollbar">
-          {(
-            [
-              { id: 'customer', label: t.customerPortal },
-              { id: 'rider', label: t.riderPortal },
-              { id: 'admin', label: t.adminPortal },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setPortal(item.id)}
-              className={`px-3 py-1 text-xs font-medium rounded-md whitespace-nowrap shrink-0 cursor-pointer ${
-                portal === item.id ? 'bg-emerald-700 text-white' : 'text-slate-600'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
         </div>
       </header>
 
