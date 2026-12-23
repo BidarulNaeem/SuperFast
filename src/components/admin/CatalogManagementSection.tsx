@@ -17,7 +17,9 @@ import { compressCatalogImage } from '../../lib/photos';
 import { GENERATED_IMAGES } from '../../lib/seedData';
 import {
   calculateAmountPurchase,
+  formatProductPackLabel,
   getUnitOption,
+  hasNumericQuantity,
   inferUnitType,
   PRODUCT_UNIT_OPTIONS,
 } from '../../lib/units';
@@ -346,6 +348,19 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
           ? detectedFromText
           : prodUnitType;
 
+    const safeWeightKg = Math.max(0.01, Number(prodWeight) || 0.5);
+    const normalizedUnit =
+      trimmedUnit && hasNumericQuantity(trimmedUnit)
+        ? trimmedUnit
+        : formatProductPackLabel(
+            {
+              unit: trimmedUnit || getUnitOption(effectiveUnitType).defaultUnitTextBn,
+              unitType: effectiveUnitType,
+              weightKg: safeWeightKg,
+            },
+            'bn'
+          ).slice(0, 40);
+
     const commonFields = {
       name: prodName.trim().slice(0, 140),
       nameBn: (prodNameBn.trim() || prodName.trim()).slice(0, 140),
@@ -353,10 +368,10 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       description: prodDesc.trim().slice(0, 600) || 'Quality local product.',
       price: Math.max(0, Number(prodPrice) || 0),
       discountPercent: Math.min(90, Math.max(0, Number(prodDiscount) || 0)),
-      unit: trimmedUnit || getUnitOption(effectiveUnitType).defaultUnitTextBn,
+      unit: normalizedUnit,
       unitType: effectiveUnitType,
       allowCustomAmount: prodAllowCustomAmount,
-      weightKg: Math.max(0.01, Number(prodWeight) || 0.5),
+      weightKg: safeWeightKg,
       stock: Math.max(0, Math.floor(Number(prodStock) || 0)),
       imageUrl: prodImg.trim() || GENERATED_IMAGES.pantryBundle,
     };
@@ -1345,7 +1360,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                       <td className="px-4 py-3 text-right font-mono tabular-nums whitespace-nowrap">
                         <p className="font-semibold text-slate-900">{formatBDT(p.price)}</p>
                         <p className="text-[11px] font-sans font-semibold text-emerald-700">
-                          {p.unit || getUnitOption(inferUnitType(p.unit, p.unitType)).defaultUnitTextBn}
+                          {formatProductPackLabel(p, 'bn')}
                         </p>
                       </td>
                       <td className="px-4 py-3 text-right font-mono tabular-nums whitespace-nowrap text-xs text-slate-500">{formatKg(p.weightKg)}</td>

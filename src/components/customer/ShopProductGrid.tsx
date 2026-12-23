@@ -1,8 +1,13 @@
 import React, { useMemo } from 'react';
 import { Minus, Plus, ShoppingCart } from 'lucide-react';
 import { AppLang, CartItem, Product, Shop } from '../../types';
-import { COPY, formatBDT } from '../../lib/i18n';
-import { getUnitOption, inferUnitType, productSupportsCustomAmount } from '../../lib/units';
+import { COPY, formatBDT, formatKg } from '../../lib/i18n';
+import {
+  formatProductPackLabel,
+  getUnitOption,
+  inferUnitType,
+  productSupportsCustomAmount,
+} from '../../lib/units';
 import { SafeImage } from '../SafeImage';
 
 export type CatalogViewMode = 'grid' | 'list';
@@ -194,9 +199,19 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
         </div>
 
         <div className="p-3.5 flex flex-col flex-1">
-          <p className="text-[11px] font-medium text-slate-600 truncate tabular-nums">
-            {product.unit}
-            {!insideShop && shop ? ` · ${shop.nameBn || shop.name}` : ''}
+          <p className="text-xs font-semibold text-emerald-800 truncate tabular-nums">
+            {formatProductPackLabel(product, lang)}
+            {(() => {
+              const tUnit = inferUnitType(product.unit, product.unitType);
+              const showExtraWeight =
+                tUnit !== 'kg' && tUnit !== 'gram' && tUnit !== 'liter' && tUnit !== 'ml' && product.weightKg > 0;
+              return showExtraWeight ? (
+                <span className="text-[11px] font-normal text-slate-500"> · {formatKg(product.weightKg)}</span>
+              ) : null;
+            })()}
+            {!insideShop && shop ? (
+              <span className="text-[11px] font-normal text-slate-500"> · {shop.nameBn || shop.name}</span>
+            ) : null}
           </p>
 
           <h3 className="text-sm font-semibold text-slate-900 leading-snug line-clamp-2 min-h-[2.5rem] mt-1">
@@ -219,6 +234,9 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
             <div className="min-w-0">
               <p className="font-mono text-sm sm:text-[15px] font-bold text-slate-900 tabular-nums leading-tight">
                 {formatBDT(discountedPrice)}
+              </p>
+              <p className="text-[10px] font-medium text-slate-500 truncate tabular-nums leading-tight mt-0.5">
+                / {formatProductPackLabel(product, lang)}
               </p>
               {discount > 0 && (
                 <p className="font-mono text-[11px] text-slate-400 line-through tabular-nums leading-tight">
@@ -264,7 +282,8 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
 
         <div className="min-w-0 flex-1">
           <p className="text-[11px] text-slate-500 truncate tabular-nums">
-            {product.category} · <span className="font-medium text-slate-700">{product.unit}</span>
+            {product.category} ·{' '}
+            <span className="font-semibold text-emerald-800">{formatProductPackLabel(product, lang)}</span>
             {!insideShop && shop ? ` · ${shop.nameBn || shop.name}` : ''}
           </p>
           <h3 className="text-sm font-semibold text-slate-900 truncate mt-0.5">

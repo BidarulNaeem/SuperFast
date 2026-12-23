@@ -77,7 +77,11 @@ import { CatalogViewMode, ShopProductGrid } from './ShopProductGrid';
 import { CustomAmountModal } from './CustomAmountModal';
 import { RiderReviewModal } from './RiderReviewModal';
 import { RiderProfileModal } from './RiderProfileModal';
-import { calculateAmountPurchase, formatMeasureQuantity } from '../../lib/units';
+import {
+  calculateAmountPurchase,
+  formatMeasureQuantity,
+  formatProductPackLabel,
+} from '../../lib/units';
 
 interface CustomerPortalProps {
   lang: AppLang;
@@ -1680,7 +1684,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                               {lang === 'bn' ? it.nameBn || it.name : it.name}{' '}
                               {it.measureLabel
                                 ? `· ${it.measureLabel}${it.customAmount ? ` (${formatBDT(it.customAmount)})` : ''}`
-                                : `· ${formatMeasureQuantity(it.quantity, it.unit, it.unitType, lang)}`}
+                                : `· ${formatMeasureQuantity(it.quantity, it.unit, it.unitType, lang, it.weightKg)}`}
                             </li>
                           ))}
                         </ul>
@@ -1951,8 +1955,8 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                               </p>
                               <p className="text-xs text-slate-500 font-mono tabular-nums">
                                 {isCustomAmt
-                                  ? `${formatBDT(item.customAmount!)} · ${item.measureLabel || formatMeasureQuantity(item.quantity, item.product.unit, item.product.unitType, lang)}`
-                                  : `${formatBDT(item.product.price * (1 - (item.product.discountPercent || 0) / 100))} · ${formatMeasureQuantity(item.quantity, item.product.unit, item.product.unitType, lang)}`}
+                                  ? `${formatBDT(item.customAmount!)} · ${item.measureLabel || formatMeasureQuantity(item.quantity, item.product.unit, item.product.unitType, lang, item.product.weightKg)}`
+                                  : `${formatBDT(item.product.price * (1 - (item.product.discountPercent || 0) / 100))} · ${formatMeasureQuantity(item.quantity, item.product.unit, item.product.unitType, lang, item.product.weightKg)}`}
                               </p>
                               {flagged && (
                                 <p className="text-[10px] text-red-700 font-medium">
@@ -2228,7 +2232,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                       <div className="min-w-0">
                         <p className="font-medium text-slate-900 truncate">{item.name}</p>
                         <p className="text-[11px] text-slate-500 font-mono">
-                          {item.unit} ({formatKg(item.weightKg)}) · {formatBDT(unitPrice)} · Ordered: {item.quantity}
+                          {formatProductPackLabel(item, lang)} ({formatKg(item.weightKg)}) · {formatBDT(unitPrice)} · Ordered: {item.quantity}
                         </p>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">

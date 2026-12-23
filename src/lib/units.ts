@@ -197,6 +197,11 @@ export function getEffectiveUnitPrice(price: number, discountPercent = 0): numbe
   return Math.round(safePrice * (1 - safeDiscount / 100) * 100) / 100;
 }
 
+/** Check if a unit string already includes a Latin or Bengali numeric quantity. */
+export function hasNumericQuantity(unitText?: string): boolean {
+  return /[\d০-৯]/.test(unitText || '');
+}
+
 /** Extract numeric multiplier prefix from a unit string (e.g. "500 গ্রাম" -> 500, "2 kg" -> 2, "1 গজ" -> 1). */
 export function extractUnitBaseNumber(unitText?: string): number {
   const match = (unitText || '').match(/(\d+(?:\.\d+)?)/);
@@ -213,17 +218,72 @@ function fmtNum(val: number, maxDecimals = 2): string {
 }
 
 /**
+ * Formats a product's pack size / selling quantity cleanly even when `unit` only
+ * contains a bare unit word like "Kg" or "Litre" without a number (e.g. derives
+ * "2 লিটার" from unit="Litre", weightKg=2, or "500 গ্রাম" from unit="Kg", weightKg=0.5).
+ */
+export function formatProductPackLabel(
+  product: Pick<Product, 'unit' | 'unitType' | 'weightKg'>,
+  lang: AppLang
+): string {
+  const raw = (product.unit || '').trim();
+  const inferred = inferUnitType(raw, product.unitType);
+  const opt = getUnitOption(inferred);
+
+  if (raw && hasNumericQuantity(raw)) {
+    return raw;
+  }
+
+  const w = Number(product.weightKg) || 0;
+  if (w > 0) {
+    if (inferred === 'kg' || inferred === 'gram') {
+      if (w < 1) {
+        const g = Math.round(w * 1000);
+        return lang === 'bn' ? `${g} গ্রাম` : `${g} g`;
+      }
+      return lang === 'bn' ? `${fmtNum(w, 2)} কেজি` : `${fmtNum(w, 2)} kg`;
+    }
+    if (inferred === 'liter' || inferred === 'ml') {
+      if (w < 1) {
+        const ml = Math.round(w * 1000);
+        return lang === 'bn' ? `${ml} মি.লি.` : `${ml} ml`;
+      }
+      return lang === 'bn' ? `${fmtNum(w, 2)} লিটার` : `${fmtNum(w, 2)} L`;
+    }
+  }
+
+  if (raw) {
+    return `1 ${lang === 'bn' ? opt.shortBn : raw}`;
+  }
+  return lang === 'bn' ? opt.defaultUnitTextBn : opt.defaultUnitTextEn;
+}
+
+/**
  * Formats the exact physical quantity a customer gets (e.g. 0.2 kg -> "200 গ্রাম",
  * 0.25 yard -> "0.25 গজ", 1.5 liter -> "1.5 লিটার").
+ * When `unitText` has no numeric prefix (e.g. bare "Kg" or "Litre"), uses `weightKg`
+ * for weight/volume units so pack sizes like 500 গ্রাম or 2 লিটার display accurately.
  */
 export function formatMeasureQuantity(
   quantity: number,
   unitText: string,
   unitType: ProductUnitType | undefined,
-  lang: AppLang
+  lang: AppLang,
+  weightKg?: number
 ): string {
   const inferred = inferUnitType(unitText, unitType);
-  const baseQty = extractUnitBaseNumber(unitText);
+  const explicitNum = hasNumericQuantity(unitText);
+  const fallbackWeight = Number(weightKg) || 0;
+  const useWeightFallback =
+    !explicitNum &&
+    fallbackWeight > 0 &&
+    (inferred === 'kg' || inferred === 'gram' || inferred === 'liter' || inferred === 'ml');
+
+  const baseQty = useWeightFallback
+    ? inferred === 'gram' || inferred === 'ml'
+      ? fallbackWeight * 1000
+      : fallbackWeight
+    : extractUnitBaseNumber(unitText);
   const totalUnits = Math.max(0, quantity * baseQty);
   const opt = getUnitOption(inferred);
 
@@ -297,7 +357,7 @@ export function calculateAmountPurchase(
   const rawQty = safeAmount / effectiveUnitPrice;
   const quantity = Math.max(0.001, Math.round(rawQty * 10000) / 10000);
   const weightKg = Math.max(0.005, Math.round(product.weightKg * quantity * 1000) / 1000);
-  const measureLabel = formatMeasureQuantity(quantity, product.unit, product.unitType, lang);
+  const measureLabel = formatMeasureQuantity(quantity, product.unit, product.unitType, lang, product.weightKg);
   return {
     amountBDT: safeAmount,
     effectiveUnitPrice,
@@ -327,7 +387,7 @@ export function calculateQuantityPurchase(
   const quantity = Math.max(0.001, Math.round((safeUnits / baseQty) * 10000) / 10000);
   const amountBDT = Math.round(effectiveUnitPrice * quantity * 100) / 100;
   const weightKg = Math.max(0.005, Math.round(product.weightKg * quantity * 1000) / 1000);
-  const measureLabel = formatMeasureQuantity(quantity, product.unit, product.unitType, lang);
+  const measureLabel = formatMeasureQuantity(quantity, product.unit, product.unitType, lang, product.weightKg);
   return {
     amountBDT,
     effectiveUnitPrice,

@@ -5,6 +5,7 @@ import { formatBDT, formatKg } from '../../lib/i18n';
 import {
   calculateAmountPurchase,
   calculateQuantityPurchase,
+  formatProductPackLabel,
   getEffectiveUnitPrice,
   getUnitOption,
   inferUnitType,
@@ -83,12 +84,12 @@ export const CustomAmountModal: React.FC<CustomAmountModalProps> = ({
             <div className="min-w-0">
               <h3 className="text-base font-bold text-slate-900 truncate">{displayName}</h3>
               <p className="text-xs font-mono text-emerald-800 font-semibold mt-0.5 tabular-nums">
-                {formatBDT(effPrice)} / {product.unit}
+                {formatBDT(effPrice)} / {formatProductPackLabel(product, lang)}
               </p>
               <p className="text-[11px] text-slate-500 tabular-nums">
                 {lang === 'bn'
-                  ? `স্টক: ${product.stock} (${product.unit})`
-                  : `Stock: ${product.stock} (${product.unit})`}
+                  ? `স্টক: ${product.stock} (${formatProductPackLabel(product, lang)})`
+                  : `Stock: ${product.stock} (${formatProductPackLabel(product, lang)})`}
               </p>
             </div>
           </div>

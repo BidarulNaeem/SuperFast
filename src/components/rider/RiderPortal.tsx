@@ -41,7 +41,7 @@ import {
   VehicleType,
 } from '../../types';
 import { COPY, formatBDT, formatKg } from '../../lib/i18n';
-import { formatMeasureQuantity } from '../../lib/units';
+import { formatMeasureQuantity, formatProductPackLabel } from '../../lib/units';
 import { riderAuth, riderDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { getLocationLabel } from '../../lib/locations';
 import { useAuth } from '../../context/AuthContext';
@@ -789,8 +789,8 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                           <p className="text-xs font-semibold text-slate-900 truncate">{itemName}</p>
                           <p className="text-[11px] text-slate-500 font-mono tabular-nums">
                             {it.measureLabel
-                              ? `${it.measureLabel} (${formatBDT(unitPrice)} / ${it.unit})`
-                              : `${formatBDT(unitPrice)} / ${it.unit} · ${formatMeasureQuantity(it.quantity, it.unit, it.unitType, lang)}`}
+                              ? `${it.measureLabel} (${formatBDT(unitPrice)} / ${formatProductPackLabel(it, lang)})`
+                              : `${formatBDT(unitPrice)} / ${formatProductPackLabel(it, lang)} · ${formatMeasureQuantity(it.quantity, it.unit, it.unitType, lang, it.weightKg)}`}
                           </p>
                         </div>
                         <p className="text-xs font-mono font-semibold text-slate-900 tabular-nums shrink-0">
@@ -911,8 +911,8 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                             )}
                             <p className="text-xs text-slate-600 font-mono tabular-nums mt-0.5">
                               {it.measureLabel
-                                ? `${formatBDT(unitPrice)} / ${it.unit} · ${formatKg(it.weightKg * it.quantity)}`
-                                : `${formatBDT(unitPrice)} / ${it.unit} · ${formatKg(it.weightKg)} × ${it.quantity}`}
+                                ? `${formatBDT(unitPrice)} / ${formatProductPackLabel(it, lang)} · ${formatKg(it.weightKg * it.quantity)}`
+                                : `${formatBDT(unitPrice)} / ${formatProductPackLabel(it, lang)} · ${formatKg(it.weightKg)} × ${it.quantity}`}
                             </p>
                           </div>
                           <div className="text-right shrink-0">
@@ -922,7 +922,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                             <p className="text-[11px] font-semibold text-emerald-700 tabular-nums">
                               {it.measureLabel
                                 ? it.measureLabel
-                                : formatMeasureQuantity(it.quantity, it.unit, it.unitType, lang)}
+                                : formatMeasureQuantity(it.quantity, it.unit, it.unitType, lang, it.weightKg)}
                             </p>
                           </div>
                         </div>
@@ -1132,8 +1132,8 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                       <p className="text-sm font-semibold text-slate-900 truncate">{itemName}</p>
                       <p className="text-xs text-slate-600 font-mono tabular-nums">
                         {it.measureLabel
-                          ? `${it.measureLabel} (${formatBDT(unitPrice)} / ${it.unit})`
-                          : `${formatBDT(unitPrice)} / ${it.unit} · ${formatMeasureQuantity(it.quantity, it.unit, it.unitType, lang)}`}
+                          ? `${it.measureLabel} (${formatBDT(unitPrice)} / ${formatProductPackLabel(it, lang)})`
+                          : `${formatBDT(unitPrice)} / ${formatProductPackLabel(it, lang)} · ${formatMeasureQuantity(it.quantity, it.unit, it.unitType, lang, it.weightKg)}`}
                       </p>
                     </div>
                     <p className="text-sm font-mono font-bold text-slate-900 tabular-nums shrink-0">
