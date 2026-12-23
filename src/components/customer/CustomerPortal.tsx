@@ -77,7 +77,7 @@ import { CatalogViewMode, ShopProductGrid } from './ShopProductGrid';
 import { CustomAmountModal } from './CustomAmountModal';
 import { RiderReviewModal } from './RiderReviewModal';
 import { RiderProfileModal } from './RiderProfileModal';
-import { calculateAmountPurchase } from '../../lib/units';
+import { calculateAmountPurchase, formatMeasureQuantity } from '../../lib/units';
 
 interface CustomerPortalProps {
   lang: AppLang;
@@ -1680,7 +1680,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                               {lang === 'bn' ? it.nameBn || it.name : it.name}{' '}
                               {it.measureLabel
                                 ? `· ${it.measureLabel}${it.customAmount ? ` (${formatBDT(it.customAmount)})` : ''}`
-                                : `× ${it.quantity} (${formatKg(it.weightKg * it.quantity)})`}
+                                : `· ${formatMeasureQuantity(it.quantity, it.unit, it.unitType, lang)}`}
                             </li>
                           ))}
                         </ul>
@@ -1951,8 +1951,8 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                               </p>
                               <p className="text-xs text-slate-500 font-mono tabular-nums">
                                 {isCustomAmt
-                                  ? `${formatBDT(item.customAmount!)} · ${item.measureLabel || formatKg(item.product.weightKg * item.quantity)}`
-                                  : `${formatBDT(item.product.price * (1 - (item.product.discountPercent || 0) / 100))} · ${formatKg(item.product.weightKg * item.quantity)}`}
+                                  ? `${formatBDT(item.customAmount!)} · ${item.measureLabel || formatMeasureQuantity(item.quantity, item.product.unit, item.product.unitType, lang)}`
+                                  : `${formatBDT(item.product.price * (1 - (item.product.discountPercent || 0) / 100))} · ${formatMeasureQuantity(item.quantity, item.product.unit, item.product.unitType, lang)}`}
                               </p>
                               {flagged && (
                                 <p className="text-[10px] text-red-700 font-medium">
@@ -2228,7 +2228,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                       <div className="min-w-0">
                         <p className="font-medium text-slate-900 truncate">{item.name}</p>
                         <p className="text-[11px] text-slate-500 font-mono">
-                          {formatKg(item.weightKg)} / unit · {formatBDT(unitPrice)} · Ordered: {item.quantity}
+                          {item.unit} ({formatKg(item.weightKg)}) · {formatBDT(unitPrice)} · Ordered: {item.quantity}
                         </p>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">

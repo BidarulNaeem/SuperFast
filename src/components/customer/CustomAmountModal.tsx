@@ -215,7 +215,7 @@ export const CustomAmountModal: React.FC<CustomAmountModalProps> = ({
             </span>
           </div>
           <div className="flex items-center justify-between gap-2 text-xs text-slate-600 font-mono tabular-nums">
-            <span>{lang === 'bn' ? 'আনুমানিক ওজন:' : 'Delivery weight:'}</span>
+            <span>{lang === 'bn' ? 'ডেলিভারি ওজন (চার্জের জন্য):' : 'Delivery weight:'}</span>
             <span>{formatKg(calc.weightKg)}</span>
           </div>
           <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-emerald-200/80">

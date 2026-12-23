@@ -312,16 +312,18 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
     }
   };
 
-  const resetProductForm = () => {
+  const resetProductForm = (keepUnit = false) => {
     setEditingProdId(null);
     setProdName('');
     setProdNameBn('');
     setProdDesc('');
     setProdPrice('120');
     setProdDiscount('0');
-    setProdUnitType('kg');
-    setProdUnit('1 কেজি');
-    setProdWeight('1');
+    if (!keepUnit) {
+      setProdUnitType('kg');
+      setProdUnit('1 কেজি');
+      setProdWeight('1');
+    }
     setProdAllowCustomAmount(false);
     setProdStock('25');
   };
@@ -333,6 +335,17 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       return;
     }
 
+    const trimmedUnit = prodUnit.trim().slice(0, 40);
+    const detectedFromText = trimmedUnit ? inferUnitType(trimmedUnit, undefined) : 'custom';
+    const effectiveUnitType: ProductUnitType =
+      prodUnitType === 'custom'
+        ? 'custom'
+        : trimmedUnit &&
+            trimmedUnit !== getUnitOption(prodUnitType).defaultUnitTextBn &&
+            detectedFromText !== 'custom'
+          ? detectedFromText
+          : prodUnitType;
+
     const commonFields = {
       name: prodName.trim().slice(0, 140),
       nameBn: (prodNameBn.trim() || prodName.trim()).slice(0, 140),
@@ -340,8 +353,8 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       description: prodDesc.trim().slice(0, 600) || 'Quality local product.',
       price: Math.max(0, Number(prodPrice) || 0),
       discountPercent: Math.min(90, Math.max(0, Number(prodDiscount) || 0)),
-      unit: prodUnit.trim().slice(0, 40) || getUnitOption(prodUnitType).defaultUnitTextBn,
-      unitType: prodUnitType,
+      unit: trimmedUnit || getUnitOption(effectiveUnitType).defaultUnitTextBn,
+      unitType: effectiveUnitType,
       allowCustomAmount: prodAllowCustomAmount,
       weightKg: Math.max(0.01, Number(prodWeight) || 0.5),
       stock: Math.max(0, Math.floor(Number(prodStock) || 0)),
@@ -376,8 +389,8 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
           `products/${editingProdId}`,
           `${commonFields.name} @ ${shop.name}`
         );
-        resetProductForm();
-        notify(`"${commonFields.nameBn}" আপডেট হয়েছে।`, 'success');
+        resetProductForm(false);
+        notify(`"${commonFields.nameBn}" (${commonFields.unit}) আপডেট হয়েছে।`, 'success');
         return;
       }
 
@@ -423,9 +436,9 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
         'products',
         `${commonFields.name} added to ${targetShops.length} shop(s)`
       );
-      resetProductForm();
+      resetProductForm(true);
       notify(
-        `"${commonFields.nameBn}" মোট ${targetShops.length}টি দোকানে আলাদাভাবে যোগ হয়েছে! প্রতিটি দোকানে গিয়ে আলাদা এডিট করতে পারবেন।`,
+        `"${commonFields.nameBn}" (${commonFields.unit}) মোট ${targetShops.length}টি দোকানে আলাদাভাবে যোগ হয়েছে! প্রতিটি দোকানে গিয়ে আলাদা এডিট করতে পারবেন।`,
         'success'
       );
     } catch (err) {
@@ -958,7 +971,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
           {editingProdId && (
             <button
               type="button"
-              onClick={resetProductForm}
+              onClick={() => resetProductForm(false)}
               className="text-xs text-slate-600 hover:underline cursor-pointer"
             >
               বাতিল
@@ -1093,12 +1106,21 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
           </div>
           <div>
             <label className="block text-[11px] font-medium text-slate-600 mb-1">
-              এককের লেবেল (যেমন: 1 কেজি, 1 গজ)
+              এককের লেবেল (যেমন: 1 পিস, 1 গজ, 1 কেজি)
             </label>
             <input
               value={prodUnit}
-              onChange={(e) => setProdUnit(e.target.value)}
-              placeholder="যেমন: 1 কেজি / 1 গজ / 1 মিটার"
+              onChange={(e) => {
+                const nextLabel = e.target.value;
+                setProdUnit(nextLabel);
+                if (prodUnitType !== 'custom' && nextLabel.trim()) {
+                  const detected = inferUnitType(nextLabel, undefined);
+                  if (detected !== 'custom' && detected !== prodUnitType) {
+                    setProdUnitType(detected);
+                  }
+                }
+              }}
+              placeholder="যেমন: 1 পিস / 1 গজ / 1 মিটার"
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
             />
           </div>
@@ -1111,7 +1133,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
           </div>
           <div>
             <label className="block text-[11px] font-medium text-slate-600 mb-1">
-              প্রতি এককের ওজন (kg) *
+              ডেলিভারি ওজন (kg — চার্জের জন্য) *
             </label>
             <input required type="number" step="0.01" min="0.01" value={prodWeight} onChange={(e) => setProdWeight(e.target.value)} placeholder="Weight (kg)" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
           </div>
@@ -1257,7 +1279,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
               <tr>
                 <th className="px-4 py-3 font-medium">পণ্য ও দোকান</th>
                 <th className="px-4 py-3 font-medium text-right">দাম / একক</th>
-                <th className="px-4 py-3 font-medium text-right">ওজন</th>
+                <th className="px-4 py-3 font-medium text-right">ডেলিভারি ওজন</th>
                 <th className="px-4 py-3 font-medium text-right">স্টক</th>
                 <th className="px-4 py-3 font-medium text-right">Actions</th>
               </tr>
@@ -1322,9 +1344,11 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                       </td>
                       <td className="px-4 py-3 text-right font-mono tabular-nums whitespace-nowrap">
                         <p className="font-semibold text-slate-900">{formatBDT(p.price)}</p>
-                        <p className="text-[11px] text-slate-500">{p.unit}</p>
+                        <p className="text-[11px] font-sans font-semibold text-emerald-700">
+                          {p.unit || getUnitOption(inferUnitType(p.unit, p.unitType)).defaultUnitTextBn}
+                        </p>
                       </td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums whitespace-nowrap">{formatKg(p.weightKg)}</td>
+                      <td className="px-4 py-3 text-right font-mono tabular-nums whitespace-nowrap text-xs text-slate-500">{formatKg(p.weightKg)}</td>
                       <td className="px-4 py-3 text-right font-mono tabular-nums">{p.stock}</td>
                       <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
                         {confirming ? (
@@ -1359,7 +1383,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                                 setProdWeight(String(p.weightKg));
                                 const inferred = inferUnitType(p.unit, p.unitType);
                                 setProdUnitType(inferred);
-                                setProdUnit(p.unit);
+                                setProdUnit(p.unit || getUnitOption(inferred).defaultUnitTextBn);
                                 setProdAllowCustomAmount(p.allowCustomAmount === true);
                                 setProdStock(String(p.stock));
                                 setProdImg(p.imageUrl);

@@ -1,8 +1,8 @@
 import React, { useMemo } from 'react';
 import { Minus, Plus, ShoppingCart } from 'lucide-react';
 import { AppLang, CartItem, Product, Shop } from '../../types';
-import { COPY, formatBDT, formatKg } from '../../lib/i18n';
-import { productSupportsCustomAmount } from '../../lib/units';
+import { COPY, formatBDT } from '../../lib/i18n';
+import { getUnitOption, inferUnitType, productSupportsCustomAmount } from '../../lib/units';
 import { SafeImage } from '../SafeImage';
 
 export type CatalogViewMode = 'grid' | 'list';
@@ -194,8 +194,8 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
         </div>
 
         <div className="p-3.5 flex flex-col flex-1">
-          <p className="text-[11px] text-slate-500 truncate tabular-nums">
-            {product.unit} · {formatKg(product.weightKg)}
+          <p className="text-[11px] font-medium text-slate-600 truncate tabular-nums">
+            {product.unit}
             {!insideShop && shop ? ` · ${shop.nameBn || shop.name}` : ''}
           </p>
 
@@ -210,7 +210,7 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
           <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
             {product.stock > 0
               ? lang === 'bn'
-                ? `স্টক: ${product.stock} টি`
+                ? `স্টক: ${product.stock} ${getUnitOption(inferUnitType(product.unit, product.unitType)).shortBn}`
                 : `${product.stock} in stock`
               : t.outOfStock}
           </p>
@@ -264,7 +264,7 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
 
         <div className="min-w-0 flex-1">
           <p className="text-[11px] text-slate-500 truncate tabular-nums">
-            {product.category} · {product.unit} · {formatKg(product.weightKg)}
+            {product.category} · <span className="font-medium text-slate-700">{product.unit}</span>
             {!insideShop && shop ? ` · ${shop.nameBn || shop.name}` : ''}
           </p>
           <h3 className="text-sm font-semibold text-slate-900 truncate mt-0.5">
