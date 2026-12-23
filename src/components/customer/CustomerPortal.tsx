@@ -556,6 +556,15 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   }) => {
     const shop = locationShops.find((s) => s.shopId === product.shopId);
     if (!shop) return;
+    if (product.allowCustomAmount !== true) {
+      notify(
+        lang === 'bn'
+          ? 'এই পণ্যটি টাকার পরিমাণে কেনার জন্য চালু নেই।'
+          : 'This product is not enabled for custom amount ordering.',
+        'error'
+      );
+      return;
+    }
     if (!settings.multiShopCheckoutEnabled && cart.length > 0 && cart[0].shop.shopId !== shop.shopId) {
       notify(
         lang === 'bn'

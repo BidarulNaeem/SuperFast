@@ -186,11 +186,9 @@ export function inferUnitType(unitText?: string, unitType?: ProductUnitType): Pr
   return 'custom';
 }
 
-export function productSupportsCustomAmount(product: Pick<Product, 'unit' | 'unitType' | 'allowCustomAmount' | 'price'>): boolean {
+export function productSupportsCustomAmount(product: Pick<Product, 'allowCustomAmount' | 'price'>): boolean {
   if ((Number(product.price) || 0) <= 0) return false;
-  if (typeof product.allowCustomAmount === 'boolean') return product.allowCustomAmount;
-  const inferred = inferUnitType(product.unit, product.unitType);
-  return getUnitOption(inferred).supportsAmountByDefault;
+  return product.allowCustomAmount === true;
 }
 
 export function getEffectiveUnitPrice(price: number, discountPercent = 0): number {

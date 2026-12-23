@@ -89,7 +89,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
   const [prodWeight, setProdWeight] = useState('1');
   const [prodUnitType, setProdUnitType] = useState<ProductUnitType>('kg');
   const [prodUnit, setProdUnit] = useState('1 কেজি');
-  const [prodAllowCustomAmount, setProdAllowCustomAmount] = useState(true);
+  const [prodAllowCustomAmount, setProdAllowCustomAmount] = useState(false);
   const [prodStock, setProdStock] = useState('25');
   const [prodImg, setProdImg] = useState(GENERATED_IMAGES.pantryBundle);
   const [prodImgBusy, setProdImgBusy] = useState(false);
@@ -199,7 +199,6 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
     const opt = getUnitOption(nextType);
     setProdUnit(opt.defaultUnitTextBn);
     setProdWeight(String(opt.defaultWeightKg));
-    setProdAllowCustomAmount(opt.supportsAmountByDefault);
   };
 
   const isSafeImageInput = (raw: string) => {
@@ -323,7 +322,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
     setProdUnitType('kg');
     setProdUnit('1 কেজি');
     setProdWeight('1');
-    setProdAllowCustomAmount(true);
+    setProdAllowCustomAmount(false);
     setProdStock('25');
   };
 
@@ -1136,10 +1135,10 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
               className="mt-0.5 rounded border-slate-300 text-emerald-700"
             />
             <span>
-              <strong className="text-emerald-900">টাকার পরিমাণে কেনার সুবিধা চালু করুন</strong>
+              <strong className="text-emerald-900">টাকার পরিমাণে কেনার সুবিধা চালু করুন (ঐচ্ছিক)</strong>
               <br />
               <span className="text-[11px] text-slate-600">
-                ক্রেতা ১০ টাকা, ২০ টাকা বা যেকোনো টাকার পণ্য লিখলে অটোমেটিক পরিমাণ ও ওজন হিসাব হবে।
+                শুধুমাত্র এই বক্সে টিক দিলে ক্রেতারা ১০ টাকা, ২০ টাকা বা যেকোনো টাকা লিখে পণ্যটি কিনতে পারবে। পরে তালিকা থেকেও চালু/বন্ধ করা যাবে।
               </span>
             </span>
           </label>
@@ -1286,8 +1285,38 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                             <p className="font-semibold text-slate-900 truncate">{p.nameBn || p.name}</p>
                             <p className="text-[11px] text-slate-500 truncate">
                               <span className="font-medium text-emerald-800">{shop?.nameBn || shop?.name || p.shopId}</span> · {p.category}
-                              {p.allowCustomAmount ? ' · ৳ দিয়ে কেনা চালু' : ''}
                             </p>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextVal = p.allowCustomAmount !== true;
+                                void updateDoc(doc(db, 'products', p.productId), {
+                                  allowCustomAmount: nextVal,
+                                  updatedAt: serverTimestamp(),
+                                })
+                                  .then(() => {
+                                    void onAudit(
+                                      'toggle_product_custom_amount',
+                                      `products/${p.productId}`,
+                                      `${p.name} allowCustomAmount=${nextVal}`
+                                    );
+                                    notify(
+                                      nextVal
+                                        ? `"${p.nameBn || p.name}" এ টাকা দিয়ে কেনার সুবিধা চালু করা হয়েছে।`
+                                        : `"${p.nameBn || p.name}" এ টাকা দিয়ে কেনার সুবিধা বন্ধ করা হয়েছে।`,
+                                      'success'
+                                    );
+                                  })
+                                  .catch((err) => handleFirestoreError(err, OperationType.UPDATE, `products/${p.productId}`));
+                              }}
+                              className={`mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold cursor-pointer transition-colors ${
+                                p.allowCustomAmount === true
+                                  ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                                  : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100'
+                              }`}
+                            >
+                              {p.allowCustomAmount === true ? '✓ ৳ দিয়ে কেনা চালু' : '৳ দিয়ে কেনা বন্ধ'}
+                            </button>
                           </div>
                         </div>
                       </td>
@@ -1331,11 +1360,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                                 const inferred = inferUnitType(p.unit, p.unitType);
                                 setProdUnitType(inferred);
                                 setProdUnit(p.unit);
-                                setProdAllowCustomAmount(
-                                  typeof p.allowCustomAmount === 'boolean'
-                                    ? p.allowCustomAmount
-                                    : getUnitOption(inferred).supportsAmountByDefault
-                                );
+                                setProdAllowCustomAmount(p.allowCustomAmount === true);
                                 setProdStock(String(p.stock));
                                 setProdImg(p.imageUrl);
                                 setProdDesc(p.description);
