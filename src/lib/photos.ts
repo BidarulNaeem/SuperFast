@@ -134,13 +134,19 @@ export async function compressPrivateImage(
  * Validates and compresses a shop or product photo into a compact JPEG data URL
  * so Admins can upload directly from disk/camera with a single click.
  */
-export async function compressCatalogImage(file: File): Promise<string> {
+export async function compressCatalogImage(
+  file: File,
+  options?: { maxDim?: number; maxLength?: number }
+): Promise<string> {
   if (!ALLOWED_IMAGE_MIME_TYPES.includes(file.type as (typeof ALLOWED_IMAGE_MIME_TYPES)[number])) {
     throw new Error('শুধুমাত্র JPG, PNG অথবা WebP ছবি আপলোড করুন।');
   }
   if (file.size <= 0 || file.size > MAX_RAW_IMAGE_BYTES) {
     throw new Error('ছবির সাইজ সর্বোচ্চ ৫ MB হতে পারে।');
   }
+
+  const maxDim = options?.maxDim ?? 900;
+  const maxLength = options?.maxLength ?? MAX_COMPRESSED_DATA_URL_LENGTH;
 
   const objectUrl = URL.createObjectURL(file);
   try {
@@ -151,7 +157,6 @@ export async function compressCatalogImage(file: File): Promise<string> {
       el.src = objectUrl;
     });
 
-    const maxDim = 900;
     const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
     const targetW = Math.max(1, Math.round(img.width * scale));
     const targetH = Math.max(1, Math.round(img.height * scale));
@@ -165,16 +170,33 @@ export async function compressCatalogImage(file: File): Promise<string> {
 
     let quality = 0.78;
     let dataUrl = canvas.toDataURL('image/jpeg', quality);
-    while (dataUrl.length > MAX_COMPRESSED_DATA_URL_LENGTH && quality > 0.42) {
+    while (dataUrl.length > maxLength && quality > 0.36) {
       quality -= 0.08;
       dataUrl = canvas.toDataURL('image/jpeg', quality);
     }
 
-    if (dataUrl.length > MAX_COMPRESSED_DATA_URL_LENGTH) {
+    if (dataUrl.length > maxLength) {
+      // Final downscale pass for busy high-resolution photos inside 4-photo variants
+      const shrinkScale = 0.72;
+      canvas.width = Math.max(1, Math.round(targetW * shrinkScale));
+      canvas.height = Math.max(1, Math.round(targetH * shrinkScale));
+      const shrinkCtx = canvas.getContext('2d');
+      if (shrinkCtx) {
+        shrinkCtx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        dataUrl = canvas.toDataURL('image/jpeg', 0.62);
+      }
+    }
+
+    if (dataUrl.length > maxLength) {
       throw new Error('ছবিটি অনেক বড়। অনুগ্রহ করে ছোট বা কম রেজোলিউশনের ছবি দিন।');
     }
     return dataUrl;
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
+}
+
+/** Compact variant photo compressor so 4 variant photos fit well inside Firestore's 1 MiB doc limit. */
+export async function compressVariantImage(file: File): Promise<string> {
+  return compressCatalogImage(file, { maxDim: 640, maxLength: 165_000 });
 }

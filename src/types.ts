@@ -154,6 +154,16 @@ export type ProductUnitType =
   | 'bundle'
   | 'custom';
 
+export interface ProductVariant {
+  variantId: string;
+  label: string;
+  price: number;
+  discountPercent?: number;
+  weightKg: number;
+  stock: number;
+  imageUrl: string;
+}
+
 export interface Product {
   productId: string;
   shopId: string;
@@ -167,6 +177,8 @@ export interface Product {
   unit: string;
   unitType?: ProductUnitType;
   allowCustomAmount?: boolean;
+  hasVariants?: boolean;
+  variants?: ProductVariant[];
   weightKg: number;
   stock: number;
   imageUrl: string;
@@ -219,6 +231,7 @@ export interface OrderItem {
   discountPercent: number;
   unit: string;
   unitType?: ProductUnitType;
+  variantId?: string;
   weightKg: number;
   quantity: number;
   customAmount?: number;
@@ -468,6 +481,8 @@ export interface CartItem {
   product: Product;
   shop: Shop;
   quantity: number;
+  variantId?: string;
+  variantLabel?: string;
   customAmount?: number;
   measureLabel?: string;
 }

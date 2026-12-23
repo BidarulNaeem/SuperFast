@@ -201,6 +201,8 @@ service cloud.firestore {
         data.unit is string && data.unit.size() <= 40 &&
         (!('unitType' in data) || data.unitType in ['kg', 'gram', 'piece', 'yard', 'meter', 'liter', 'ml', 'dozen', 'packet', 'bottle', 'box', 'bundle', 'custom']) &&
         (!('allowCustomAmount' in data) || data.allowCustomAmount is bool) &&
+        (!('hasVariants' in data) || data.hasVariants is bool) &&
+        (!('variants' in data) || (data.variants is list && data.variants.size() <= 4)) &&
         (!('imageUrl' in data) || isSafeImageUrl(data.imageUrl)) &&
         data.isActive is bool;
     }

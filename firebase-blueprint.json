@@ -128,6 +128,23 @@
         "unit": { "type": "string", "maxLength": 40 },
         "unitType": { "type": "string", "enum": ["kg", "gram", "piece", "yard", "meter", "liter", "ml", "dozen", "packet", "bottle", "box", "bundle", "custom"] },
         "allowCustomAmount": { "type": "boolean" },
+        "hasVariants": { "type": "boolean" },
+        "variants": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "properties": {
+              "variantId": { "type": "string" },
+              "label": { "type": "string" },
+              "price": { "type": "number" },
+              "discountPercent": { "type": "number" },
+              "weightKg": { "type": "number" },
+              "stock": { "type": "number" },
+              "imageUrl": { "type": "string" }
+            }
+          }
+        },
         "weightKg": { "type": "number" },
         "stock": { "type": "number" },
         "imageUrl": { "type": "string", "maxLength": 300000 },

@@ -1,4 +1,4 @@
-import { AppLang, Product, ProductUnitType } from '../types';
+import { AppLang, CartItem, Product, ProductUnitType, ProductVariant } from '../types';
 
 export interface UnitOption {
   value: ProductUnitType;
@@ -395,4 +395,54 @@ export function calculateQuantityPurchase(
     weightKg,
     measureLabel,
   };
+}
+
+export function getProductVariants(product: Pick<Product, 'hasVariants' | 'variants'>): ProductVariant[] {
+  if (!product.hasVariants || !Array.isArray(product.variants)) return [];
+  return product.variants.filter(
+    (v) => v && typeof v.variantId === 'string' && v.label && Number(v.price) > 0
+  );
+}
+
+export function getProductPriceRange(
+  product: Pick<Product, 'price' | 'discountPercent' | 'hasVariants' | 'variants'>
+): { min: number; max: number; isRange: boolean } {
+  const vars = getProductVariants(product);
+  if (vars.length === 0) {
+    const eff = getEffectiveUnitPrice(product.price, product.discountPercent);
+    return { min: eff, max: eff, isRange: false };
+  }
+  const prices = vars.map((v) => getEffectiveUnitPrice(v.price, v.discountPercent || 0));
+  const min = Math.min(...prices);
+  const max = Math.max(...prices);
+  return { min, max, isRange: min !== max };
+}
+
+export function resolveProductForVariant(product: Product, variant: ProductVariant): Product {
+  return {
+    ...product,
+    price: Number(variant.price) || 0,
+    discountPercent: Math.min(90, Math.max(0, Number(variant.discountPercent) || 0)),
+    unit: variant.label,
+    weightKg: Math.max(0.01, Number(variant.weightKg) || product.weightKg || 0.5),
+    stock: Math.max(0, Math.floor(Number(variant.stock) || 0)),
+    imageUrl: variant.imageUrl || product.imageUrl,
+  };
+}
+
+export function getCartItemKey(
+  item: Pick<CartItem, 'product' | 'variantId'>
+): string {
+  return item.variantId ? `${item.product.productId}__${item.variantId}` : item.product.productId;
+}
+
+export function getCartLineUnitPrice(item: Pick<CartItem, 'product'>): number {
+  return getEffectiveUnitPrice(item.product.price, item.product.discountPercent || 0);
+}
+
+export function getCartLineTotal(item: Pick<CartItem, 'product' | 'quantity' | 'customAmount'>): number {
+  if (item.customAmount && item.customAmount > 0 && item.quantity > 0) {
+    return Math.round(item.customAmount * 100) / 100;
+  }
+  return Math.round(getCartLineUnitPrice(item) * item.quantity * 100) / 100;
 }

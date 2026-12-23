@@ -28,6 +28,7 @@ import { COPY } from './lib/i18n';
 import { customerDb as db } from './lib/firebase';
 import { getLocationLabel, resolveLocationChain } from './lib/locations';
 import { DEFAULT_PLATFORM_SETTINGS } from './lib/pricing';
+import { getProductVariants, resolveProductForVariant } from './lib/units';
 import { AuthProvider, PortalAuthScope, usePortalAuth } from './context/AuthContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ToastProvider } from './components/Toast';
@@ -324,6 +325,8 @@ function SuperFastShell() {
         productId: string;
         shopId: string;
         quantity: number;
+        variantId?: string;
+        variantLabel?: string;
         customAmount?: number;
         measureLabel?: string;
       }>;
@@ -333,15 +336,22 @@ function SuperFastShell() {
         const rebuilt: CartItem[] = [];
         for (const entry of saved) {
           const shop = shops.find((s) => s.shopId === entry.shopId);
-          const product = products.find(
+          const baseProduct = products.find(
             (p) => p.productId === entry.productId && p.shopId === entry.shopId
           );
-          if (shop && product) {
+          if (shop && baseProduct) {
+            const matchedVariant = entry.variantId
+              ? getProductVariants(baseProduct).find((v) => v.variantId === entry.variantId)
+              : undefined;
+            const resolvedProduct = matchedVariant
+              ? resolveProductForVariant(baseProduct, matchedVariant)
+              : baseProduct;
             const qty = Number(entry.quantity);
             rebuilt.push({
               shop,
-              product,
+              product: resolvedProduct,
               quantity: Number.isFinite(qty) && qty > 0 ? qty : 1,
+              ...(matchedVariant ? { variantId: matchedVariant.variantId, variantLabel: matchedVariant.label } : {}),
               ...(entry.customAmount && entry.customAmount > 0 ? { customAmount: entry.customAmount } : {}),
               ...(entry.measureLabel ? { measureLabel: entry.measureLabel } : {}),
             });
@@ -360,6 +370,7 @@ function SuperFastShell() {
         productId: c.product.productId,
         shopId: c.shop.shopId,
         quantity: c.quantity,
+        ...(c.variantId ? { variantId: c.variantId, variantLabel: c.variantLabel || c.product.unit } : {}),
         ...(c.customAmount && c.customAmount > 0 ? { customAmount: c.customAmount } : {}),
         ...(c.measureLabel ? { measureLabel: c.measureLabel } : {}),
       }));

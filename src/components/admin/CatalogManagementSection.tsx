@@ -7,17 +7,20 @@ import {
   LocationNode,
   Product,
   ProductUnitType,
+  ProductVariant,
   SelectedLocationChain,
   Shop,
 } from '../../types';
 import { adminDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { formatBDT, formatKg } from '../../lib/i18n';
 import { getLocationLabel } from '../../lib/locations';
-import { compressCatalogImage } from '../../lib/photos';
+import { compressCatalogImage, compressVariantImage } from '../../lib/photos';
 import { GENERATED_IMAGES } from '../../lib/seedData';
 import {
   calculateAmountPurchase,
   formatProductPackLabel,
+  getProductPriceRange,
+  getProductVariants,
   getUnitOption,
   hasNumericQuantity,
   inferUnitType,
@@ -26,6 +29,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../Toast';
 import { SafeImage } from '../SafeImage';
+import { ProductCollageFrame } from '../customer/ProductCollageFrame';
 import { SearchableLocationSelect } from '../SearchableLocationSelect';
 
 interface CatalogManagementSectionProps {
@@ -46,6 +50,28 @@ const EMPTY_CHAIN: SelectedLocationChain = {
   unionVillageId: '',
   neighborhoodId: '',
 };
+
+interface VariantDraft {
+  variantId: string;
+  label: string;
+  price: string;
+  discountPercent: string;
+  weightKg: string;
+  stock: string;
+  imageUrl: string;
+}
+
+function makeEmptyVariantDrafts(): VariantDraft[] {
+  return [1, 2, 3, 4].map((num) => ({
+    variantId: `var-${num}`,
+    label: '',
+    price: '',
+    discountPercent: '0',
+    weightKg: '1',
+    stock: '20',
+    imageUrl: '',
+  }));
+}
 
 export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> = ({
   mode,
@@ -92,6 +118,9 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
   const [prodUnitType, setProdUnitType] = useState<ProductUnitType>('kg');
   const [prodUnit, setProdUnit] = useState('1 কেজি');
   const [prodAllowCustomAmount, setProdAllowCustomAmount] = useState(false);
+  const [prodHasVariants, setProdHasVariants] = useState(false);
+  const [variantDrafts, setVariantDrafts] = useState<VariantDraft[]>(makeEmptyVariantDrafts);
+  const [variantUploadBusyIdx, setVariantUploadBusyIdx] = useState<number | null>(null);
   const [prodStock, setProdStock] = useState('25');
   const [prodImg, setProdImg] = useState(GENERATED_IMAGES.pantryBundle);
   const [prodImgBusy, setProdImgBusy] = useState(false);
@@ -234,6 +263,42 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
     }
   };
 
+  const handleUploadVariantPhoto = async (file: File | undefined, idx: number) => {
+    if (!file) return;
+    setVariantUploadBusyIdx(idx);
+    try {
+      const dataUrl = await compressVariantImage(file);
+      setVariantDrafts((prev) =>
+        prev.map((row, i) => (i === idx ? { ...row, imageUrl: dataUrl } : row))
+      );
+      notify(`ভ্যারিয়েন্ট ${idx + 1} এর ছবি যুক্ত হয়েছে।`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'ছবি আপলোড করা যায়নি।', 'error');
+    } finally {
+      setVariantUploadBusyIdx(null);
+    }
+  };
+
+  const updateVariantField = (idx: number, key: keyof VariantDraft, value: string) => {
+    setVariantDrafts((prev) =>
+      prev.map((row, i) => (i === idx ? { ...row, [key]: value } : row))
+    );
+  };
+
+  const previewVariants = useMemo<ProductVariant[]>(() => {
+    return variantDrafts
+      .filter((v) => v.imageUrl.trim() || (v.label.trim() && Number(v.price) > 0))
+      .map((v, idx) => ({
+        variantId: v.variantId || `var-${idx + 1}`,
+        label: v.label.trim() || `সাইজ ${idx + 1}`,
+        price: Math.max(0, Number(v.price) || 0),
+        discountPercent: Math.min(90, Math.max(0, Number(v.discountPercent) || 0)),
+        weightKg: Math.max(0.01, Number(v.weightKg) || 0.5),
+        stock: Math.max(0, Math.floor(Number(v.stock) || 0)),
+        imageUrl: v.imageUrl.trim() || prodImg.trim() || GENERATED_IMAGES.pantryBundle,
+      }));
+  }, [variantDrafts, prodImg]);
+
   const resetShopForm = () => {
     setEditingShopId(null);
     setShopLoc(EMPTY_CHAIN);
@@ -327,12 +392,14 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       setProdWeight('1');
     }
     setProdAllowCustomAmount(false);
+    setProdHasVariants(false);
+    setVariantDrafts(makeEmptyVariantDrafts());
     setProdStock('25');
   };
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isSafeImageInput(prodImg)) {
+    if (!prodHasVariants && !isSafeImageInput(prodImg)) {
       notify('Product image URL must start with https://, http://, or /', 'error');
       return;
     }
@@ -348,9 +415,40 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
           ? detectedFromText
           : prodUnitType;
 
-    const safeWeightKg = Math.max(0.01, Number(prodWeight) || 0.5);
-    const normalizedUnit =
-      trimmedUnit && hasNumericQuantity(trimmedUnit)
+    let cleanedVariants: ProductVariant[] = [];
+    if (prodHasVariants) {
+      cleanedVariants = variantDrafts
+        .filter((v) => v.label.trim() && Number(v.price) > 0)
+        .map((v, idx) => ({
+          variantId: v.variantId || `var-${idx + 1}`,
+          label: v.label.trim().slice(0, 40),
+          price: Math.max(0, Number(v.price) || 0),
+          discountPercent: Math.min(90, Math.max(0, Number(v.discountPercent) || 0)),
+          weightKg: Math.max(0.01, Number(v.weightKg) || 0.5),
+          stock: Math.max(0, Math.floor(Number(v.stock) || 0)),
+          imageUrl: (v.imageUrl.trim() && isSafeImageInput(v.imageUrl)
+            ? v.imageUrl.trim()
+            : prodImg.trim() || GENERATED_IMAGES.pantryBundle),
+        }));
+
+      if (cleanedVariants.length === 0) {
+        notify('কমপক্ষে ১টি ভ্যারিয়েন্টের পরিমাণ ও দাম দিন।', 'error');
+        return;
+      }
+      const approxBytes = cleanedVariants.reduce((sum, v) => sum + v.imageUrl.length, 0);
+      if (approxBytes > 820_000) {
+        notify('ভ্যারিয়েন্টের ছবিগুলো মিলিয়ে অনেক বড় হয়ে গেছে। অনুগ্রহ করে ছোট ছবি ব্যবহার করুন।', 'error');
+        return;
+      }
+    }
+
+    const primaryVariant = prodHasVariants ? cleanedVariants[0] : undefined;
+    const safeWeightKg = primaryVariant
+      ? primaryVariant.weightKg
+      : Math.max(0.01, Number(prodWeight) || 0.5);
+    const normalizedUnit = primaryVariant
+      ? primaryVariant.label
+      : trimmedUnit && hasNumericQuantity(trimmedUnit)
         ? trimmedUnit
         : formatProductPackLabel(
             {
@@ -366,14 +464,22 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       nameBn: (prodNameBn.trim() || prodName.trim()).slice(0, 140),
       category: prodCat,
       description: prodDesc.trim().slice(0, 600) || 'Quality local product.',
-      price: Math.max(0, Number(prodPrice) || 0),
-      discountPercent: Math.min(90, Math.max(0, Number(prodDiscount) || 0)),
+      price: primaryVariant ? primaryVariant.price : Math.max(0, Number(prodPrice) || 0),
+      discountPercent: primaryVariant
+        ? primaryVariant.discountPercent || 0
+        : Math.min(90, Math.max(0, Number(prodDiscount) || 0)),
       unit: normalizedUnit,
-      unitType: effectiveUnitType,
+      unitType: inferUnitType(normalizedUnit, effectiveUnitType),
       allowCustomAmount: prodAllowCustomAmount,
+      hasVariants: prodHasVariants && cleanedVariants.length > 0,
+      variants: prodHasVariants ? cleanedVariants : [],
       weightKg: safeWeightKg,
-      stock: Math.max(0, Math.floor(Number(prodStock) || 0)),
-      imageUrl: prodImg.trim() || GENERATED_IMAGES.pantryBundle,
+      stock: primaryVariant
+        ? cleanedVariants.reduce((s, v) => s + v.stock, 0)
+        : Math.max(0, Math.floor(Number(prodStock) || 0)),
+      imageUrl: primaryVariant
+        ? primaryVariant.imageUrl
+        : prodImg.trim() || GENERATED_IMAGES.pantryBundle,
     };
 
     setSavingProduct(true);
@@ -1105,7 +1211,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
 
           <div>
             <label className="block text-[11px] font-medium text-slate-600 mb-1">
-              একক নির্বাচন করুন (Unit) *
+              এককের ধরন (Unit)
             </label>
             <select
               value={prodUnitType}
@@ -1119,47 +1225,202 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
               ))}
             </select>
           </div>
-          <div>
-            <label className="block text-[11px] font-medium text-slate-600 mb-1">
-              এককের লেবেল (যেমন: 1 পিস, 1 গজ, 1 কেজি)
-            </label>
-            <input
-              value={prodUnit}
-              onChange={(e) => {
-                const nextLabel = e.target.value;
-                setProdUnit(nextLabel);
-                if (prodUnitType !== 'custom' && nextLabel.trim()) {
-                  const detected = inferUnitType(nextLabel, undefined);
-                  if (detected !== 'custom' && detected !== prodUnitType) {
-                    setProdUnitType(detected);
+          {!prodHasVariants && (
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                এককের লেবেল (যেমন: 1 পিস, 1 গজ, 1 কেজি)
+              </label>
+              <input
+                value={prodUnit}
+                onChange={(e) => {
+                  const nextLabel = e.target.value;
+                  setProdUnit(nextLabel);
+                  if (prodUnitType !== 'custom' && nextLabel.trim()) {
+                    const detected = inferUnitType(nextLabel, undefined);
+                    if (detected !== 'custom' && detected !== prodUnitType) {
+                      setProdUnitType(detected);
+                    }
                   }
-                }
-              }}
-              placeholder="যেমন: 1 পিস / 1 গজ / 1 মিটার"
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-            />
-          </div>
+                }}
+                placeholder="যেমন: 1 পিস / 1 গজ / 1 মিটার"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+          )}
 
-          <div>
-            <label className="block text-[11px] font-medium text-slate-600 mb-1">
-              প্রতি এককের দাম (৳) *
-            </label>
-            <input required type="number" min="1" step="0.5" value={prodPrice} onChange={(e) => setProdPrice(e.target.value)} placeholder="দাম (৳)" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
-          </div>
-          <div>
-            <label className="block text-[11px] font-medium text-slate-600 mb-1">
-              ডেলিভারি ওজন (kg — চার্জের জন্য) *
-            </label>
-            <input required type="number" step="0.01" min="0.01" value={prodWeight} onChange={(e) => setProdWeight(e.target.value)} placeholder="Weight (kg)" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
-          </div>
-          <div>
-            <label className="block text-[11px] font-medium text-slate-600 mb-1">ছাড় (%)</label>
-            <input type="number" min="0" max="90" value={prodDiscount} onChange={(e) => setProdDiscount(e.target.value)} placeholder="Discount %" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
-          </div>
-          <div>
-            <label className="block text-[11px] font-medium text-slate-600 mb-1">স্টক পরিমাণ *</label>
-            <input required type="number" min="0" value={prodStock} onChange={(e) => setProdStock(e.target.value)} placeholder="Stock qty" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
-          </div>
+          {!prodHasVariants && (
+            <>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  প্রতি এককের দাম (৳) *
+                </label>
+                <input required type="number" min="1" step="0.5" value={prodPrice} onChange={(e) => setProdPrice(e.target.value)} placeholder="দাম (৳)" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  ডেলিভারি ওজন (kg — চার্জের জন্য) *
+                </label>
+                <input required type="number" step="0.01" min="0.01" value={prodWeight} onChange={(e) => setProdWeight(e.target.value)} placeholder="Weight (kg)" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">ছাড় (%)</label>
+                <input type="number" min="0" max="90" value={prodDiscount} onChange={(e) => setProdDiscount(e.target.value)} placeholder="Discount %" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">স্টক পরিমাণ *</label>
+                <input required type="number" min="0" value={prodStock} onChange={(e) => setProdStock(e.target.value)} placeholder="Stock qty" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Multi-variant toggle (up to 4 sizes/weights with individual photos & prices) */}
+        <div className="border border-sky-200 bg-sky-50/50 rounded-xl p-3 space-y-3">
+          <label className="flex items-start gap-2.5 text-xs text-slate-800 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={prodHasVariants}
+              onChange={(e) => setProdHasVariants(e.target.checked)}
+              className="mt-0.5 rounded border-slate-300 text-emerald-700"
+            />
+            <span>
+              <strong className="text-sky-950">
+                একই পণ্যের একাধিক ওজন / সাইজ আপলোড করুন (সর্বোচ্চ ৪টি ছবি ও দাম)
+              </strong>
+              <br />
+              <span className="text-[11px] text-slate-600">
+                টিক দিলে ৪টি আলাদা ছবি, পরিমাণ ও দামের ঘর খুলবে। ক্রেতা ফ্রেমের মধ্যে সব ছবি দেখবে এবং ক্লিক করে ড্রপডাউন থেকে পরিমাণ সিলেক্ট করলে ওই সাইজের ছবি ও দাম অটোমেটিক দেখাবে।
+              </span>
+            </span>
+          </label>
+
+          {prodHasVariants && (
+            <div className="space-y-3 pt-2 border-t border-sky-200/80">
+              {/* Live Framed Collage Preview */}
+              {previewVariants.length > 0 && (
+                <div className="flex items-center gap-3 bg-white border border-sky-200 rounded-lg p-2.5">
+                  <div className="w-20 h-20 rounded-lg overflow-hidden border border-slate-200 shrink-0">
+                    <ProductCollageFrame
+                      variants={previewVariants}
+                      fallbackSrc={prodImg}
+                      alt={prodNameBn || prodName || 'Preview'}
+                      className="w-full h-full"
+                      showLabels
+                    />
+                  </div>
+                  <div className="text-[11px] text-slate-600 min-w-0">
+                    <p className="font-semibold text-slate-900">ক্রেতার কাছে ফ্রেমের প্রিভিউ</p>
+                    <p className="mt-0.5 truncate">
+                      {previewVariants.map((v) => `${v.label} (${formatBDT(v.price)})`).join(' · ')}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* 4 Variant Slots */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {variantDrafts.map((v, idx) => (
+                  <div
+                    key={v.variantId}
+                    className="bg-white border border-slate-200 rounded-xl p-2.5 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-slate-800">
+                        সাইজ / ছবি #{idx + 1}
+                      </span>
+                      {v.imageUrl && (
+                        <button
+                          type="button"
+                          onClick={() => updateVariantField(idx, 'imageUrl', '')}
+                          className="text-[10px] text-red-600 hover:underline cursor-pointer"
+                        >
+                          ছবি মুছুন
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <div className="w-12 h-12 rounded-lg overflow-hidden border border-slate-200 bg-slate-50 shrink-0">
+                        {v.imageUrl ? (
+                          <SafeImage
+                            src={v.imageUrl}
+                            alt={`Variant ${idx + 1}`}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-[9px] text-slate-400">
+                            ছবি নেই
+                          </div>
+                        )}
+                      </div>
+                      <label className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-2 bg-slate-900 text-white text-[11px] font-semibold rounded-lg hover:bg-slate-800 cursor-pointer">
+                        <Upload className="w-3 h-3" />
+                        {variantUploadBusyIdx === idx ? 'আপলোড হচ্ছে...' : 'ছবি আপলোড'}
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          className="hidden"
+                          disabled={variantUploadBusyIdx !== null}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = '';
+                            void handleUploadVariantPhoto(f, idx);
+                          }}
+                        />
+                      </label>
+                    </div>
+
+                    <input
+                      value={v.label}
+                      onChange={(e) => updateVariantField(idx, 'label', e.target.value)}
+                      placeholder="পরিমাণ (যেমন: 500 মি.লি., 1 লিটার)"
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                    />
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.5"
+                        value={v.price}
+                        onChange={(e) => updateVariantField(idx, 'price', e.target.value)}
+                        placeholder="দাম (৳)"
+                        className="px-2 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                      />
+                      <input
+                        type="number"
+                        min="0.01"
+                        step="0.01"
+                        value={v.weightKg}
+                        onChange={(e) => updateVariantField(idx, 'weightKg', e.target.value)}
+                        placeholder="ওজন (kg)"
+                        className="px-2 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        value={v.stock}
+                        onChange={(e) => updateVariantField(idx, 'stock', e.target.value)}
+                        placeholder="স্টক"
+                        className="px-2 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        max="90"
+                        value={v.discountPercent}
+                        onChange={(e) => updateVariantField(idx, 'discountPercent', e.target.value)}
+                        placeholder="ছাড় (%)"
+                        className="px-2 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-500">
+                যে ঘরগুলোতে পরিমাণ ও দাম দিবেন শুধু সেগুলোই সেভ হবে (১ থেকে ৪টি পর্যন্ত)।
+              </p>
+            </div>
+          )}
         </div>
 
         {/* Custom price-by-amount toggle + live rate preview */}
@@ -1179,7 +1440,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
               </span>
             </span>
           </label>
-          {prodAllowCustomAmount && Number(prodPrice) > 0 && (
+          {prodAllowCustomAmount && !prodHasVariants && Number(prodPrice) > 0 && (
             <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-emerald-200/70 text-[11px]">
               {productPricePreview.map(({ amt, calc }) => (
                 <div key={amt} className="bg-white rounded-lg px-2 py-1.5 border border-emerald-100 text-center">
@@ -1191,47 +1452,49 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
           )}
         </div>
 
-        <div className="border border-slate-200 rounded-lg p-3 bg-slate-50/70 space-y-2.5">
-          <p className="text-xs font-semibold text-slate-800">পণ্যের ছবি (Product Photo)</p>
-          <div className="flex items-center gap-3">
-            <div className="w-20 h-16 rounded-lg overflow-hidden border border-slate-200 bg-white shrink-0">
-              <SafeImage src={prodImg} alt="Product preview" className="w-full h-full object-cover" />
+        {!prodHasVariants && (
+          <div className="border border-slate-200 rounded-lg p-3 bg-slate-50/70 space-y-2.5">
+            <p className="text-xs font-semibold text-slate-800">পণ্যের ছবি (Product Photo)</p>
+            <div className="flex items-center gap-3">
+              <div className="w-20 h-16 rounded-lg overflow-hidden border border-slate-200 bg-white shrink-0">
+                <SafeImage src={prodImg} alt="Product preview" className="w-full h-full object-cover" />
+              </div>
+              <div className="flex-1 flex flex-wrap gap-2">
+                <label className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800 cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  {prodImgBusy ? 'আপলোড হচ্ছে...' : 'ছবি আপলোড করুন'}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    disabled={prodImgBusy}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      void handleUploadCatalogPhoto(f, 'product');
+                    }}
+                  />
+                </label>
+                {prodImg && (
+                  <button
+                    type="button"
+                    onClick={() => setProdImg('')}
+                    className="inline-flex items-center gap-1 px-2.5 py-2 border border-red-200 text-red-700 text-xs font-medium rounded-lg hover:bg-red-50 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    মুছুন
+                  </button>
+                )}
+              </div>
             </div>
-            <div className="flex-1 flex flex-wrap gap-2">
-              <label className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800 cursor-pointer">
-                <Upload className="w-3.5 h-3.5" />
-                {prodImgBusy ? 'আপলোড হচ্ছে...' : 'ছবি আপলোড করুন'}
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  className="hidden"
-                  disabled={prodImgBusy}
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    e.target.value = '';
-                    void handleUploadCatalogPhoto(f, 'product');
-                  }}
-                />
-              </label>
-              {prodImg && (
-                <button
-                  type="button"
-                  onClick={() => setProdImg('')}
-                  className="inline-flex items-center gap-1 px-2.5 py-2 border border-red-200 text-red-700 text-xs font-medium rounded-lg hover:bg-red-50 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  মুছুন
-                </button>
-              )}
-            </div>
+            <input
+              value={prodImg.startsWith('data:') ? '' : prodImg}
+              onChange={(e) => setProdImg(e.target.value)}
+              placeholder="অথবা ছবির HTTPS লিংক পেস্ট করুন (ঐচ্ছিক)"
+              className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+            />
           </div>
-          <input
-            value={prodImg.startsWith('data:') ? '' : prodImg}
-            onChange={(e) => setProdImg(e.target.value)}
-            placeholder="অথবা ছবির HTTPS লিংক পেস্ট করুন (ঐচ্ছিক)"
-            className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-          />
-        </div>
+        )}
         <textarea rows={2} value={prodDesc} onChange={(e) => setProdDesc(e.target.value)} placeholder="পণ্যের বিবরণ (Product description)" className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
         <button
           type="submit"
@@ -1311,17 +1574,30 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                 filteredProductsList.map((p) => {
                   const shop = shopById.get(p.shopId);
                   const confirming = confirmDeleteProdId === p.productId;
+                  const pVariants = getProductVariants(p);
+                  const isMulti = pVariants.length > 0;
+                  const range = getProductPriceRange(p);
                   return (
                     <tr key={p.productId}>
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-3">
-                          <div className="w-11 h-10 rounded-md overflow-hidden border border-slate-200 bg-slate-100 shrink-0">
-                            <SafeImage src={p.imageUrl} alt={p.nameBn || p.name} className="w-full h-full object-cover" />
+                          <div className="w-12 h-11 rounded-md overflow-hidden border border-slate-200 bg-slate-100 shrink-0">
+                            {isMulti ? (
+                              <ProductCollageFrame
+                                variants={pVariants}
+                                fallbackSrc={p.imageUrl}
+                                alt={p.nameBn || p.name}
+                                className="w-full h-full"
+                              />
+                            ) : (
+                              <SafeImage src={p.imageUrl} alt={p.nameBn || p.name} className="w-full h-full object-cover" />
+                            )}
                           </div>
                           <div className="min-w-0">
                             <p className="font-semibold text-slate-900 truncate">{p.nameBn || p.name}</p>
                             <p className="text-[11px] text-slate-500 truncate">
                               <span className="font-medium text-emerald-800">{shop?.nameBn || shop?.name || p.shopId}</span> · {p.category}
+                              {isMulti ? ` · ${pVariants.length} সাইজ` : ''}
                             </p>
                             <button
                               type="button"
@@ -1358,9 +1634,15 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                         </div>
                       </td>
                       <td className="px-4 py-3 text-right font-mono tabular-nums whitespace-nowrap">
-                        <p className="font-semibold text-slate-900">{formatBDT(p.price)}</p>
+                        <p className="font-semibold text-slate-900">
+                          {isMulti && range.isRange
+                            ? `${formatBDT(range.min)} – ${formatBDT(range.max)}`
+                            : formatBDT(p.price)}
+                        </p>
                         <p className="text-[11px] font-sans font-semibold text-emerald-700">
-                          {formatProductPackLabel(p, 'bn')}
+                          {isMulti
+                            ? pVariants.map((v) => v.label).join(', ')
+                            : formatProductPackLabel(p, 'bn')}
                         </p>
                       </td>
                       <td className="px-4 py-3 text-right font-mono tabular-nums whitespace-nowrap text-xs text-slate-500">{formatKg(p.weightKg)}</td>
@@ -1403,6 +1685,26 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                                 setProdStock(String(p.stock));
                                 setProdImg(p.imageUrl);
                                 setProdDesc(p.description);
+                                const existingVars = getProductVariants(p);
+                                if (existingVars.length > 0) {
+                                  setProdHasVariants(true);
+                                  const nextDrafts = makeEmptyVariantDrafts();
+                                  existingVars.slice(0, 4).forEach((ev, idx) => {
+                                    nextDrafts[idx] = {
+                                      variantId: ev.variantId || `var-${idx + 1}`,
+                                      label: ev.label || '',
+                                      price: String(ev.price ?? ''),
+                                      discountPercent: String(ev.discountPercent || 0),
+                                      weightKg: String(ev.weightKg ?? 0.5),
+                                      stock: String(ev.stock ?? 0),
+                                      imageUrl: ev.imageUrl || '',
+                                    };
+                                  });
+                                  setVariantDrafts(nextDrafts);
+                                } else {
+                                  setProdHasVariants(false);
+                                  setVariantDrafts(makeEmptyVariantDrafts());
+                                }
                               }}
                               className="text-xs font-medium text-slate-700 hover:underline cursor-pointer"
                             >
