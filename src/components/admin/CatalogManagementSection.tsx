@@ -343,6 +343,13 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
     const shopId = editingShopId || `shop-${Date.now()}`;
     const locationLabel = getLocationLabel(shopLoc, locations, 'en');
 
+    const safeShopNameBn = (shopNameBn.trim() || shopName.trim()).slice(0, 120);
+    const safeShopName = (shopName.trim() || shopNameBn.trim()).slice(0, 120);
+    if (!safeShopNameBn) {
+      notify('দোকানের নাম (বাংলায়) লিখুন।', 'error');
+      return;
+    }
+
     const payload: Record<string, unknown> = {
       shopId,
       managedByAdminId: user.uid,
@@ -352,8 +359,8 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       neighborhoodId: shopLoc.neighborhoodId,
       locationId: shopLoc.neighborhoodId,
       locationLabel: locationLabel.slice(0, 200),
-      name: shopName.trim().slice(0, 120),
-      nameBn: (shopNameBn.trim() || shopName.trim()).slice(0, 120),
+      name: safeShopName,
+      nameBn: safeShopNameBn,
       ownerName: shopOwnerName.trim().slice(0, 120),
       category: shopCat,
       address: shopAddress.trim().slice(0, 240),
@@ -376,10 +383,10 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       await onAudit(
         editingShopId ? 'edit_shop' : 'create_shop',
         `shops/${shopId}`,
-        `${shopName} @ ${locationLabel}`
+        `${safeShopNameBn} @ ${locationLabel}`
       );
       resetShopForm();
-      notify(`Shop "${shopName}" saved.`, 'success');
+      notify(`"${safeShopNameBn}" দোকানটি সংরক্ষণ হয়েছে।`, 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `shops/${shopId}`);
     }
@@ -465,9 +472,16 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
             'bn'
           ).slice(0, 40);
 
+    const safeProdNameBn = (prodNameBn.trim() || prodName.trim()).slice(0, 140);
+    const safeProdName = (prodName.trim() || prodNameBn.trim()).slice(0, 140);
+    if (!safeProdNameBn) {
+      notify('পণ্যের নাম (বাংলায়) লিখুন।', 'error');
+      return;
+    }
+
     const commonFields = {
-      name: prodName.trim().slice(0, 140),
-      nameBn: (prodNameBn.trim() || prodName.trim()).slice(0, 140),
+      name: safeProdName,
+      nameBn: safeProdNameBn,
       category: prodCat,
       description: prodDesc.trim().slice(0, 600) || 'Quality local product.',
       price: primaryVariant ? primaryVariant.price : Math.max(0, Number(prodPrice) || 0),
@@ -1060,8 +1074,8 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
           />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <input required value={shopNameBn} onChange={(e) => setShopNameBn(e.target.value)} placeholder="দোকানের নাম (বাংলায়) *" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
-            <input required value={shopName} onChange={(e) => setShopName(e.target.value)} placeholder="Shop name (English) *" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
-            <input required value={shopOwnerName} onChange={(e) => setShopOwnerName(e.target.value)} placeholder="মালিকের নাম (Owner Name) *" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+            <input value={shopName} onChange={(e) => setShopName(e.target.value)} placeholder="Shop name (English — ঐচ্ছিক)" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+            <input value={shopOwnerName} onChange={(e) => setShopOwnerName(e.target.value)} placeholder="মালিকের নাম (ঐচ্ছিক)" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
             <input required value={shopPhone} onChange={(e) => setShopPhone(e.target.value)} placeholder="ফোন নাম্বার (017XXXXXXXX) *" className="px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
             <select value={shopCat} onChange={(e) => setShopCat(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
               {(shopCategoryOptions.length > 0 ? shopCategoryOptions : [{ categoryId: 'g', name: 'Groceries', nameBn: 'মুদি পণ্য' }]).map((c) => (
@@ -1352,8 +1366,8 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
         )}
 
         <div className="grid grid-cols-2 gap-3">
-          <input required value={prodName} onChange={(e) => setProdName(e.target.value)} placeholder="Product name (EN) *" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
-          <input value={prodNameBn} onChange={(e) => setProdNameBn(e.target.value)} placeholder="পণ্যের নাম (বাংলা)" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          <input required value={prodNameBn} onChange={(e) => setProdNameBn(e.target.value)} placeholder="পণ্যের নাম (বাংলায়) *" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          <input value={prodName} onChange={(e) => setProdName(e.target.value)} placeholder="Product name (English — ঐচ্ছিক)" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
           <select value={prodCat} onChange={(e) => setProdCat(e.target.value)} className="col-span-2 px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
             {(productCategoryOptions.length > 0 ? productCategoryOptions : [{ categoryId: 'g', name: 'Groceries', nameBn: 'মুদি পণ্য' }]).map((c) => (
               <option key={c.categoryId} value={c.name}>

@@ -79,18 +79,51 @@ export const OrderChatModal: React.FC<OrderChatModalProps> = ({
     setError('');
     const messageId = `msg-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     const msgPath = `conversations/${order.orderId}/messages`;
+    const cleanText = text.trim().slice(0, 1000);
+    const senderLabel = (profile?.displayName || user.displayName || (senderRole === 'rider' ? 'রাইডার' : 'ক্রেতা')).slice(0, 60);
     try {
       await setDoc(doc(db, msgPath, messageId), {
         messageId,
         orderId: order.orderId,
         senderId: user.uid,
         senderRole,
-        senderName: profile?.displayName || user.displayName || 'User',
-        text: text.trim().slice(0, 1000),
+        senderName: senderLabel,
+        text: cleanText,
         readBy: [user.uid],
         createdAt: serverTimestamp(),
       });
       setText('');
+
+      // Dispatch real-time chat notification to the other participant (triggers sound + phone header notification)
+      const recipientId =
+        senderRole === 'customer'
+          ? order.riderId || ''
+          : senderRole === 'rider'
+            ? order.customerId || ''
+            : '';
+      if (recipientId && recipientId !== user.uid) {
+        const notifId = `NTF-${Date.now()}-CHAT-${Math.floor(Math.random() * 1000)}`;
+        const title = (
+          senderRole === 'rider'
+            ? `রাইডারের মেসেজ: ${senderLabel} (${order.orderId})`
+            : `ক্রেতার মেসেজ: ${senderLabel} (${order.orderId})`
+        ).slice(0, 140);
+        const body = cleanText.slice(0, 240);
+        try {
+          await setDoc(doc(db, 'notifications', notifId), {
+            notificationId: notifId,
+            recipientId,
+            title,
+            body,
+            type: 'chat',
+            orderId: order.orderId,
+            isRead: false,
+            createdAt: serverTimestamp(),
+          });
+        } catch (notifErr) {
+          console.warn('Chat notification dispatch warning:', notifErr);
+        }
+      }
     } catch {
       setError('Chat is closed or you are no longer assigned to this order.');
     } finally {

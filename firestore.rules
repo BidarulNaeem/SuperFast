@@ -132,7 +132,7 @@ service cloud.firestore {
         data.neighborhoodId is string && data.neighborhoodId.size() <= 64 &&
         data.locationId is string && data.locationId.size() <= 64 &&
         data.locationId == data.neighborhoodId &&
-        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 120)) &&
         data.category is string && data.category.size() <= 60 &&
         data.address is string && data.address.size() <= 240 &&
@@ -857,6 +857,21 @@ service cloud.firestore {
           exists(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
           get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.riderId == request.auth.uid &&
           get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == incoming().recipientId
+        ) ||
+        (
+          incoming().type == 'chat' &&
+          'orderId' in incoming() &&
+          exists(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
+          (
+            (
+              get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == request.auth.uid &&
+              get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.riderId == incoming().recipientId
+            ) ||
+            (
+              get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.riderId == request.auth.uid &&
+              get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == incoming().recipientId
+            )
+          )
         )
       );
       allow update: if isValidId(notificationId) && isSignedIn() && isValidNotification(incoming()) && (
