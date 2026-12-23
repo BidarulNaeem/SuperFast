@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   collection,
   doc,
@@ -33,12 +33,94 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { ToastProvider } from './components/Toast';
 import { SuperFastLogo } from './components/Logo';
 import { NotificationsDrawer } from './components/NotificationsDrawer';
-import { CustomerAuthOnboarding } from './components/customer/CustomerAuthOnboarding';
-import { CustomerPortal } from './components/customer/CustomerPortal';
-import { RiderPortal } from './components/rider/RiderPortal';
-import { AdminPortal } from './components/admin/AdminPortal';
+
+const CustomerAuthOnboarding = lazy(() =>
+  import('./components/customer/CustomerAuthOnboarding').then((m) => ({
+    default: m.CustomerAuthOnboarding,
+  }))
+);
+const CustomerPortal = lazy(() =>
+  import('./components/customer/CustomerPortal').then((m) => ({
+    default: m.CustomerPortal,
+  }))
+);
+const RiderPortal = lazy(() =>
+  import('./components/rider/RiderPortal').then((m) => ({
+    default: m.RiderPortal,
+  }))
+);
+const AdminPortal = lazy(() =>
+  import('./components/admin/AdminPortal').then((m) => ({
+    default: m.AdminPortal,
+  }))
+);
 
 const STORAGE_LOCATION_KEY = 'superfast_selected_location_chain';
+const STORAGE_CATALOG_META_KEY = 'superfast_catalog_meta_v1';
+const STORAGE_CATALOG_ITEMS_KEY = 'superfast_catalog_items_v1';
+const MAX_ITEMS_CACHE_BYTES = 1_800_000;
+
+interface CachedMeta {
+  locations: LocationNode[];
+  categories: Category[];
+  publicRiders: PublicRiderDispatch[];
+  settings?: PlatformSettings;
+}
+
+interface CachedItems {
+  shops: Shop[];
+  products: Product[];
+}
+
+function readCachedMeta(): CachedMeta | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_CATALOG_META_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedMeta>;
+    if (!Array.isArray(parsed.locations) || !Array.isArray(parsed.categories)) return null;
+    return {
+      locations: parsed.locations,
+      categories: parsed.categories,
+      publicRiders: Array.isArray(parsed.publicRiders) ? parsed.publicRiders : [],
+      settings: parsed.settings,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function readCachedItems(): CachedItems | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_CATALOG_ITEMS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedItems>;
+    if (!Array.isArray(parsed.shops) || !Array.isArray(parsed.products)) return null;
+    return { shops: parsed.shops, products: parsed.products };
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedMeta(meta: CachedMeta): void {
+  try {
+    localStorage.setItem(STORAGE_CATALOG_META_KEY, JSON.stringify(meta));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function writeCachedItems(items: CachedItems): void {
+  try {
+    const encoded = JSON.stringify(items);
+    if (encoded.length <= MAX_ITEMS_CACHE_BYTES) {
+      localStorage.setItem(STORAGE_CATALOG_ITEMS_KEY, encoded);
+    } else {
+      localStorage.removeItem(STORAGE_CATALOG_ITEMS_KEY);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function isValidChainShape(raw: unknown): raw is SelectedLocationChain {
   if (!raw || typeof raw !== 'object') return false;
@@ -65,14 +147,22 @@ function SuperFastShell() {
     }
   });
 
-  // Strictly Firestore-backed state (zero fake shops, riders, or customers)
-  const [locations, setLocations] = useState<LocationNode[]>([]);
-  const [locationsLoading, setLocationsLoading] = useState(true);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [shops, setShops] = useState<Shop[]>([]);
-  const [products, setProducts] = useState<Product[]>([]);
-  const [publicRiders, setPublicRiders] = useState<PublicRiderDispatch[]>([]);
-  const [settings, setSettings] = useState<PlatformSettings>(DEFAULT_PLATFORM_SETTINGS);
+  // Strictly Firestore-backed state hydrated with localStorage cache for instant first paint
+  const [cachedMeta] = useState<CachedMeta | null>(() => readCachedMeta());
+  const [cachedItems] = useState<CachedItems | null>(() => readCachedItems());
+  const [locations, setLocations] = useState<LocationNode[]>(() => cachedMeta?.locations ?? []);
+  const [locationsLoading, setLocationsLoading] = useState<boolean>(
+    () => !(cachedMeta && cachedMeta.locations.length > 0)
+  );
+  const [categories, setCategories] = useState<Category[]>(() => cachedMeta?.categories ?? []);
+  const [shops, setShops] = useState<Shop[]>(() => cachedItems?.shops ?? []);
+  const [products, setProducts] = useState<Product[]>(() => cachedItems?.products ?? []);
+  const [publicRiders, setPublicRiders] = useState<PublicRiderDispatch[]>(
+    () => cachedMeta?.publicRiders ?? []
+  );
+  const [settings, setSettings] = useState<PlatformSettings>(
+    () => cachedMeta?.settings ?? DEFAULT_PLATFORM_SETTINGS
+  );
 
   const [selectedLocation, setSelectedLocation] = useState<SelectedLocationChain | null>(null);
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -81,46 +171,96 @@ function SuperFastShell() {
   const [notifOpen, setNotifOpen] = useState(false);
   const [focusRiderOrderId, setFocusRiderOrderId] = useState<string | null>(null);
 
+  const prevPortalRef = useRef<PortalView>(portal);
+  const lastCatalogFetchRef = useRef<number>(0);
+
   const t = COPY[lang];
 
+  const loadCatalog = useCallback(async (isCancelled: () => boolean) => {
+    lastCatalogFetchRef.current = Date.now();
+
+    // Tier 1: tiny critical metadata (locations, categories, settings) resolves fast
+    const metaPromise = Promise.all([
+      getDocs(query(collection(db, 'locations'), where('isActive', '==', true), limit(300))),
+      getDocs(query(collection(db, 'categories'), where('isActive', '==', true), limit(60))),
+      getDoc(doc(db, 'platformSettings', 'global')),
+      getDocs(
+        query(
+          collection(db, 'publicRiders'),
+          where('approvalStatus', '==', 'approved'),
+          limit(100)
+        )
+      ),
+    ])
+      .then(([locSnap, catSnap, settingsSnap, riderSnap]) => {
+        if (isCancelled()) return;
+        const nextLocations = locSnap.docs.map((d) => d.data() as LocationNode);
+        const nextCategories = catSnap.docs.map((d) => d.data() as Category);
+        const nextRiders = riderSnap.docs.map((d) => d.data() as PublicRiderDispatch);
+        const nextSettings = settingsSnap.exists()
+          ? (settingsSnap.data() as PlatformSettings)
+          : undefined;
+        setLocations(nextLocations);
+        setCategories(nextCategories);
+        setPublicRiders(nextRiders);
+        if (nextSettings) setSettings(nextSettings);
+        writeCachedMeta({
+          locations: nextLocations,
+          categories: nextCategories,
+          publicRiders: nextRiders,
+          settings: nextSettings,
+        });
+      })
+      .catch((err) => {
+        console.warn('Firestore metadata fetch error:', err);
+      })
+      .finally(() => {
+        if (!isCancelled()) setLocationsLoading(false);
+      });
+
+    // Tier 2: heavier catalog docs (shops & products may contain images) load in parallel
+    const itemsPromise = Promise.all([
+      getDocs(query(collection(db, 'shops'), where('isActive', '==', true), limit(150))),
+      getDocs(query(collection(db, 'products'), where('isActive', '==', true), limit(300))),
+    ])
+      .then(([shopSnap, prodSnap]) => {
+        if (isCancelled()) return;
+        const nextShops = shopSnap.docs.map((d) => d.data() as Shop);
+        const nextProducts = prodSnap.docs.map((d) => d.data() as Product);
+        setShops(nextShops);
+        setProducts(nextProducts);
+        writeCachedItems({ shops: nextShops, products: nextProducts });
+      })
+      .catch((err) => {
+        console.warn('Firestore catalog items fetch error:', err);
+      });
+
+    await Promise.all([metaPromise, itemsPromise]);
+  }, []);
+
+  // Load catalog once on mount
   useEffect(() => {
     let active = true;
-    const loadCatalog = async () => {
-      try {
-        const [locSnap, catSnap, shopSnap, prodSnap, riderSnap, settingsSnap] = await Promise.all([
-          getDocs(query(collection(db, 'locations'), where('isActive', '==', true), limit(300))),
-          getDocs(query(collection(db, 'categories'), where('isActive', '==', true), limit(60))),
-          getDocs(query(collection(db, 'shops'), where('isActive', '==', true), limit(150))),
-          getDocs(query(collection(db, 'products'), where('isActive', '==', true), limit(300))),
-          getDocs(
-            query(
-              collection(db, 'publicRiders'),
-              where('approvalStatus', '==', 'approved'),
-              limit(100)
-            )
-          ),
-          getDoc(doc(db, 'platformSettings', 'global')),
-        ]);
-        if (!active) return;
-        setLocations(locSnap.docs.map((d) => d.data() as LocationNode));
-        setCategories(catSnap.docs.map((d) => d.data() as Category));
-        setShops(shopSnap.docs.map((d) => d.data() as Shop));
-        setProducts(prodSnap.docs.map((d) => d.data() as Product));
-        setPublicRiders(riderSnap.docs.map((d) => d.data() as PublicRiderDispatch));
-        if (settingsSnap.exists()) {
-          setSettings(settingsSnap.data() as PlatformSettings);
-        }
-      } catch (err) {
-        console.warn('Firestore catalog fetch error:', err);
-      } finally {
-        if (active) setLocationsLoading(false);
-      }
-    };
-    void loadCatalog();
+    void loadCatalog(() => !active);
     return () => {
       active = false;
     };
-  }, [portal]);
+  }, [loadCatalog]);
+
+  // Refresh catalog only when returning from Admin or after 2+ minutes stale
+  useEffect(() => {
+    const prev = prevPortalRef.current;
+    prevPortalRef.current = portal;
+    if (prev === portal) return;
+    const isStale = Date.now() - lastCatalogFetchRef.current > 120_000;
+    if (portal === 'customer' && (prev === 'admin' || isStale)) {
+      let active = true;
+      void loadCatalog(() => !active);
+      return () => {
+        active = false;
+      };
+    }
+  }, [portal, loadCatalog]);
 
   // Sync saved language preference from authenticated Firestore user profile
   useEffect(() => {
@@ -389,65 +529,75 @@ function SuperFastShell() {
       </header>
 
       <div className="flex-1">
-        {portal === 'customer' && (
-          <PortalAuthScope portal="customer">
-            {!authReady ? (
-              <div className="max-w-lg mx-auto px-4 py-20 text-center text-sm text-slate-500">
-                Loading your account...
-              </div>
-            ) : !customerIsActive || !selectedLocation ? (
-              <CustomerAuthOnboarding
+        <Suspense
+          fallback={
+            <div className="max-w-lg mx-auto px-4 py-20 text-center text-sm text-slate-500">
+              <div className="w-6 h-6 mx-auto mb-3 border-2 border-emerald-600 border-t-transparent rounded-full animate-spin" />
+              {lang === 'bn' ? 'লোড হচ্ছে...' : 'Loading...'}
+            </div>
+          }
+        >
+          {portal === 'customer' && (
+            <PortalAuthScope portal="customer">
+              {!authReady ? (
+                <div className="max-w-lg mx-auto px-4 py-20 text-center text-sm text-slate-500">
+                  <div className="w-6 h-6 mx-auto mb-3 border-2 border-emerald-600 border-t-transparent rounded-full animate-spin" />
+                  {lang === 'bn' ? 'অ্যাকাউন্ট লোড হচ্ছে...' : 'Loading your account...'}
+                </div>
+              ) : !customerIsActive || !selectedLocation ? (
+                <CustomerAuthOnboarding
+                  lang={lang}
+                  locations={locations}
+                  locationsLoading={locationsLoading}
+                  onCompleted={(chain) => persistSelectedLocation(chain)}
+                  onOpenAdminPortal={() => setPortal('admin')}
+                />
+              ) : (
+                <CustomerPortal
+                  lang={lang}
+                  locations={locations}
+                  categories={categories}
+                  selectedLocation={selectedLocation}
+                  shops={shops}
+                  products={products}
+                  publicRiders={publicRiders}
+                  settings={settings}
+                  onChangeLocation={(chain) => persistSelectedLocation(chain)}
+                  onResetLocation={() => {}}
+                  cartOpen={cartOpen}
+                  setCartOpen={setCartOpen}
+                  cart={cart}
+                  setCart={setCart}
+                  activeTab={customerTab}
+                  setActiveTab={setCustomerTab}
+                />
+              )}
+            </PortalAuthScope>
+          )}
+
+          {portal === 'rider' && (
+            <PortalAuthScope portal="rider">
+              <RiderPortal
                 lang={lang}
                 locations={locations}
-                locationsLoading={locationsLoading}
-                onCompleted={(chain) => persistSelectedLocation(chain)}
-                onOpenAdminPortal={() => setPortal('admin')}
+                focusOrderId={focusRiderOrderId}
+                onClearFocusOrder={() => setFocusRiderOrderId(null)}
               />
-            ) : (
-              <CustomerPortal
-                lang={lang}
+            </PortalAuthScope>
+          )}
+
+          {portal === 'admin' && (
+            <PortalAuthScope portal="admin">
+              <AdminPortal
                 locations={locations}
                 categories={categories}
-                selectedLocation={selectedLocation}
                 shops={shops}
                 products={products}
-                publicRiders={publicRiders}
                 settings={settings}
-                onChangeLocation={(chain) => persistSelectedLocation(chain)}
-                onResetLocation={() => {}}
-                cartOpen={cartOpen}
-                setCartOpen={setCartOpen}
-                cart={cart}
-                setCart={setCart}
-                activeTab={customerTab}
-                setActiveTab={setCustomerTab}
               />
-            )}
-          </PortalAuthScope>
-        )}
-
-        {portal === 'rider' && (
-          <PortalAuthScope portal="rider">
-            <RiderPortal
-              lang={lang}
-              locations={locations}
-              focusOrderId={focusRiderOrderId}
-              onClearFocusOrder={() => setFocusRiderOrderId(null)}
-            />
-          </PortalAuthScope>
-        )}
-
-        {portal === 'admin' && (
-          <PortalAuthScope portal="admin">
-            <AdminPortal
-              locations={locations}
-              categories={categories}
-              shops={shops}
-              products={products}
-              settings={settings}
-            />
-          </PortalAuthScope>
-        )}
+            </PortalAuthScope>
+          )}
+        </Suspense>
       </div>
 
       <footer className="border-t border-slate-200 bg-slate-50/70 mt-auto">

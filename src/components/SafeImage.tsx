@@ -48,6 +48,8 @@ export const SafeImage: React.FC<SafeImageProps> = ({
     <img
       src={safeSrc}
       alt={alt}
+      loading="lazy"
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className={className}

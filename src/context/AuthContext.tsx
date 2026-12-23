@@ -70,6 +70,109 @@ interface MultiPortalStore {
 const MultiPortalContext = createContext<MultiPortalStore | null>(null);
 const PortalScopeContext = createContext<PortalView>('customer');
 
+function getProfileCacheKey(portal: PortalView, uid: string): string {
+  return `superfast_profile_cache_v1_${portal}_${uid}`;
+}
+
+function readCachedProfile(portal: PortalView, uid: string): UserProfile | null {
+  if (portal === 'admin') return null; // Never cache admin role locally; always verify from Firestore
+  try {
+    const raw = localStorage.getItem(getProfileCacheKey(portal, uid));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<UserProfile>;
+    if (!parsed || parsed.uid !== uid || parsed.role !== portal) return null;
+    return parsed as UserProfile;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedProfile(portal: PortalView, profile: UserProfile | null): void {
+  if (portal === 'admin' || !profile?.uid) return;
+  try {
+    const {
+      uid,
+      displayName,
+      email,
+      phone,
+      photoURL,
+      role,
+      language,
+      status,
+      emailVerified,
+      phoneVerified,
+      hasHousePhoto,
+      hasRoadSidePhoto1,
+      hasRoadSidePhoto2,
+      registrationComplete,
+      selectedLocation,
+      locationLabel,
+      approvalStatus,
+      areaId,
+      locationId,
+      neighborhoodId,
+      shopIds,
+      rating,
+      ratingCount,
+      deliveryCount,
+      vehicleType,
+      address,
+      landmark,
+      ward,
+    } = profile as UserProfile & Record<string, unknown>;
+    const compact = {
+      uid,
+      displayName,
+      email,
+      phone,
+      photoURL: typeof photoURL === 'string' && photoURL.length < 4000 ? photoURL : '',
+      role,
+      language,
+      status,
+      emailVerified,
+      phoneVerified,
+      hasHousePhoto,
+      hasRoadSidePhoto1,
+      hasRoadSidePhoto2,
+      registrationComplete,
+      selectedLocation,
+      locationLabel,
+      approvalStatus,
+      areaId,
+      locationId,
+      neighborhoodId,
+      shopIds,
+      rating,
+      ratingCount,
+      deliveryCount,
+      vehicleType,
+      address,
+      landmark,
+      ward,
+    };
+    localStorage.setItem(getProfileCacheKey(portal, uid), JSON.stringify(compact));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function clearCachedProfile(portal: PortalView, uid?: string): void {
+  if (portal === 'admin') return;
+  try {
+    if (uid) {
+      localStorage.removeItem(getProfileCacheKey(portal, uid));
+      return;
+    }
+    const prefix = `superfast_profile_cache_v1_${portal}_`;
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(prefix)) localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function isPortalAdmin(user: User | null, profile: UserProfile | null): boolean {
   return Boolean(
     user &&
@@ -100,6 +203,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setStates((prev) => {
         const current = prev[portal].profile;
         const nextProfile = typeof updater === 'function' ? updater(current) : updater;
+        if (nextProfile) {
+          writeCachedProfile(portal, nextProfile);
+        }
         return {
           ...prev,
           [portal]: { ...prev[portal], profile: nextProfile },
@@ -117,6 +223,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const snap = await getDoc(userRef);
         if (snap.exists()) {
           const loaded = snap.data() as UserProfile;
+          writeCachedProfile(portal, loaded);
           setStates((prev) => ({
             ...prev,
             [portal]: { authReady: true, user: firebaseUser, profile: loaded },
@@ -192,6 +299,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const unsubs = entries.map(({ portal, auth: pAuth }) =>
       onAuthStateChanged(pAuth, async (firebaseUser) => {
         if (!firebaseUser) {
+          clearCachedProfile(portal);
           setStates((prev) => ({
             ...prev,
             [portal]: { authReady: true, user: null, profile: null },
@@ -199,9 +307,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return;
         }
 
+        const cachedProfile = readCachedProfile(portal, firebaseUser.uid);
         setStates((prev) => ({
           ...prev,
-          [portal]: { ...prev[portal], user: firebaseUser },
+          [portal]: cachedProfile
+            ? { authReady: true, user: firebaseUser, profile: cachedProfile }
+            : { ...prev[portal], user: firebaseUser },
         }));
 
         if (skipAutoCreateRef.current[portal]) {
@@ -219,7 +330,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           console.error(`Failed to sync ${portal} profile:`, err);
           setStates((prev) => ({
             ...prev,
-            [portal]: { authReady: true, user: firebaseUser, profile: null },
+            [portal]: {
+              authReady: true,
+              user: firebaseUser,
+              profile: cachedProfile ?? null,
+            },
           }));
         }
       })
@@ -394,8 +509,9 @@ export function usePortalAuth(portal: PortalView): AuthContextValue {
   );
 
   const signOut = useCallback(async () => {
+    clearCachedProfile(portal, pAuth.currentUser?.uid);
     await firebaseSignOut(pAuth);
-  }, [pAuth]);
+  }, [pAuth, portal]);
 
   const refreshProfile = useCallback(async () => {
     if (!user) return;
