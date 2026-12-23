@@ -620,7 +620,6 @@ function SuperFastShell() {
                   locations={locations}
                   locationsLoading={locationsLoading}
                   onCompleted={(chain) => persistSelectedLocation(chain)}
-                  onOpenAdminPortal={() => setPortal('admin')}
                 />
               ) : (
                 <CustomerPortal

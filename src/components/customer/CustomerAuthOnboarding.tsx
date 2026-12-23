@@ -426,16 +426,6 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
               {loginBusy ? 'লগইন হচ্ছে...' : 'মোবাইল নম্বর দিয়ে লগইন করুন'}
             </button>
           </form>
-
-          {onOpenAdminPortal && (
-            <button
-              type="button"
-              onClick={onOpenAdminPortal}
-              className="w-full text-xs text-slate-500 hover:text-slate-900 hover:underline cursor-pointer"
-            >
-              Super Admin portal
-            </button>
-          )}
         </div>
       ) : (
         <form
@@ -615,7 +605,7 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
                 : 'অ্যাকাউন্ট সক্রিয় ও নিবন্ধন সম্পন্ন করুন'}
             </button>
 
-            {isCompletingPendingUser ? (
+            {isCompletingPendingUser && (
               <button
                 type="button"
                 onClick={() => void signOut()}
@@ -623,16 +613,6 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
               >
                 Use a different account
               </button>
-            ) : (
-              onOpenAdminPortal && (
-                <button
-                  type="button"
-                  onClick={onOpenAdminPortal}
-                  className="text-xs text-slate-500 hover:text-slate-900 hover:underline cursor-pointer"
-                >
-                  Super Admin portal
-                </button>
-              )
             )}
           </div>
         </form>
