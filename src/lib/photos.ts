@@ -54,6 +54,23 @@ export function isValidPassword(password: string): boolean {
   return password.length >= 8 && /[A-Za-z]/.test(password) && /\d/.test(password);
 }
 
+/** Validates a simple 4-digit numeric PIN for customer registration. */
+export function isValidCustomerPin(pin: string): boolean {
+  return /^\d{4}$/.test(pin.trim());
+}
+
+/**
+ * Maps a 4-digit customer PIN to a valid Firebase Auth credential (>= 6 chars).
+ * If a legacy customer enters an existing 6+ character password at login, pass it through unchanged.
+ */
+export function customerPinToAuthPassword(pinOrLegacyPassword: string): string {
+  const trimmed = pinOrLegacyPassword.trim();
+  if (/^\d{4}$/.test(trimmed)) {
+    return `sfpin-${trimmed}#bd`;
+  }
+  return pinOrLegacyPassword;
+}
+
 /** Computes a SHA-256 hex hash so duplicate phone checks never expose raw phone numbers. */
 export async function hashPhoneNumber(normalizedPhone: string): Promise<string> {
   const data = new TextEncoder().encode(`superfast-phone-v1:${normalizedPhone}`);

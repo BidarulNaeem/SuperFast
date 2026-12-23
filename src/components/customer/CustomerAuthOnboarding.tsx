@@ -8,6 +8,8 @@ import {
 import {
   AlertTriangle,
   CheckCircle2,
+  Eye,
+  EyeOff,
   Lock,
   MapPin,
   ShieldCheck,
@@ -22,11 +24,12 @@ import { customerDb as db, handleFirestoreError, OperationType } from '../../lib
 import { getLocationLabel, resolveLocationChain } from '../../lib/locations';
 import {
   CompressedPhotoResult,
+  customerPinToAuthPassword,
   formatCustomerContact,
   getPrivatePhotoPath,
   hashPhoneNumber,
   isValidBdPhone,
-  isValidPassword,
+  isValidCustomerPin,
   normalizeBdPhone,
   phoneToAuthEmail,
 } from '../../lib/photos';
@@ -88,6 +91,7 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
   const [locationConfirmed, setLocationConfirmed] = useState(false);
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPin, setShowPin] = useState(false);
 
   // Exactly 3 mandatory private location photos (NO face/profile photo)
   const [housePhoto, setHousePhoto] = useState<CompressedPhotoResult | null>(null);
@@ -149,12 +153,24 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
       setFormError('সঠিক বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।');
       return;
     }
+    if (!isValidCustomerPin(loginPassword) && loginPassword.length < 6) {
+      setFormError('সঠিক ৪ ডিজিটের পিন দিন।');
+      return;
+    }
     setLoginBusy(true);
     try {
-      await signInWithEmailPassword(phoneToAuthEmail(normalizedPhone), loginPassword);
+      await signInWithEmailPassword(
+        phoneToAuthEmail(normalizedPhone),
+        customerPinToAuthPassword(loginPassword)
+      );
       notify('সফলভাবে লগইন হয়েছে।', 'success');
-    } catch {
-      setFormError('লগইন করা যায়নি। আপনার মোবাইল নম্বর ও পাসওয়ার্ড যাচাই করুন।');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('Quota') || msg.includes('রিড লিমিট') || msg.includes('quota')) {
+        setFormError(msg);
+      } else {
+        setFormError('লগইন করা যায়নি। আপনার মোবাইল নম্বর ও ৪ ডিজিটের পিন যাচাই করুন।');
+      }
     } finally {
       setLoginBusy(false);
     }
@@ -190,12 +206,12 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
       return;
     }
     if (!isCompletingPendingUser) {
-      if (!isValidPassword(password)) {
-        setFormError('পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে এবং অক্ষর ও সংখ্যা থাকতে হবে।');
+      if (!isValidCustomerPin(password)) {
+        setFormError('সঠিক ৪ সংখ্যার পিন দিন (শুধুমাত্র ০–৯ সংখ্যা, যেমন: 1234)।');
         return;
       }
       if (password !== confirmPassword) {
-        setFormError('পাসওয়ার্ড ও নিশ্চিত পাসওয়ার্ড মিলছে না।');
+        setFormError('দুইবারের পিন মিলছে না। একই ৪ সংখ্যার পিন লিখুন।');
         return;
       }
     }
@@ -212,7 +228,11 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
       const authEmail = phoneToAuthEmail(normalizedPhone);
       let targetUser = user;
       if (!isCompletingPendingUser) {
-        targetUser = await registerWithEmailPassword(authEmail, password, cleanName);
+        targetUser = await registerWithEmailPassword(
+          authEmail,
+          customerPinToAuthPassword(password),
+          cleanName
+        );
       }
 
       if (!targetUser) {
@@ -401,15 +421,31 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">পাসওয়ার্ড (Password)</label>
-              <input
-                type="password"
-                required
-                value={loginPassword}
-                onChange={(e) => setLoginPassword(e.target.value)}
-                placeholder="আপনার পাসওয়ার্ড"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                ৪ ডিজিটের পিন (4-Digit PIN)
+              </label>
+              <div className="relative">
+                <input
+                  type={showPin ? 'text' : 'password'}
+                  inputMode="numeric"
+                  required
+                  value={loginPassword}
+                  onChange={(e) => setLoginPassword(e.target.value)}
+                  placeholder="আপনার ৪ সংখ্যার পিন দিন"
+                  className="w-full px-3 py-2 pr-10 text-sm font-mono tracking-widest border border-slate-300 rounded-lg"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPin((s) => !s)}
+                  aria-label={showPin ? 'পিন লুকান' : 'পিন দেখুন'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                >
+                  {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-500 mt-1">
+                আগের অ্যাকাউন্টে পাসওয়ার্ড দেওয়া থাকলে সেই পাসওয়ার্ড দিয়েও লগইন করা যাবে।
+              </p>
             </div>
 
             {formError && (
@@ -487,30 +523,53 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    পাসওয়ার্ড (Password — কমপক্ষে ৮ অক্ষর, অক্ষর ও সংখ্যা) *
+                    ৪ ডিজিটের পিন (4-Digit PIN) *
                   </label>
-                  <input
-                    type="password"
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="একটি শক্তিশালী পাসওয়ার্ড দিন"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                  />
+                  <div className="relative">
+                    <input
+                      type={showPin ? 'text' : 'password'}
+                      inputMode="numeric"
+                      pattern="\d{4}"
+                      maxLength={4}
+                      required
+                      value={password}
+                      onChange={(e) =>
+                        setPassword(e.target.value.replace(/\D/g, '').slice(0, 4))
+                      }
+                      placeholder="•••• (যেমন: 1234)"
+                      className="w-full px-3 py-2 pr-10 text-sm font-mono tracking-widest border border-slate-300 rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPin((s) => !s)}
+                      aria-label={showPin ? 'পিন লুকান' : 'পিন দেখুন'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                    >
+                      {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    পাসওয়ার্ড নিশ্চিত করুন (Confirm Password) *
+                    পিন নিশ্চিত করুন (আবার একই ৪ ডিজিট দিন) *
                   </label>
                   <input
-                    type="password"
+                    type={showPin ? 'text' : 'password'}
+                    inputMode="numeric"
+                    pattern="\d{4}"
+                    maxLength={4}
                     required
                     value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="পাসওয়ার্ডটি পুনরায় লিখুন"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    onChange={(e) =>
+                      setConfirmPassword(e.target.value.replace(/\D/g, '').slice(0, 4))
+                    }
+                    placeholder="•••• (আবার লিখুন)"
+                    className="w-full px-3 py-2 text-sm font-mono tracking-widest border border-slate-300 rounded-lg"
                   />
                 </div>
+                <p className="sm:col-span-2 text-[11px] text-emerald-800 -mt-2">
+                  পাসওয়ার্ডের দরকার নেই—শুধু আপনার মনে থাকে এমন ৪টি সংখ্যা দুইবার দিলেই অ্যাকাউন্ট তৈরি হয়ে যাবে।
+                </p>
               </div>
             )}
           </section>
