@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
-import { CheckSquare, Package, Pencil, Plus, Search, Square, Store, Tag, Trash2, Upload } from 'lucide-react';
+import { CheckSquare, Copy, Package, Pencil, Plus, Search, Square, Store, Tag, Trash2, Upload, X } from 'lucide-react';
 import {
   Category,
   CategoryScope,
@@ -125,6 +125,12 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
   const [prodImg, setProdImg] = useState(GENERATED_IMAGES.pantryBundle);
   const [prodImgBusy, setProdImgBusy] = useState(false);
   const [prodDesc, setProdDesc] = useState('');
+
+  // Copy existing product to additional shops modal state
+  const [copySourceProduct, setCopySourceProduct] = useState<Product | null>(null);
+  const [copyTargetShopIds, setCopyTargetShopIds] = useState<string[]>([]);
+  const [copyShopSearch, setCopyShopSearch] = useState('');
+  const [copyingProduct, setCopyingProduct] = useState(false);
 
   // Category form state
   const [editingCatId, setEditingCatId] = useState<string | null>(null);
@@ -578,6 +584,143 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       notify(`"${p.nameBn || p.name}" পণ্যটি মুছে ফেলা হয়েছে।`, 'info');
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `products/${p.productId}`);
+    }
+  };
+
+  const openCopyToShopsModal = (p: Product) => {
+    setCopySourceProduct(p);
+    setCopyTargetShopIds([]);
+    setCopyShopSearch('');
+  };
+
+  const closeCopyToShopsModal = () => {
+    if (copyingProduct) return;
+    setCopySourceProduct(null);
+    setCopyTargetShopIds([]);
+    setCopyShopSearch('');
+  };
+
+  const existingShopIdsForCopySource = useMemo(() => {
+    if (!copySourceProduct) return new Set<string>();
+    const normEn = copySourceProduct.name.trim().toLowerCase();
+    const normBn = (copySourceProduct.nameBn || '').trim().toLowerCase();
+    const set = new Set<string>();
+    set.add(copySourceProduct.shopId);
+    for (const item of products) {
+      const itemEn = item.name.trim().toLowerCase();
+      const itemBn = (item.nameBn || '').trim().toLowerCase();
+      if ((normEn && itemEn === normEn) || (normBn && itemBn === normBn)) {
+        set.add(item.shopId);
+      }
+    }
+    return set;
+  }, [copySourceProduct, products]);
+
+  const filteredCopyShopList = useMemo(() => {
+    const q = copyShopSearch.trim().toLowerCase();
+    if (!q) return shops;
+    return shops.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        (s.nameBn || '').toLowerCase().includes(q) ||
+        (s.category || '').toLowerCase().includes(q) ||
+        (s.locationLabel || '').toLowerCase().includes(q)
+    );
+  }, [shops, copyShopSearch]);
+
+  const handleCopyProductToShops = async () => {
+    if (!copySourceProduct) return;
+    const targetShops = copyTargetShopIds
+      .filter((id) => id !== copySourceProduct.shopId)
+      .map((id) => shopById.get(id))
+      .filter((s): s is Shop => Boolean(s));
+
+    if (targetShops.length === 0) {
+      notify('কমপক্ষে একটি নতুন দোকান সিলেক্ট করুন।', 'error');
+      return;
+    }
+
+    const src = copySourceProduct;
+    const srcVariants = getProductVariants(src).slice(0, 4).map((v, idx) => ({
+      variantId: v.variantId || `var-${idx + 1}`,
+      label: (v.label || `সাইজ ${idx + 1}`).slice(0, 40),
+      price: Math.max(0, Number(v.price) || 0),
+      discountPercent: Math.min(90, Math.max(0, Number(v.discountPercent) || 0)),
+      weightKg: Math.max(0.01, Number(v.weightKg) || 0.5),
+      stock: Math.max(0, Math.floor(Number(v.stock) || 0)),
+      imageUrl: isSafeImageInput(v.imageUrl || '') && v.imageUrl
+        ? v.imageUrl
+        : GENERATED_IMAGES.pantryBundle,
+    }));
+
+    const safeUnitType = inferUnitType(src.unit, src.unitType);
+    const safeUnit = (src.unit || getUnitOption(safeUnitType).defaultUnitTextBn).slice(0, 40);
+    const safeWeightKg = Math.min(500, Math.max(0.01, Number(src.weightKg) || 0.5));
+    const safeImageUrl =
+      src.imageUrl && isSafeImageInput(src.imageUrl) ? src.imageUrl : GENERATED_IMAGES.pantryBundle;
+
+    const commonFields = {
+      name: (src.name || src.nameBn || 'Product').trim().slice(0, 140),
+      nameBn: (src.nameBn || src.name || 'পণ্য').trim().slice(0, 140),
+      category: (src.category || 'Groceries').slice(0, 60),
+      description: (src.description || 'Quality local product.').slice(0, 600),
+      price: Math.max(0, Number(src.price) || 0),
+      discountPercent: Math.min(90, Math.max(0, Number(src.discountPercent) || 0)),
+      unit: safeUnit,
+      unitType: safeUnitType,
+      allowCustomAmount: src.allowCustomAmount === true,
+      hasVariants: srcVariants.length > 0,
+      variants: srcVariants,
+      weightKg: safeWeightKg,
+      stock: Math.max(0, Math.floor(Number(src.stock) || 0)),
+      imageUrl: safeImageUrl,
+    };
+
+    setCopyingProduct(true);
+    try {
+      const now = Date.now();
+      const CHUNK_SIZE = 400;
+      for (let start = 0; start < targetShops.length; start += CHUNK_SIZE) {
+        const chunk = targetShops.slice(start, start + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach((shop, offset) => {
+          const idx = start + offset;
+          const safeShopSuffix =
+            shop.shopId.replace(/[^a-zA-Z0-9_-]/g, '').slice(-8) || String(idx);
+          const productId = `prod-${now}-${idx + 1}-${safeShopSuffix}`;
+          batch.set(
+            doc(db, 'products', productId),
+            {
+              productId,
+              shopId: shop.shopId,
+              locationId: shop.locationId,
+              ...commonFields,
+              isPopular: src.isPopular ?? true,
+              isActive: true,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        });
+        await batch.commit();
+      }
+
+      await onAudit(
+        'copy_product_multi_shop',
+        `products/${src.productId}`,
+        `Copied "${commonFields.name}" to ${targetShops.length} additional shop(s)`
+      );
+      notify(
+        `"${commonFields.nameBn}" মোট ${targetShops.length}টি নতুন দোকানে আলাদাভাবে যোগ হয়েছে! প্রতিটি দোকানে গিয়ে আলাদা এডিট করতে পারবেন।`,
+        'success'
+      );
+      setCopySourceProduct(null);
+      setCopyTargetShopIds([]);
+      setCopyShopSearch('');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'products');
+    } finally {
+      setCopyingProduct(false);
     }
   };
 
@@ -1119,6 +1262,19 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                 </option>
               ))}
             </select>
+            {shops.length > 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const currentProd = products.find((item) => item.productId === editingProdId);
+                  if (currentProd) openCopyToShopsModal(currentProd);
+                }}
+                className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg hover:bg-emerald-100 cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                এই পণ্যটি অন্য দোকানেও যোগ করুন
+              </button>
+            )}
           </div>
         ) : (
           <div className="border border-slate-200 rounded-xl p-3 bg-slate-50/70 space-y-2.5">
@@ -1669,6 +1825,15 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                           <>
                             <button
                               type="button"
+                              onClick={() => openCopyToShopsModal(p)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-md hover:bg-emerald-100 cursor-pointer"
+                              title="এই পণ্যটি অন্য দোকানেও যোগ করুন"
+                            >
+                              <Copy className="w-3 h-3" />
+                              অন্য দোকানে
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => {
                                 setEditingProdId(p.productId);
                                 setProdShopId(p.shopId);
@@ -1740,6 +1905,212 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
           </table>
         </div>
       </div>
+
+      {/* Modal: Copy an already-uploaded product to multiple shops */}
+      {copySourceProduct && (() => {
+        const srcVariants = getProductVariants(copySourceProduct);
+        const srcIsMulti = srcVariants.length > 0;
+        const srcRange = getProductPriceRange(copySourceProduct);
+        const srcShop = shopById.get(copySourceProduct.shopId);
+        const selectableFiltered = filteredCopyShopList.filter(
+          (s) => !existingShopIdsForCopySource.has(s.shopId)
+        );
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+            onClick={closeCopyToShopsModal}
+          >
+            <div
+              className="w-full max-w-lg bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                    <Copy className="w-4 h-4 text-emerald-700 shrink-0" />
+                    অন্য দোকানে পণ্য যোগ করুন
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    একসাথে একাধিক দোকানে এই পণ্যের আলাদা কপি তৈরি হবে (ছবি, দাম ও সাইজসহ)।
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeCopyToShopsModal}
+                  disabled={copyingProduct}
+                  className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
+                  aria-label="Close"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4 overflow-y-auto">
+                {/* Source product preview */}
+                <div className="flex items-center gap-3 p-3 rounded-xl border border-slate-200 bg-slate-50">
+                  <div className="w-14 h-14 rounded-lg overflow-hidden border border-slate-200 bg-white shrink-0">
+                    {srcIsMulti ? (
+                      <ProductCollageFrame
+                        variants={srcVariants}
+                        fallbackSrc={copySourceProduct.imageUrl}
+                        alt={copySourceProduct.nameBn || copySourceProduct.name}
+                        className="w-full h-full"
+                      />
+                    ) : (
+                      <SafeImage
+                        src={copySourceProduct.imageUrl}
+                        alt={copySourceProduct.nameBn || copySourceProduct.name}
+                        className="w-full h-full object-cover"
+                      />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-bold text-slate-900 truncate">
+                      {copySourceProduct.nameBn || copySourceProduct.name}
+                    </p>
+                    <p className="text-xs text-slate-600 truncate">
+                      মূল দোকান: <span className="font-semibold text-emerald-800">{srcShop?.nameBn || srcShop?.name || copySourceProduct.shopId}</span>
+                    </p>
+                    <p className="text-xs font-semibold text-slate-800 mt-0.5 font-mono">
+                      {srcIsMulti && srcRange.isRange
+                        ? `${formatBDT(srcRange.min)} – ${formatBDT(srcRange.max)}`
+                        : formatBDT(copySourceProduct.price)}
+                      <span className="font-sans text-emerald-700 ml-1.5">
+                        · {srcIsMulti
+                          ? `${srcVariants.length} সাইজ (${srcVariants.map((v) => v.label).join(', ')})`
+                          : formatProductPackLabel(copySourceProduct, 'bn')}
+                      </span>
+                    </p>
+                  </div>
+                </div>
+
+                {/* Shop picker controls */}
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-slate-900">
+                      যে দোকানগুলোতে যোগ করবেন সিলেক্ট করুন{' '}
+                      <span className="text-emerald-700 font-mono tabular-nums">
+                        ({copyTargetShopIds.length} টি নির্বাচিত)
+                      </span>
+                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setCopyTargetShopIds(selectableFiltered.map((s) => s.shopId))}
+                        className="px-2.5 py-1 text-[11px] font-medium bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
+                      >
+                        নতুন সব সিলেক্ট
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCopyTargetShopIds([])}
+                        className="px-2.5 py-1 text-[11px] font-medium bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
+                      >
+                        সব বাদ
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={copyShopSearch}
+                      onChange={(e) => setCopyShopSearch(e.target.value)}
+                      placeholder="দোকানের নাম, ক্যাটাগরি বা এলাকা খুঁজুন..."
+                      className="w-full pl-8 pr-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+
+                  <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl bg-white">
+                    {filteredCopyShopList.length === 0 ? (
+                      <p className="p-4 text-center text-xs text-slate-500">কোনো দোকান পাওয়া যায়নি।</p>
+                    ) : (
+                      filteredCopyShopList.map((s) => {
+                        const isSourceShop = s.shopId === copySourceProduct.shopId;
+                        const hasSameName = !isSourceShop && existingShopIdsForCopySource.has(s.shopId);
+                        const checked = copyTargetShopIds.includes(s.shopId);
+                        return (
+                          <button
+                            key={s.shopId}
+                            type="button"
+                            disabled={isSourceShop}
+                            onClick={() =>
+                              setCopyTargetShopIds((prev) =>
+                                prev.includes(s.shopId)
+                                  ? prev.filter((id) => id !== s.shopId)
+                                  : [...prev, s.shopId]
+                              )
+                            }
+                            className={`w-full px-3.5 py-2.5 text-left flex items-center gap-2.5 text-xs transition-colors ${
+                              isSourceShop
+                                ? 'bg-slate-50 text-slate-400 cursor-not-allowed'
+                                : checked
+                                  ? 'bg-emerald-50 text-emerald-950 cursor-pointer'
+                                  : 'hover:bg-slate-50 text-slate-700 cursor-pointer'
+                            }`}
+                          >
+                            {isSourceShop ? (
+                              <CheckSquare className="w-4 h-4 text-slate-300 shrink-0" />
+                            ) : checked ? (
+                              <CheckSquare className="w-4 h-4 text-emerald-700 shrink-0" />
+                            ) : (
+                              <Square className="w-4 h-4 text-slate-400 shrink-0" />
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-semibold truncate">{s.nameBn || s.name}</span>
+                                {isSourceShop && (
+                                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-200 text-slate-600">
+                                    মূল দোকান
+                                  </span>
+                                )}
+                                {hasSameName && (
+                                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200">
+                                    একই নাম আছে
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[10px] text-slate-500 truncate">
+                                {s.category} · {s.locationLabel || s.locationId}
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    যোগ করার পর প্রতিটি দোকানের পণ্যের তালিকায় গিয়ে আলাদাভাবে দাম, স্টক বা ছবি ইডিট করতে পারবেন।
+                  </p>
+                </div>
+              </div>
+
+              <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={closeCopyToShopsModal}
+                  disabled={copyingProduct}
+                  className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer disabled:opacity-50"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyProductToShops()}
+                  disabled={copyingProduct || copyTargetShopIds.length === 0}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 cursor-pointer disabled:opacity-50"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  {copyingProduct
+                    ? 'যোগ হচ্ছে...'
+                    : `${copyTargetShopIds.length}টি দোকানে যোগ করুন`}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };
