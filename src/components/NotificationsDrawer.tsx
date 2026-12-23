@@ -110,29 +110,6 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
     }
   };
 
-  const handleTestNotification = async () => {
-    playNotificationSound('order_request', true);
-    const shown = await showSystemNotification({
-      title: lang === 'bn' ? 'টেস্ট নোটিফিকেশন (SuperFast)' : 'Test Notification (SuperFast)',
-      body:
-        lang === 'bn'
-          ? 'শব্দ ও ফোনের হেডার নোটিফিকেশন সঠিকভাবে কাজ করছে!'
-          : 'Sound and system notifications are working properly!',
-      tag: `sf-test-${Date.now()}`,
-      notifType: 'test',
-    });
-    notify(
-      shown
-        ? lang === 'bn'
-          ? 'টেস্ট শব্দ বাজানো হয়েছে এবং হেডারে নোটিফিকেশন পাঠানো হয়েছে!'
-          : 'Test chime played and system notification sent!'
-        : lang === 'bn'
-          ? 'টেস্ট শব্দ বাজানো হয়েছে। হেডারে দেখতে "নোটিফিকেশন চালু করুন" চাপুন।'
-          : 'Test chime played. Tap "Enable Alerts" to show in notification bar.',
-      'info'
-    );
-  };
-
   const formatTime = (ts: unknown): string => {
     if (
       ts &&
@@ -187,7 +164,7 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
             <button
               type="button"
               onClick={toggleSound}
-              className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+              className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
                 soundOn
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                   : 'bg-white border-slate-300 text-slate-600'
@@ -201,14 +178,6 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
                 : lang === 'bn'
                   ? 'শব্দ বন্ধ'
                   : 'Sound Off'}
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleTestNotification()}
-              className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 cursor-pointer"
-            >
-              <BellRing className="w-3.5 h-3.5" />
-              {lang === 'bn' ? 'টেস্ট' : 'Test'}
             </button>
           </div>
 

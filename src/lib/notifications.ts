@@ -193,19 +193,24 @@ export function registerNotificationServiceWorker(): Promise<ServiceWorkerRegist
   return swRegistrationPromise;
 }
 
-export async function requestSystemNotificationPermission(): Promise<
+export function requestSystemNotificationPermission(): Promise<
   NotificationPermission | 'unsupported'
 > {
   unlockNotificationAudio();
-  if (!supportsSystemNotifications()) return 'unsupported';
+  if (!supportsSystemNotifications()) return Promise.resolve('unsupported');
   try {
-    const permission = await Notification.requestPermission();
-    if (permission === 'granted') {
-      await registerNotificationServiceWorker();
-    }
-    return permission;
+    // Call synchronously inside the user gesture so mobile browsers show the native Allow prompt on 1 tap
+    const rawResult = Notification.requestPermission();
+    return Promise.resolve(rawResult)
+      .then((permission) => {
+        if (permission === 'granted') {
+          void registerNotificationServiceWorker();
+        }
+        return permission;
+      })
+      .catch(() => Notification.permission);
   } catch {
-    return Notification.permission;
+    return Promise.resolve(Notification.permission);
   }
 }
 

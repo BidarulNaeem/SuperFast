@@ -22,6 +22,34 @@ export const MandatoryNotificationGate: React.FC<MandatoryNotificationGateProps>
   const [busy, setBusy] = useState(false);
   const [hint, setHint] = useState('');
 
+  // Pre-register Service Worker early so granting permission takes effect instantaneously
+  useEffect(() => {
+    void registerNotificationServiceWorker();
+  }, []);
+
+  // Automatically attempt the native browser prompt once on entry if state is still default
+  useEffect(() => {
+    if (perm !== 'default' || !supportsSystemNotifications()) return;
+    let cancelled = false;
+    try {
+      const maybePromise = Notification.requestPermission();
+      Promise.resolve(maybePromise)
+        .then((result) => {
+          if (cancelled) return;
+          setPerm(result);
+          if (result === 'granted') {
+            void registerNotificationServiceWorker();
+          }
+        })
+        .catch(() => {});
+    } catch {
+      // Browser requires a direct user click — button below handles it in 1 click
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const syncPermission = useCallback(() => {
     const current = getSystemNotificationPermission();
     setPerm(current);
@@ -268,7 +296,7 @@ export const MandatoryNotificationGate: React.FC<MandatoryNotificationGateProps>
         )}
 
         <div className="space-y-2.5 pt-1">
-          {!isUnsupported && !isDenied && (
+          {!isUnsupported && !isDenied ? (
             <button
               type="button"
               disabled={busy}
@@ -278,26 +306,22 @@ export const MandatoryNotificationGate: React.FC<MandatoryNotificationGateProps>
               <BellRing className="w-4 h-4" />
               {busy
                 ? lang === 'bn'
-                  ? 'চালু হচ্ছে...'
+                  ? 'অনুমতি চালু হচ্ছে...'
                   : 'Enabling...'
                 : lang === 'bn'
-                  ? 'নোটিফিকেশন চালু করুন'
-                  : 'Enable Notifications'}
+                  ? 'Allow করুন — নোটিফিকেশন চালু করুন'
+                  : 'Allow Notifications'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleRecheck}
+              className="w-full py-3 px-4 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors bg-emerald-700 hover:bg-emerald-800 text-white"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              {lang === 'bn' ? 'আবার যাচাই করুন' : 'Re-check Status'}
             </button>
           )}
-
-          <button
-            type="button"
-            onClick={handleRecheck}
-            className={`w-full py-3 px-4 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-              isDenied || isUnsupported
-                ? 'bg-emerald-700 hover:bg-emerald-800 text-white'
-                : 'bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200'
-            }`}
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            {lang === 'bn' ? 'আবার যাচাই করুন' : 'Re-check Status'}
-          </button>
         </div>
       </div>
     </div>
