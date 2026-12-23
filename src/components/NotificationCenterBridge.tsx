@@ -80,7 +80,7 @@ export const NotificationCenterBridge: React.FC<NotificationCenterBridgeProps> =
     const q = query(
       collection(db, 'notifications'),
       where('recipientId', '==', uid),
-      limit(40)
+      limit(20)
     );
 
     const unsub = onSnapshot(

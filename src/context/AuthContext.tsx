@@ -383,7 +383,18 @@ export function usePortalAuth(portal: PortalView): AuthContextValue {
   const signInWithEmailPassword = useCallback(
     async (email: string, password: string) => {
       const cred = await signInWithEmailAndPassword(pAuth, email.trim().toLowerCase(), password);
-      const userSnap = await getDoc(doc(pDb, 'users', cred.user.uid));
+      let userSnap;
+      try {
+        userSnap = await getDoc(doc(pDb, 'users', cred.user.uid));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.toLowerCase().includes('quota') || msg.toLowerCase().includes('resource-exhausted')) {
+          throw new Error(
+            'ডাটাবেজের আজকের ফ্রি রিড লিমিট (Quota Limit) শেষ হয়ে গেছে। লিমিট রিসেট হলেই (সাধারণত দুপুর ২টার পর) আবার সব পোর্টালে লগইন করতে পারবেন।'
+          );
+        }
+        throw err;
+      }
       const existingRole = userSnap.exists() ? (userSnap.data() as UserProfile).role : null;
 
       if (portal === 'customer' && existingRole && existingRole !== 'customer') {

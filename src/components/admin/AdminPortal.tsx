@@ -280,46 +280,46 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   useEffect(() => {
     if (!isSuperAdmin) return;
     const unsubs = [
-      onSnapshot(query(collection(db, 'locations'), limit(300)), (s) =>
+      onSnapshot(query(collection(db, 'locations'), limit(150)), (s) =>
         setAdminLocations(s.docs.map((d) => d.data() as LocationNode))
       ),
-      onSnapshot(query(collection(db, 'categories'), limit(100)), (s) =>
+      onSnapshot(query(collection(db, 'categories'), limit(60)), (s) =>
         setAdminCategories(s.docs.map((d) => d.data() as Category))
       ),
-      onSnapshot(query(collection(db, 'shops'), limit(200)), (s) =>
+      onSnapshot(query(collection(db, 'shops'), limit(100)), (s) =>
         setAdminShops(s.docs.map((d) => d.data() as Shop))
       ),
-      onSnapshot(query(collection(db, 'products'), limit(500)), (s) =>
+      onSnapshot(query(collection(db, 'products'), limit(250)), (s) =>
         setAdminProducts(s.docs.map((d) => d.data() as Product))
       ),
-      onSnapshot(query(collection(db, 'deliveryPersonnel'), limit(100)), (s) =>
+      onSnapshot(query(collection(db, 'deliveryPersonnel'), limit(60)), (s) =>
         setRiders(s.docs.map((d) => d.data() as DeliveryPersonnel))
       ),
-      onSnapshot(query(collection(db, 'users'), limit(150)), (s) =>
+      onSnapshot(query(collection(db, 'users'), limit(80)), (s) =>
         setCustomers(s.docs.map((d) => d.data() as UserProfile))
       ),
-      onSnapshot(query(collection(db, 'orders'), limit(150)), (s) => {
+      onSnapshot(query(collection(db, 'orders'), limit(60)), (s) => {
         const list = s.docs.map((d) => d.data() as Order);
         list.sort((a, b) => b.orderId.localeCompare(a.orderId));
         setOrders(list);
       }),
-      onSnapshot(query(collection(db, 'returns'), limit(100)), (s) =>
+      onSnapshot(query(collection(db, 'returns'), limit(40)), (s) =>
         setReturns(s.docs.map((d) => d.data() as ReturnRequest))
       ),
-      onSnapshot(query(collection(db, 'transactions'), limit(150)), (s) =>
+      onSnapshot(query(collection(db, 'transactions'), limit(60)), (s) =>
         setTransactions(s.docs.map((d) => d.data() as TransactionLedger))
       ),
-      onSnapshot(query(collection(db, 'riderReviews'), limit(200)), (s) => {
+      onSnapshot(query(collection(db, 'riderReviews'), limit(60)), (s) => {
         const list = s.docs.map((d) => d.data() as RiderReview);
         list.sort((a, b) => b.reviewId.localeCompare(a.reviewId));
         setRiderReviews(list);
       }),
-      onSnapshot(query(collection(db, 'riderReports'), limit(200)), (s) => {
+      onSnapshot(query(collection(db, 'riderReports'), limit(60)), (s) => {
         const list = s.docs.map((d) => d.data() as RiderReport);
         list.sort((a, b) => b.reportId.localeCompare(a.reportId));
         setRiderReports(list);
       }),
-      onSnapshot(query(collection(db, 'auditLogs'), limit(150)), (s) => {
+      onSnapshot(query(collection(db, 'auditLogs'), limit(50)), (s) => {
         const list = s.docs.map((d) => d.data() as AuditLog);
         list.sort((a, b) => b.logId.localeCompare(a.logId));
         setAuditLogs(list);

@@ -61,7 +61,27 @@ const AdminPortal = lazy(() =>
 const STORAGE_LOCATION_KEY = 'superfast_selected_location_chain';
 const STORAGE_CATALOG_META_KEY = 'superfast_catalog_meta_v1';
 const STORAGE_CATALOG_ITEMS_KEY = 'superfast_catalog_items_v1';
+const STORAGE_CATALOG_TS_KEY = 'superfast_catalog_fetched_at_v1';
+const CATALOG_CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_ITEMS_CACHE_BYTES = 1_800_000;
+
+function readCatalogCacheTimestamp(): number {
+  try {
+    const raw = localStorage.getItem(STORAGE_CATALOG_TS_KEY);
+    const num = Number(raw);
+    return Number.isFinite(num) && num > 0 ? num : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeCatalogCacheTimestamp(ts: number): void {
+  try {
+    localStorage.setItem(STORAGE_CATALOG_TS_KEY, String(ts));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 interface CachedMeta {
   locations: LocationNode[];
@@ -181,18 +201,20 @@ function SuperFastShell() {
   const t = COPY[lang];
 
   const loadCatalog = useCallback(async (isCancelled: () => boolean) => {
-    lastCatalogFetchRef.current = Date.now();
+    const now = Date.now();
+    lastCatalogFetchRef.current = now;
+    writeCatalogCacheTimestamp(now);
 
     // Tier 1: tiny critical metadata (locations, categories, settings) resolves fast
     const metaPromise = Promise.all([
-      getDocs(query(collection(db, 'locations'), where('isActive', '==', true), limit(300))),
-      getDocs(query(collection(db, 'categories'), where('isActive', '==', true), limit(60))),
+      getDocs(query(collection(db, 'locations'), where('isActive', '==', true), limit(200))),
+      getDocs(query(collection(db, 'categories'), where('isActive', '==', true), limit(50))),
       getDoc(doc(db, 'platformSettings', 'global')),
       getDocs(
         query(
           collection(db, 'publicRiders'),
           where('approvalStatus', '==', 'approved'),
-          limit(100)
+          limit(60)
         )
       ),
     ])
@@ -224,8 +246,8 @@ function SuperFastShell() {
 
     // Tier 2: heavier catalog docs (shops & products may contain images) load in parallel
     const itemsPromise = Promise.all([
-      getDocs(query(collection(db, 'shops'), where('isActive', '==', true), limit(150))),
-      getDocs(query(collection(db, 'products'), where('isActive', '==', true), limit(300))),
+      getDocs(query(collection(db, 'shops'), where('isActive', '==', true), limit(80))),
+      getDocs(query(collection(db, 'products'), where('isActive', '==', true), limit(150))),
     ])
       .then(([shopSnap, prodSnap]) => {
         if (isCancelled()) return;
@@ -242,21 +264,29 @@ function SuperFastShell() {
     await Promise.all([metaPromise, itemsPromise]);
   }, []);
 
-  // Load catalog once on mount
+  // Load catalog on mount only when cache is missing or older than 10 minutes
   useEffect(() => {
+    const cachedTs = readCatalogCacheTimestamp();
+    const hasFreshCache =
+      Boolean(cachedMeta && cachedMeta.locations.length > 0 && cachedItems && cachedItems.shops.length > 0) &&
+      Date.now() - cachedTs < CATALOG_CACHE_TTL_MS;
+    if (hasFreshCache) {
+      lastCatalogFetchRef.current = cachedTs;
+      return;
+    }
     let active = true;
     void loadCatalog(() => !active);
     return () => {
       active = false;
     };
-  }, [loadCatalog]);
+  }, [loadCatalog, cachedMeta, cachedItems]);
 
-  // Refresh catalog only when returning from Admin or after 2+ minutes stale
+  // Refresh catalog only when returning from Admin or after 10+ minutes stale
   useEffect(() => {
     const prev = prevPortalRef.current;
     prevPortalRef.current = portal;
     if (prev === portal) return;
-    const isStale = Date.now() - lastCatalogFetchRef.current > 120_000;
+    const isStale = Date.now() - lastCatalogFetchRef.current > CATALOG_CACHE_TTL_MS;
     if (portal === 'customer' && (prev === 'admin' || isStale)) {
       let active = true;
       void loadCatalog(() => !active);

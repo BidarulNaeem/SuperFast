@@ -3,6 +3,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -225,17 +226,38 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     };
   }, [authReady, user]);
 
-  // Live shop reviews listener for aggregate ratings across shop cards and detail headers
+  // Cached one-time shop reviews fetch (10 min TTL) to save daily Firestore read quota
   useEffect(() => {
-    const q = query(collection(db, 'shopReviews'), limit(300));
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        setShopReviews(snap.docs.map((d) => d.data() as ShopReview));
-      },
-      (err) => console.warn('Shop reviews listener warning:', err.message)
-    );
-    return unsub;
+    const CACHE_KEY = 'superfast_shop_reviews_cache_v1';
+    const TTL_MS = 10 * 60 * 1000;
+    try {
+      const raw = localStorage.getItem(CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { ts: number; items: ShopReview[] };
+        if (Array.isArray(parsed.items)) {
+          setShopReviews(parsed.items);
+          if (Date.now() - Number(parsed.ts || 0) < TTL_MS) return;
+        }
+      }
+    } catch {
+      // Ignore cache read error
+    }
+    let active = true;
+    void getDocs(query(collection(db, 'shopReviews'), limit(80)))
+      .then((snap) => {
+        if (!active) return;
+        const list = snap.docs.map((d) => d.data() as ShopReview);
+        setShopReviews(list);
+        try {
+          localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), items: list }));
+        } catch {
+          // Ignore quota error
+        }
+      })
+      .catch((err) => console.warn('Shop reviews fetch warning:', err instanceof Error ? err.message : err));
+    return () => {
+      active = false;
+    };
   }, []);
 
   const reviewStatsByShop = useMemo(() => {
@@ -444,7 +466,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     const q = query(
       collection(db, 'orders'),
       where('customerId', '==', user.uid),
-      limit(40)
+      limit(25)
     );
     const unsub = onSnapshot(
       q,
@@ -513,7 +535,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     const q = query(
       collection(db, 'riderReviews'),
       where('customerId', '==', user.uid),
-      limit(100)
+      limit(40)
     );
     const unsub = onSnapshot(
       q,
