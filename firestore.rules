@@ -148,6 +148,17 @@ service cloud.firestore {
         data.comment is string && data.comment.size() >= 1 && data.comment.size() <= 600;
     }
 
+    function isValidRiderReview(data) {
+      return data.reviewId is string && data.reviewId.size() >= 1 && data.reviewId.size() <= 128 &&
+        data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 128 &&
+        data.riderId is string && data.riderId.size() >= 1 && data.riderId.size() <= 128 &&
+        data.riderName is string && data.riderName.size() >= 1 && data.riderName.size() <= 120 &&
+        data.customerId is string && data.customerId.size() >= 1 && data.customerId.size() <= 128 &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120 &&
+        data.rating is number && data.rating >= 1 && data.rating <= 5 &&
+        data.comment is string && data.comment.size() <= 600;
+    }
+
     function isValidProduct(data) {
       return data.productId is string && data.productId.size() <= 128 &&
         data.shopId is string && data.shopId.size() <= 128 &&
@@ -206,6 +217,7 @@ service cloud.firestore {
         data.totalWeightKg is number && data.totalWeightKg > 0 &&
         data.paymentMethod in ['cod', 'bkash', 'nagad'] &&
         data.paymentStatus in ['pending', 'collected', 'refunded', 'awaiting_gateway'] &&
+        (!('expiresAtMs' in data) || (data.expiresAtMs is number && data.expiresAtMs > 0)) &&
         data.status in [
           'Pending', 'Confirmed', 'Accepted',
           'Shopping / Preparing', 'Picked Up', 'On The Way',
@@ -287,6 +299,7 @@ service cloud.firestore {
       return data.settingsId is string && data.settingsId.size() <= 64 &&
         data.weightTiers is list && data.weightTiers.size() >= 1 && data.weightTiers.size() <= 10 &&
         (!('voluntaryReturnFee' in data) || (data.voluntaryReturnFee is number && data.voluntaryReturnFee >= 0)) &&
+        (!('orderTimeoutMinutes' in data) || (data.orderTimeoutMinutes is number && data.orderTimeoutMinutes >= 1 && data.orderTimeoutMinutes <= 120)) &&
         data.statutoryTaxPercent is number && data.statutoryTaxPercent >= 0 && data.statutoryTaxPercent <= 50 &&
         data.multiShopCheckoutEnabled is bool;
     }
@@ -491,6 +504,41 @@ service cloud.firestore {
       );
     }
 
+    // ─── /riderReviews (Customer ratings & comments on riders after delivery) ─
+    match /riderReviews/{reviewId} {
+      allow get: if isValidId(reviewId) && isSignedIn() && (
+        existing().customerId == request.auth.uid ||
+        existing().riderId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().customerId == request.auth.uid ||
+        existing().riderId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isValidId(reviewId) && isSignedIn() &&
+        isValidRiderReview(incoming()) &&
+        incoming().reviewId == reviewId &&
+        incoming().customerId == request.auth.uid &&
+        exists(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
+        get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == request.auth.uid &&
+        get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.status == 'Delivered' &&
+        get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.riderId == incoming().riderId;
+      allow update: if isValidId(reviewId) && isSignedIn() &&
+        isValidRiderReview(incoming()) && (
+          isAdmin() ||
+          (
+            existing().customerId == request.auth.uid &&
+            incoming().customerId == existing().customerId &&
+            incoming().orderId == existing().orderId &&
+            incoming().riderId == existing().riderId
+          )
+        );
+      allow delete: if isValidId(reviewId) && isSignedIn() && (
+        existing().customerId == request.auth.uid || isAdmin()
+      );
+    }
+
     // ─── /publicRiders (Non-PII dispatch directory synced by Admin) ──────
     match /publicRiders/{riderId} {
       allow get: if isValidId(riderId);
@@ -593,15 +641,26 @@ service cloud.firestore {
           incoming().ignoredByRiderIds.size() <= existing().ignoredByRiderIds.size() + 1 &&
           incoming().diff(existing()).affectedKeys().hasOnly(['ignoredByRiderIds', 'updatedAt'])
         ) ||
-        // Atomic first-come rider ACCEPT strictly within Admin-assigned location(s)
+        // Atomic first-come rider ACCEPT strictly within Admin-assigned location(s) & before expiry
         (
           existing().riderId == '' &&
           existing().status in ['Pending', 'Confirmed'] &&
           !(request.auth.uid in existing().ignoredByRiderIds) &&
+          (!('expiresAtMs' in existing()) || request.time.toMillis() < existing().expiresAtMs) &&
           isRiderAssignedToLocation(existing().locationId) &&
           incoming().riderId == request.auth.uid &&
           incoming().status == 'Accepted' &&
           incoming().diff(existing()).affectedKeys().hasOnly(['riderId', 'riderName', 'riderPhone', 'riderVehicle', 'status', 'updatedAt'])
+        ) ||
+        // Auto-cancel expired unassigned order by eligible rider when countdown hits 0
+        (
+          existing().riderId == '' &&
+          existing().status in ['Pending', 'Confirmed'] &&
+          'expiresAtMs' in existing() &&
+          request.time.toMillis() >= existing().expiresAtMs &&
+          isRiderAssignedToLocation(existing().locationId) &&
+          incoming().status == 'Cancelled' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cancelReason', 'updatedAt'])
         ) ||
         // Currently assigned rider delivery status progression (COD-only collection on Delivered)
         (

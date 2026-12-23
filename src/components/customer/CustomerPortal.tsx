@@ -15,6 +15,8 @@ import {
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
+  Clock,
   LayoutGrid,
   List,
   Lock,
@@ -26,6 +28,7 @@ import {
   Search,
   ShoppingBag,
   Star,
+  Store,
   Trash2,
   User as UserIcon,
   X,
@@ -42,6 +45,7 @@ import {
   PlatformSettings,
   Product,
   PublicRiderDispatch,
+  RiderReview,
   SavedAddress,
   SelectedLocationChain,
   Shop,
@@ -61,11 +65,13 @@ import { GENERATED_IMAGES } from '../../lib/seedData';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../Toast';
 import { SafeImage } from '../SafeImage';
+import { OrderCountdown } from '../OrderCountdown';
 import { OrderChatModal } from '../OrderChatModal';
 import { SearchableLocationSelect } from '../SearchableLocationSelect';
 import { CustomerProfileEditor } from './CustomerProfileEditor';
 import { ShopReviewsSection } from './ShopReviewsSection';
 import { CatalogViewMode, ShopProductGrid } from './ShopProductGrid';
+import { RiderReviewModal } from './RiderReviewModal';
 
 interface CustomerPortalProps {
   lang: AppLang;
@@ -143,6 +149,10 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     road2?: string;
   }>({});
   const [shopReviews, setShopReviews] = useState<ShopReview[]>([]);
+  const [riderReviewsByOrder, setRiderReviewsByOrder] = useState<Record<string, RiderReview>>({});
+  const [reviewRiderOrder, setReviewRiderOrder] = useState<Order | null>(null);
+  const [shopCategoryFilter, setShopCategoryFilter] = useState('All');
+  const [shopSearchTerm, setShopSearchTerm] = useState('');
 
   const leafLocationId = selectedLocation.neighborhoodId;
   const locationLabel = useMemo(
@@ -273,6 +283,43 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   );
 
   const locationShopIds = useMemo(() => new Set(locationShops.map((s) => s.shopId)), [locationShops]);
+
+  const shopCategories = useMemo(() => {
+    const set = new Set<string>();
+    locationShops.forEach((s) => {
+      if (s.category) set.add(s.category);
+    });
+    return ['All', ...Array.from(set)];
+  }, [locationShops]);
+
+  const filteredLocationShops = useMemo(() => {
+    let list = locationShops;
+    if (shopCategoryFilter !== 'All') {
+      list = list.filter((s) => s.category === shopCategoryFilter);
+    }
+    if (shopSearchTerm.trim()) {
+      const q = shopSearchTerm.toLowerCase();
+      list = list.filter(
+        (s) =>
+          s.name.toLowerCase().includes(q) ||
+          (s.nameBn || '').toLowerCase().includes(q) ||
+          (s.ownerName || '').toLowerCase().includes(q) ||
+          s.category.toLowerCase().includes(q) ||
+          (s.address || '').toLowerCase().includes(q)
+      );
+    }
+    return list;
+  }, [locationShops, shopCategoryFilter, shopSearchTerm]);
+
+  const shopsGroupedByCategory = useMemo(() => {
+    const map = new Map<string, Shop[]>();
+    for (const shop of filteredLocationShops) {
+      const cat = shop.category || (lang === 'bn' ? 'অন্যান্য' : 'Other');
+      if (!map.has(cat)) map.set(cat, []);
+      map.get(cat)!.push(shop);
+    }
+    return Array.from(map.entries()).map(([category, items]) => ({ category, items }));
+  }, [filteredLocationShops, lang]);
 
   const locationProducts = useMemo(
     () =>
@@ -416,6 +463,32 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       q,
       (snap) => setAddresses(snap.docs.map((d) => d.data() as SavedAddress)),
       (err) => console.warn('Addresses listener warning:', err.message)
+    );
+    return unsub;
+  }, [authReady, user]);
+
+  // Customer's own rider reviews (mapped by orderId so delivered orders show existing rating)
+  useEffect(() => {
+    if (!authReady || !user) {
+      setRiderReviewsByOrder({});
+      return;
+    }
+    const q = query(
+      collection(db, 'riderReviews'),
+      where('customerId', '==', user.uid),
+      limit(100)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const map: Record<string, RiderReview> = {};
+        snap.docs.forEach((d) => {
+          const r = d.data() as RiderReview;
+          if (r.orderId) map[r.orderId] = r;
+        });
+        setRiderReviewsByOrder(map);
+      },
+      (err) => console.warn('Rider reviews listener warning:', err.message)
     );
     return unsub;
   }, [authReady, user]);
@@ -581,6 +654,9 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         const orderId = `ORD-${Date.now()}-${i + 1}`;
         const otp = generateDeliveryOtp();
 
+        const timeoutMinutes = Math.max(1, Math.min(120, Number(settings.orderTimeoutMinutes) || 10));
+        const expiresAtMs = Date.now() + timeoutMinutes * 60 * 1000;
+
         // Main order doc contains NO deliveryOtp, NO customerPhone, NO full street address
         const newOrder: Order = {
           orderId,
@@ -622,6 +698,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           paymentMethod,
           paymentStatus: paymentMethod === 'cod' ? 'pending' : 'awaiting_gateway',
           status: 'Pending',
+          expiresAtMs,
         };
 
         const batch = writeBatch(db);
@@ -739,6 +816,25 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       notify(`Order ${order.orderId} cancelled. Chat history preserved.`, 'info');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `orders/${order.orderId}`);
+    }
+  };
+
+  const handleAutoCancelExpiredOrder = async (order: Order) => {
+    if (!['Pending', 'Confirmed'].includes(order.status) || order.riderId) return;
+    try {
+      await updateDoc(doc(db, 'orders', order.orderId), {
+        status: 'Cancelled',
+        cancelReason: 'Auto-cancelled: no rider accepted within the time limit.',
+        updatedAt: serverTimestamp(),
+      });
+      notify(
+        lang === 'bn'
+          ? `অর্ডার ${order.orderId} সময়সীমার মধ্যে রাইডার গ্রহণ না করায় অটো ক্যানসেল হয়েছে।`
+          : `Order ${order.orderId} was auto-cancelled because no rider accepted in time.`,
+        'info'
+      );
+    } catch {
+      // Order may have just been accepted or cancelled concurrently
     }
   };
 
@@ -949,36 +1045,36 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           )}
 
           {!selectedShop && (
-            <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-              <div className="lg:col-span-7 rounded-xl overflow-hidden border border-slate-200 relative min-h-[240px]">
+            <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+              <div className="lg:col-span-8 rounded-xl overflow-hidden border border-slate-200 relative min-h-[210px]">
                 <SafeImage
                   src={GENERATED_IMAGES.heroGrocery}
                   alt="Fresh local essentials delivered fast"
                   className="w-full h-full object-cover"
                 />
-                <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-slate-950/35 to-transparent flex flex-col justify-end p-6 sm:p-8">
-                  <p className="text-xs font-medium text-emerald-300 mb-1.5">{locationLabel}</p>
-                  <h1 className="font-display text-2xl sm:text-3xl font-bold text-white leading-tight max-w-lg">
+                <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-slate-950/40 to-transparent flex flex-col justify-end p-5 sm:p-7">
+                  <p className="text-xs font-medium text-emerald-300 mb-1">{locationLabel}</p>
+                  <h1 className="font-display text-2xl sm:text-3xl font-bold text-white leading-tight max-w-xl">
                     {lang === 'bn'
-                      ? 'আপনার এলাকার বিশ্বস্ত দোকান থেকে নিত্যপণ্য ও ওষুধ'
-                      : 'Groceries, spices, and essentials from verified neighborhood shops'}
+                      ? 'ক্যাটাগরি অনুযায়ী আপনার এলাকার বিশ্বস্ত দোকান বেছে নিন'
+                      : 'Choose a verified local shop by category'}
                   </h1>
-                  <p className="text-sm text-slate-200 mt-2 max-w-md">
+                  <p className="text-xs sm:text-sm text-slate-200 mt-1.5 max-w-lg">
                     {lang === 'bn'
-                      ? 'ওজন-ভিত্তিক স্বচ্ছ ডেলিভারি চার্জ: ০–৩০ কেজি ৳২০ (রাইডার ৳১৫ · প্ল্যাটফর্ম ৳৫)'
-                      : 'Transparent weight-based delivery: 0–30 kg for ৳20 (৳15 rider · ৳5 platform)'}
+                      ? 'পছন্দের দোকানে ক্লিক করে সেই দোকানের সাজানো পণ্য দেখুন ও অর্ডার করুন।'
+                      : 'Click any shop card below to browse its organized product catalog and place an order.'}
                   </p>
                 </div>
               </div>
 
-              <div className="lg:col-span-5 border border-slate-200 rounded-xl p-6 bg-slate-50 flex flex-col justify-between">
+              <div className="lg:col-span-4 border border-slate-200 rounded-xl p-5 bg-slate-50 flex flex-col justify-between">
                 <div>
-                  <h2 className="text-base font-semibold text-slate-900 mb-3">
+                  <h2 className="text-sm font-bold text-slate-900 mb-2.5">
                     {lang === 'bn' ? 'ওজন-ভিত্তিক ডেলিভারি চার্জ' : 'Delivery fee schedule'}
                   </h2>
-                  <div className="divide-y divide-slate-200 text-sm">
+                  <div className="divide-y divide-slate-200 text-xs">
                     {settings.weightTiers.map((tier) => (
-                      <div key={tier.id} className="py-2.5 flex items-center justify-between">
+                      <div key={tier.id} className="py-2 flex items-center justify-between">
                         <span className="text-slate-700">{tier.label}</span>
                         <span className="font-mono font-semibold text-slate-900 tabular-nums">
                           {formatBDT(tier.customerCharge)}
@@ -987,313 +1083,384 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                     ))}
                   </div>
                 </div>
-                <p className="text-xs text-slate-500 mt-4 leading-relaxed">{t.returnPolicyNote}</p>
+                <p className="text-[11px] text-slate-500 mt-3 flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                  {lang === 'bn'
+                    ? `অর্ডার রেসপন্স সময়সীমা: ${Math.max(1, Number(settings.orderTimeoutMinutes) || 10)} মিনিট`
+                    : `Rider response window: ${Math.max(1, Number(settings.orderTimeoutMinutes) || 10)} min`}
+                </p>
               </div>
             </section>
           )}
 
           {selectedShop ? (
-            <section className="space-y-6">
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedShop(null);
-                  setSelectedCategory('All');
-                }}
-                className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-700 hover:underline cursor-pointer"
-              >
-                <ArrowLeft className="w-4 h-4" />
-                {lang === 'bn' ? 'সব দোকানে ফিরে যান' : 'Back to all shops'}
-              </button>
+            <>
+              <section className="space-y-6">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedShop(null);
+                    setSelectedCategory('All');
+                    setSearchTerm('');
+                  }}
+                  className="inline-flex items-center gap-1.5 text-sm font-semibold text-emerald-700 hover:underline cursor-pointer"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  {lang === 'bn' ? 'সব দোকানে ফিরে যান' : 'Back to all shops'}
+                </button>
 
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-6 border border-slate-200 rounded-xl overflow-hidden bg-white">
-                <div className="md:col-span-4 aspect-[4/3] md:aspect-auto bg-slate-100">
-                  <SafeImage
-                    src={selectedShop.imageUrl}
-                    alt={selectedShop.nameBn || selectedShop.name}
-                    className="w-full h-full object-cover"
-                  />
-                </div>
-                <div className="md:col-span-8 p-6 flex flex-col justify-center">
-                  {(() => {
-                    const stats = reviewStatsByShop[selectedShop.shopId];
-                    const displayRating = stats ? stats.avg.toFixed(1) : selectedShop.rating.toFixed(1);
-                    const displayCount = stats ? stats.count : 0;
-                    const primaryName = selectedShop.nameBn || selectedShop.name;
-                    const secondaryName =
-                      selectedShop.nameBn && selectedShop.name && selectedShop.nameBn !== selectedShop.name
-                        ? selectedShop.name
-                        : '';
-                    return (
-                      <>
-                        <p className="text-xs text-slate-500 mb-1 flex flex-wrap items-center gap-1.5">
-                          <span>{selectedShop.category}</span>
-                          <span>·</span>
-                          <span>{selectedShop.etaMinutes} min</span>
-                          <span>·</span>
-                          <span className="inline-flex items-center gap-1 tabular-nums font-medium text-slate-700">
-                            <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-                            {displayRating}
-                            {displayCount > 0 && (
-                              <span className="text-slate-500 font-normal">
-                                ({displayCount} {lang === 'bn' ? 'টি রিভিউ' : displayCount === 1 ? 'review' : 'reviews'})
-                              </span>
-                            )}
-                          </span>
-                        </p>
-                        <h2 className="font-display text-2xl font-bold text-slate-900">
-                          {primaryName}
-                        </h2>
-                        {secondaryName && (
-                          <p className="text-xs text-slate-500 mt-0.5">{secondaryName}</p>
-                        )}
-                        <p className="text-sm text-slate-600 mt-2">{selectedShop.address}</p>
-                        <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-slate-700">
-                          {selectedShop.ownerName && (
-                            <span className="inline-flex items-center gap-1.5">
-                              <UserIcon className="w-4 h-4 text-emerald-700 shrink-0" />
-                              <span className="text-xs text-slate-500">
-                                {lang === 'bn' ? 'মালিক:' : 'Owner:'}
-                              </span>
-                              <span className="font-medium text-slate-900">
-                                {selectedShop.ownerName}
-                              </span>
-                            </span>
-                          )}
-                          {selectedShop.phone && (
-                            <a
-                              href={`tel:${selectedShop.phone}`}
-                              className="inline-flex items-center gap-1.5 text-emerald-700 hover:underline font-medium tabular-nums"
-                            >
-                              <Phone className="w-4 h-4 shrink-0" />
-                              <span>{selectedShop.phone}</span>
-                            </a>
-                          )}
-                        </div>
-                        {selectedShop.openingHours && (
-                          <p className="text-xs text-slate-500 mt-2">{selectedShop.openingHours}</p>
-                        )}
-                      </>
-                    );
-                  })()}
-                </div>
-              </div>
-            </section>
-          ) : (
-            <section>
-              <div className="flex items-end justify-between gap-4 mb-4">
-                <h2 className="font-display text-xl font-bold text-slate-900">{t.nearbyShops}</h2>
-                <span className="text-xs text-slate-500 tabular-nums">{locationShops.length} active</span>
-              </div>
-
-              {locationShops.length === 0 ? (
-                <div className="border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
-                  {lang === 'bn'
-                    ? 'এই লোকেশনে এখনো কোনো সক্রিয় দোকান নেই।'
-                    : 'No active shops are assigned to this location yet.'}
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {locationShops.map((shop) => {
-                    const stats = reviewStatsByShop[shop.shopId];
-                    const displayRating = stats ? stats.avg.toFixed(1) : shop.rating.toFixed(1);
-                    const displayCount = stats ? stats.count : 0;
-                    const primaryName = shop.nameBn || shop.name;
-                    return (
-                      <button
-                        key={shop.shopId}
-                        type="button"
-                        onClick={() => {
-                          setSelectedShop(shop);
-                          setSelectedCategory('All');
-                        }}
-                        className="text-left group border border-slate-200 rounded-xl overflow-hidden bg-white hover:border-emerald-700/40 transition-colors cursor-pointer flex flex-col"
-                      >
-                        <div className="aspect-[4/3] overflow-hidden bg-slate-100">
-                          <SafeImage
-                            src={shop.imageUrl}
-                            alt={primaryName}
-                            className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
-                          />
-                        </div>
-                        <div className="p-4 flex-1 flex flex-col">
-                          <p className="text-xs text-slate-500 mb-1 flex flex-wrap items-center gap-1">
-                            <span>{shop.category}</span>
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-6 border border-slate-200 rounded-xl overflow-hidden bg-white">
+                  <div className="md:col-span-4 aspect-[4/3] md:aspect-auto bg-slate-100">
+                    <SafeImage
+                      src={selectedShop.imageUrl}
+                      alt={selectedShop.nameBn || selectedShop.name}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="md:col-span-8 p-6 flex flex-col justify-center">
+                    {(() => {
+                      const stats = reviewStatsByShop[selectedShop.shopId];
+                      const displayRating = stats ? stats.avg.toFixed(1) : selectedShop.rating.toFixed(1);
+                      const displayCount = stats ? stats.count : 0;
+                      const primaryName = selectedShop.nameBn || selectedShop.name;
+                      const secondaryName =
+                        selectedShop.nameBn && selectedShop.name && selectedShop.nameBn !== selectedShop.name
+                          ? selectedShop.name
+                          : '';
+                      return (
+                        <>
+                          <p className="text-xs text-slate-500 mb-1 flex flex-wrap items-center gap-1.5">
+                            <span>{selectedShop.category}</span>
                             <span>·</span>
-                            <span>{shop.etaMinutes} min</span>
+                            <span>{selectedShop.etaMinutes} min</span>
                             <span>·</span>
-                            <span className="inline-flex items-center gap-0.5 tabular-nums text-slate-700 font-medium">
-                              <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                            <span className="inline-flex items-center gap-1 tabular-nums font-medium text-slate-700">
+                              <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
                               {displayRating}
                               {displayCount > 0 && (
-                                <span className="text-slate-400 font-normal">({displayCount})</span>
+                                <span className="text-slate-500 font-normal">
+                                  ({displayCount} {lang === 'bn' ? 'টি রিভিউ' : displayCount === 1 ? 'review' : 'reviews'})
+                                </span>
                               )}
                             </span>
                           </p>
-                          <h3 className="text-base font-semibold text-slate-900 truncate">
+                          <h2 className="font-display text-2xl font-bold text-slate-900">
                             {primaryName}
-                          </h3>
-                          <p className="text-xs text-slate-600 mt-1 truncate">{shop.address}</p>
-                          {(shop.ownerName || shop.phone) && (
-                            <div className="mt-2.5 pt-2.5 border-t border-slate-100 space-y-1 text-xs text-slate-600">
-                              {shop.ownerName && (
-                                <p className="flex items-center gap-1.5 truncate">
-                                  <UserIcon className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                                  <span className="truncate">
-                                    {lang === 'bn' ? 'মালিক: ' : 'Owner: '}
-                                    <span className="text-slate-800 font-medium">{shop.ownerName}</span>
+                          </h2>
+                          {secondaryName && (
+                            <p className="text-xs text-slate-500 mt-0.5">{secondaryName}</p>
+                          )}
+                          <p className="text-sm text-slate-600 mt-2">{selectedShop.address}</p>
+                          <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-slate-700">
+                            {selectedShop.ownerName && (
+                              <span className="inline-flex items-center gap-1.5">
+                                <UserIcon className="w-4 h-4 text-emerald-700 shrink-0" />
+                                <span className="text-xs text-slate-500">
+                                  {lang === 'bn' ? 'মালিক:' : 'Owner:'}
+                                </span>
+                                <span className="font-medium text-slate-900">
+                                  {selectedShop.ownerName}
+                                </span>
+                              </span>
+                            )}
+                            {selectedShop.phone && (
+                              <a
+                                href={`tel:${selectedShop.phone}`}
+                                className="inline-flex items-center gap-1.5 text-emerald-700 hover:underline font-medium tabular-nums"
+                              >
+                                <Phone className="w-4 h-4 shrink-0" />
+                                <span>{selectedShop.phone}</span>
+                              </a>
+                            )}
+                          </div>
+                          {selectedShop.openingHours && (
+                            <p className="text-xs text-slate-500 mt-2">{selectedShop.openingHours}</p>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </div>
+                </div>
+              </section>
+
+              <section className="space-y-5">
+                <div className="flex flex-col gap-4 bg-slate-50/80 border border-slate-200 rounded-xl p-4">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div>
+                      <h2 className="font-display text-xl font-bold text-slate-900">
+                        {lang === 'bn' ? 'দোকানের পণ্যসমূহ' : 'Shop catalog'}
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                        {lang === 'bn'
+                          ? `মোট ${filteredProducts.length} টি পণ্য দেখাচ্ছে`
+                          : `Showing ${filteredProducts.length} product${filteredProducts.length === 1 ? '' : 's'}`}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="relative flex-1 sm:w-56 sm:flex-initial">
+                        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={searchTerm}
+                          onChange={(e) => setSearchTerm(e.target.value)}
+                          placeholder={t.searchPlaceholder}
+                          className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700"
+                        />
+                      </div>
+                      <select
+                        value={sortBy}
+                        onChange={(e) => setSortBy(e.target.value as 'popular' | 'price_asc' | 'price_desc')}
+                        aria-label="Sort products"
+                        className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-700"
+                      >
+                        <option value="popular">{lang === 'bn' ? 'জনপ্রিয়' : 'Popular'}</option>
+                        <option value="price_asc">{lang === 'bn' ? 'দাম: কম থেকে বেশি' : 'Price: Low to High'}</option>
+                        <option value="price_desc">{lang === 'bn' ? 'দাম: বেশি থেকে কম' : 'Price: High to Low'}</option>
+                      </select>
+                      <div className="inline-flex items-center p-0.5 bg-white border border-slate-300 rounded-lg shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setViewMode('grid')}
+                          className={`p-1.5 rounded-md cursor-pointer transition-colors ${
+                            viewMode === 'grid'
+                              ? 'bg-emerald-700 text-white'
+                              : 'text-slate-500 hover:text-slate-900'
+                          }`}
+                          aria-label={lang === 'bn' ? 'গ্রিড ভিউ' : 'Grid view'}
+                        >
+                          <LayoutGrid className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setViewMode('list')}
+                          className={`p-1.5 rounded-md cursor-pointer transition-colors ${
+                            viewMode === 'list'
+                              ? 'bg-emerald-700 text-white'
+                              : 'text-slate-500 hover:text-slate-900'
+                          }`}
+                          aria-label={lang === 'bn' ? 'তালিকা ভিউ' : 'List view'}
+                        >
+                          <List className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none px-1.5">
+                        <input
+                          type="checkbox"
+                          checked={inStockOnly}
+                          onChange={(e) => setInStockOnly(e.target.checked)}
+                          className="rounded border-slate-300 text-emerald-700"
+                        />
+                        {t.inStock}
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-2 border-t border-slate-200/80">
+                    {categories.map((cat) => {
+                      const source = locationProducts.filter((p) => p.shopId === selectedShop.shopId);
+                      const catCount =
+                        cat === 'All' ? source.length : source.filter((p) => p.category === cat).length;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setSelectedCategory(cat)}
+                          className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                            selectedCategory === cat
+                              ? 'bg-emerald-700 text-white'
+                              : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          {cat === 'All' ? t.allCategories : cat}
+                          <span
+                            className={`ml-1.5 tabular-nums ${
+                              selectedCategory === cat ? 'text-emerald-100' : 'text-slate-400'
+                            }`}
+                          >
+                            ({catCount})
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <ShopProductGrid
+                  products={filteredProducts}
+                  shops={locationShops}
+                  cart={cart}
+                  lang={lang}
+                  insideShop
+                  groupByCategory={selectedCategory === 'All' && !searchTerm.trim()}
+                  viewMode={viewMode}
+                  onAddToCart={addToCart}
+                  onUpdateCartQty={updateCartQty}
+                />
+              </section>
+
+              <ShopReviewsSection shop={selectedShop} lang={lang} />
+            </>
+          ) : (
+            <section className="space-y-6">
+              {/* Shop Search + Category Filter Toolbar */}
+              <div className="bg-slate-50/80 border border-slate-200 rounded-xl p-4 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-xl font-bold text-slate-900 flex items-center gap-2">
+                      <Store className="w-5 h-5 text-emerald-700" />
+                      {lang === 'bn' ? 'আপনার এলাকার দোকানসমূহ' : t.nearbyShops}
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {lang === 'bn'
+                        ? `মোট ${filteredLocationShops.length} টি সক্রিয় দোকান · পণ্যের তালিকা দেখতে যেকোনো দোকানে ক্লিক করুন`
+                        : `${filteredLocationShops.length} active shops · click a shop to view its products`}
+                    </p>
+                  </div>
+                  <div className="relative sm:w-64">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={shopSearchTerm}
+                      onChange={(e) => setShopSearchTerm(e.target.value)}
+                      placeholder={lang === 'bn' ? 'দোকান বা মালিক খুঁজুন...' : 'Search shop or owner...'}
+                      className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700"
+                    />
+                  </div>
+                </div>
+
+                {shopCategories.length > 1 && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-2 border-t border-slate-200/80">
+                    {shopCategories.map((cat) => {
+                      const count =
+                        cat === 'All'
+                          ? locationShops.length
+                          : locationShops.filter((s) => s.category === cat).length;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setShopCategoryFilter(cat)}
+                          className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                            shopCategoryFilter === cat
+                              ? 'bg-emerald-700 text-white'
+                              : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          {cat === 'All' ? (lang === 'bn' ? 'সব দোকান' : 'All shops') : cat}
+                          <span
+                            className={`ml-1.5 tabular-nums ${
+                              shopCategoryFilter === cat ? 'text-emerald-100' : 'text-slate-400'
+                            }`}
+                          >
+                            ({count})
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {shopsGroupedByCategory.length === 0 ? (
+                <div className="border border-dashed border-slate-200 rounded-xl p-12 text-center text-sm text-slate-500">
+                  {lang === 'bn'
+                    ? 'এই ক্যাটাগরি বা লোকেশনে কোনো সক্রিয় দোকান পাওয়া যায়নি।'
+                    : 'No active shops match your current filter in this location.'}
+                </div>
+              ) : (
+                <div className="space-y-9">
+                  {shopsGroupedByCategory.map(({ category, items }) => (
+                    <div key={category} className="space-y-4">
+                      <div className="flex items-baseline justify-between gap-3 pb-2 border-b border-slate-200">
+                        <h3 className="font-display text-lg font-bold text-slate-900">
+                          {category}
+                        </h3>
+                        <span className="text-xs text-slate-500 tabular-nums">
+                          {lang === 'bn' ? `${items.length} টি দোকান` : `${items.length} shop${items.length === 1 ? '' : 's'}`}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+                        {items.map((shop) => {
+                          const stats = reviewStatsByShop[shop.shopId];
+                          const displayRating = stats ? stats.avg.toFixed(1) : shop.rating.toFixed(1);
+                          const displayCount = stats ? stats.count : 0;
+                          const primaryName = shop.nameBn || shop.name;
+                          const prodCount = locationProducts.filter((p) => p.shopId === shop.shopId).length;
+                          return (
+                            <button
+                              key={shop.shopId}
+                              type="button"
+                              onClick={() => {
+                                setSelectedShop(shop);
+                                setSelectedCategory('All');
+                                setSearchTerm('');
+                              }}
+                              className="text-left group border border-slate-200 rounded-xl overflow-hidden bg-white hover:border-emerald-600/60 hover:shadow-sm transition-all cursor-pointer flex flex-col"
+                            >
+                              <div className="aspect-[4/3] overflow-hidden bg-slate-100 border-b border-slate-100">
+                                <SafeImage
+                                  src={shop.imageUrl}
+                                  alt={primaryName}
+                                  className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                                />
+                              </div>
+                              <div className="p-4 flex-1 flex flex-col">
+                                <p className="text-[11px] text-slate-500 flex flex-wrap items-center gap-1">
+                                  <span>{shop.etaMinutes} min</span>
+                                  <span>·</span>
+                                  <span className="inline-flex items-center gap-0.5 tabular-nums text-slate-700 font-medium">
+                                    <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                                    {displayRating}
+                                    {displayCount > 0 && (
+                                      <span className="text-slate-400 font-normal">({displayCount})</span>
+                                    )}
+                                  </span>
+                                  <span>·</span>
+                                  <span className="tabular-nums">
+                                    {lang === 'bn' ? `${prodCount} পণ্য` : `${prodCount} items`}
                                   </span>
                                 </p>
-                              )}
-                              {shop.phone && (
-                                <p className="flex items-center gap-1.5 truncate tabular-nums">
-                                  <Phone className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                                  <span className="text-slate-800 font-medium">{shop.phone}</span>
-                                </p>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      </button>
-                    );
-                  })}
+                                <h4 className="text-base font-bold text-slate-900 truncate mt-1">
+                                  {primaryName}
+                                </h4>
+                                <p className="text-xs text-slate-500 mt-0.5 truncate">{shop.address}</p>
+
+                                {(shop.ownerName || shop.phone) && (
+                                  <div className="mt-2.5 pt-2.5 border-t border-slate-100 space-y-1 text-xs text-slate-600">
+                                    {shop.ownerName && (
+                                      <p className="flex items-center gap-1.5 truncate">
+                                        <UserIcon className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                                        <span className="truncate font-medium text-slate-800">
+                                          {shop.ownerName}
+                                        </span>
+                                      </p>
+                                    )}
+                                    {shop.phone && (
+                                      <p className="flex items-center gap-1.5 truncate tabular-nums">
+                                        <Phone className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                                        <span className="font-medium text-slate-800">{shop.phone}</span>
+                                      </p>
+                                    )}
+                                  </div>
+                                )}
+
+                                <div className="mt-auto pt-3 flex items-center justify-between text-xs font-semibold text-emerald-700">
+                                  <span>{lang === 'bn' ? 'দোকান দেখুন' : 'Visit shop'}</span>
+                                  <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
             </section>
           )}
-
-          <section className="space-y-5">
-            <div className="flex flex-col gap-4 bg-slate-50/80 border border-slate-200 rounded-xl p-4">
-              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                <div>
-                  <h2 className="font-display text-xl font-bold text-slate-900">
-                    {selectedShop
-                      ? lang === 'bn'
-                        ? 'দোকানের পণ্যসমূহ'
-                        : 'Shop catalog'
-                      : t.popularProducts}
-                  </h2>
-                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                    {lang === 'bn'
-                      ? `মোট ${filteredProducts.length} টি পণ্য দেখাচ্ছে`
-                      : `Showing ${filteredProducts.length} product${filteredProducts.length === 1 ? '' : 's'}`}
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="relative flex-1 sm:w-56 sm:flex-initial">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={searchTerm}
-                      onChange={(e) => setSearchTerm(e.target.value)}
-                      placeholder={t.searchPlaceholder}
-                      className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700"
-                    />
-                  </div>
-                  <select
-                    value={sortBy}
-                    onChange={(e) => setSortBy(e.target.value as 'popular' | 'price_asc' | 'price_desc')}
-                    aria-label="Sort products"
-                    className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-700"
-                  >
-                    <option value="popular">{lang === 'bn' ? 'জনপ্রিয়' : 'Popular'}</option>
-                    <option value="price_asc">{lang === 'bn' ? 'দাম: কম থেকে বেশি' : 'Price: Low to High'}</option>
-                    <option value="price_desc">{lang === 'bn' ? 'দাম: বেশি থেকে কম' : 'Price: High to Low'}</option>
-                  </select>
-                  <div className="inline-flex items-center p-0.5 bg-white border border-slate-300 rounded-lg shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setViewMode('grid')}
-                      className={`p-1.5 rounded-md cursor-pointer transition-colors ${
-                        viewMode === 'grid'
-                          ? 'bg-emerald-700 text-white'
-                          : 'text-slate-500 hover:text-slate-900'
-                      }`}
-                      aria-label={lang === 'bn' ? 'গ্রিড ভিউ' : 'Grid view'}
-                      title={lang === 'bn' ? 'গ্রিড ভিউ' : 'Grid view'}
-                    >
-                      <LayoutGrid className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setViewMode('list')}
-                      className={`p-1.5 rounded-md cursor-pointer transition-colors ${
-                        viewMode === 'list'
-                          ? 'bg-emerald-700 text-white'
-                          : 'text-slate-500 hover:text-slate-900'
-                      }`}
-                      aria-label={lang === 'bn' ? 'তালিকা ভিউ' : 'List view'}
-                      title={lang === 'bn' ? 'তালিকা ভিউ' : 'List view'}
-                    >
-                      <List className="w-4 h-4" />
-                    </button>
-                  </div>
-                  <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none px-1.5">
-                    <input
-                      type="checkbox"
-                      checked={inStockOnly}
-                      onChange={(e) => setInStockOnly(e.target.checked)}
-                      className="rounded border-slate-300 text-emerald-700"
-                    />
-                    {t.inStock}
-                  </label>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1 border-t border-slate-200/80">
-                {categories.map((cat) => {
-                  const catCount =
-                    cat === 'All'
-                      ? (selectedShop
-                          ? locationProducts.filter((p) => p.shopId === selectedShop.shopId)
-                          : locationProducts
-                        ).length
-                      : (selectedShop
-                          ? locationProducts.filter((p) => p.shopId === selectedShop.shopId)
-                          : locationProducts
-                        ).filter((p) => p.category === cat).length;
-                  return (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => setSelectedCategory(cat)}
-                      className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        selectedCategory === cat
-                          ? 'bg-emerald-700 text-white'
-                          : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
-                      }`}
-                    >
-                      {cat === 'All' ? t.allCategories : cat}
-                      <span
-                        className={`ml-1.5 tabular-nums ${
-                          selectedCategory === cat ? 'text-emerald-100' : 'text-slate-400'
-                        }`}
-                      >
-                        ({catCount})
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <ShopProductGrid
-              products={filteredProducts}
-              shops={locationShops}
-              cart={cart}
-              lang={lang}
-              insideShop={Boolean(selectedShop)}
-              groupByCategory={
-                Boolean(selectedShop) && selectedCategory === 'All' && !searchTerm.trim()
-              }
-              viewMode={viewMode}
-              onAddToCart={addToCart}
-              onUpdateCartQty={updateCartQty}
-            />
-          </section>
-
-          {selectedShop && <ShopReviewsSection shop={selectedShop} lang={lang} />}
         </div>
       )}
 
@@ -1314,8 +1481,10 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
             <div className="space-y-4">
               {orders.map((ord) => {
                 const chatUnlocked = Boolean(ord.riderId);
+                const riderReview = riderReviewsByOrder[ord.orderId];
+                const isWaitingForRider = ['Pending', 'Confirmed'].includes(ord.status) && !ord.riderId;
                 return (
-                  <div key={ord.orderId} className="border border-slate-200 rounded-xl p-5 bg-white">
+                  <div key={ord.orderId} className="border border-slate-200 rounded-xl p-5 bg-white space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
                       <div>
                         <p className="text-xs font-mono text-slate-500">
@@ -1323,8 +1492,18 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                         </p>
                         <h3 className="text-base font-semibold text-slate-900">{ord.shopName}</h3>
                       </div>
-                      <div className="text-left sm:text-right">
-                        <p className="text-sm font-semibold text-emerald-800">{ord.status}</p>
+                      <div className="flex flex-wrap sm:flex-col items-start sm:items-end gap-1.5">
+                        <p className={`text-sm font-semibold ${ord.status === 'Cancelled' ? 'text-red-700' : 'text-emerald-800'}`}>
+                          {ord.status}
+                        </p>
+                        {isWaitingForRider && ord.expiresAtMs && (
+                          <OrderCountdown
+                            expiresAtMs={ord.expiresAtMs}
+                            lang={lang}
+                            compact
+                            onExpire={() => void handleAutoCancelExpiredOrder(ord)}
+                          />
+                        )}
                         {orderOtps[ord.orderId] && (
                           <p className="text-xs font-mono text-slate-600 tabular-nums">
                             Delivery OTP: <strong className="text-slate-900">{orderOtps[ord.orderId]}</strong>
@@ -1333,13 +1512,19 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 py-3 text-sm">
+                    {ord.status === 'Cancelled' && ord.cancelReason && (
+                      <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                        {ord.cancelReason}
+                      </p>
+                    )}
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 py-1 text-sm">
                       <div>
                         <p className="text-xs text-slate-500 mb-1">Items ({ord.items.length})</p>
                         <ul className="text-xs text-slate-700 space-y-0.5">
                           {ord.items.map((it) => (
                             <li key={it.productId}>
-                              {it.name} × {it.quantity} ({formatKg(it.weightKg * it.quantity)})
+                              {lang === 'bn' ? it.nameBn || it.name : it.name} × {it.quantity} ({formatKg(it.weightKg * it.quantity)})
                             </li>
                           ))}
                         </ul>
@@ -1353,9 +1538,29 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                       <div>
                         <p className="text-xs text-slate-500">Delivery Rider</p>
                         <p className="text-slate-800 mt-0.5">
-                          {ord.riderId ? `${ord.riderName} (${ord.riderVehicle})` : 'Waiting for rider acceptance'}
+                          {ord.riderId ? `${ord.riderName} (${ord.riderVehicle})` : (lang === 'bn' ? 'রাইডারের অপেক্ষায়...' : 'Waiting for rider acceptance')}
                         </p>
                         {ord.riderPhone && <p className="text-xs font-mono text-slate-600">{ord.riderPhone}</p>}
+                        {riderReview && (
+                          <div className="mt-2 p-2 rounded-lg bg-amber-50 border border-amber-200 text-xs">
+                            <div className="flex items-center gap-0.5">
+                              {[1, 2, 3, 4, 5].map((s) => (
+                                <Star
+                                  key={s}
+                                  className={`w-3.5 h-3.5 ${
+                                    s <= riderReview.rating ? 'fill-amber-400 text-amber-400' : 'text-slate-300'
+                                  }`}
+                                />
+                              ))}
+                              <span className="ml-1 font-semibold text-amber-900">
+                                {riderReview.rating}/5
+                              </span>
+                            </div>
+                            {riderReview.comment && (
+                              <p className="text-slate-700 mt-1">{riderReview.comment}</p>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -1379,6 +1584,22 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                           className="px-3.5 py-2 text-xs font-medium border border-red-200 text-red-700 rounded-lg hover:bg-red-50 cursor-pointer"
                         >
                           {t.cancelOrder}
+                        </button>
+                      )}
+                      {ord.status === 'Delivered' && ord.riderId && (
+                        <button
+                          type="button"
+                          onClick={() => setReviewRiderOrder(ord)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-amber-50 border border-amber-300 text-amber-900 rounded-lg hover:bg-amber-100 cursor-pointer"
+                        >
+                          <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                          {riderReview
+                            ? lang === 'bn'
+                              ? 'রাইডার রিভিউ আপডেট করুন'
+                              : 'Edit Rider Review'
+                            : lang === 'bn'
+                              ? 'রাইডারকে রেটিং দিন'
+                              : 'Rate Rider'}
                         </button>
                       )}
                       {ord.status === 'Delivered' && (
@@ -1974,6 +2195,15 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
       {chatOrder && (
         <OrderChatModal order={chatOrder} senderRole="customer" onClose={() => setChatOrder(null)} />
+      )}
+
+      {reviewRiderOrder && (
+        <RiderReviewModal
+          order={reviewRiderOrder}
+          existingReview={riderReviewsByOrder[reviewRiderOrder.orderId]}
+          lang={lang}
+          onClose={() => setReviewRiderOrder(null)}
+        />
       )}
     </div>
   );

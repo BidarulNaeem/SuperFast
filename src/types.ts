@@ -232,6 +232,7 @@ export interface Order {
   paymentStatus: PaymentStatus;
   status: OrderStatus;
   cancelReason?: string;
+  expiresAtMs?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -344,6 +345,7 @@ export interface PlatformSettings {
   statutoryTaxPercent: number;
   taxLabel: string;
   multiShopCheckoutEnabled: boolean;
+  orderTimeoutMinutes?: number;
   paymentMethods: PaymentMethodConfig[];
   updatedAt?: unknown;
 }
@@ -374,6 +376,18 @@ export interface AuditLog {
 export interface ShopReview {
   reviewId: string;
   shopId: string;
+  customerId: string;
+  customerName: string;
+  rating: number;
+  comment: string;
+  createdAt?: unknown;
+}
+
+export interface RiderReview {
+  reviewId: string;
+  orderId: string;
+  riderId: string;
+  riderName: string;
   customerId: string;
   customerName: string;
   rating: number;

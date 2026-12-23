@@ -207,6 +207,7 @@
         "paymentStatus": { "type": "string", "enum": ["pending", "collected", "refunded", "awaiting_gateway"] },
         "status": { "type": "string" },
         "cancelReason": { "type": "string", "maxLength": 300 },
+        "expiresAtMs": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -286,9 +287,10 @@
     "/shops/{shopId}": { "schema": { "$ref": "#/entities/Shop" }, "description": "Admin-managed local shops assigned to manual locations (Bengali name, owner name, phone, uploaded photo)." },
     "/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Admin-managed product catalog with uploaded photo support." },
     "/shopReviews/{reviewId}": { "schema": "ShopReview", "description": "Customer ratings (1-5 stars) and comments for shops." },
+    "/riderReviews/{reviewId}": { "schema": "RiderReview", "description": "Customer ratings (1-5 stars) and comments for riders after delivery, visible to customer, rider, and Super Admin." },
     "/deliveryPersonnel/{riderId}": { "schema": { "$ref": "#/entities/DeliveryPersonnel" }, "description": "Riders with Admin-assigned location IDs." },
     "/publicRiders/{riderId}": { "schema": { "$ref": "#/entities/PublicRiderDispatch" }, "description": "Non-PII rider dispatch directory synced by Admin." },
-    "/orders/{orderId}": { "schema": { "$ref": "#/entities/Order" }, "description": "Location-validated orders without PII or OTP." },
+    "/orders/{orderId}": { "schema": { "$ref": "#/entities/Order" }, "description": "Location-validated orders without PII or OTP, including optional expiresAtMs countdown." },
     "/orders/{orderId}/private/contact": { "schema": { "$ref": "#/entities/OrderPrivateContact" }, "description": "Customer contact PII isolated to participants." },
     "/orders/{orderId}/private/deliveryPhotos": { "schema": { "$ref": "#/entities/OrderDeliveryPhotos" }, "description": "House, road side 1, and road side 2 delivery photo snapshot isolated to participants." },
     "/orders/{orderId}/security/otp": { "schema": { "$ref": "#/entities/OrderOtpSecret" }, "description": "4-digit delivery OTP isolated to participants." },
@@ -296,7 +298,7 @@
     "/notifications/{notificationId}": { "schema": "Notification", "description": "User-scoped and targeted order dispatch notifications." },
     "/returns/{returnId}": { "schema": "ReturnRequest", "description": "Weight-based full and partial return requests (0-30kg=20, 30-60kg=40, 60-80kg=50, >80kg=80; fault=0; return fee separate from product refund)." },
     "/transactions/{txId}": { "schema": "TransactionLedger", "description": "Immutable financial transaction ledger." },
-    "/platformSettings/{settingsId}": { "schema": "PlatformSettings", "description": "Global delivery pricing weight tiers and tax settings." },
+    "/platformSettings/{settingsId}": { "schema": "PlatformSettings", "description": "Global delivery pricing weight tiers, tax, and order timeout settings." },
     "/addresses/{addressId}": { "schema": "SavedAddress", "description": "Customer saved manual addresses." },
     "/auditLogs/{logId}": { "schema": "AuditLog", "description": "Immutable admin audit log." }
   }

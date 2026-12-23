@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   limit,
@@ -34,8 +35,10 @@ import {
   Settings,
   ShieldAlert,
   ShoppingBag,
+  Star,
   Store,
   Tag,
+  Trash2,
   Truck,
   Users,
   X,
@@ -50,6 +53,7 @@ import {
   PlatformSettings,
   Product,
   ReturnRequest,
+  RiderReview,
   Shop,
   TransactionLedger,
   UserProfile,
@@ -65,6 +69,7 @@ import { DEFAULT_PLATFORM_SETTINGS } from '../../lib/pricing';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../Toast';
 import { OrderChatModal } from '../OrderChatModal';
+import { OrderCountdown } from '../OrderCountdown';
 import { LocationManagementSection } from './LocationManagementSection';
 import { CatalogManagementSection } from './CatalogManagementSection';
 import { EmailPasswordSignInCard } from '../auth/EmailPasswordSignInCard';
@@ -120,6 +125,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [orders, setOrders] = useState<Order[]>([]);
   const [returns, setReturns] = useState<ReturnRequest[]>([]);
   const [transactions, setTransactions] = useState<TransactionLedger[]>([]);
+  const [riderReviews, setRiderReviews] = useState<RiderReview[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [initializing, setInitializing] = useState(false);
   const [monitorOrder, setMonitorOrder] = useState<Order | null>(null);
@@ -295,6 +301,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       onSnapshot(query(collection(db, 'transactions'), limit(150)), (s) =>
         setTransactions(s.docs.map((d) => d.data() as TransactionLedger))
       ),
+      onSnapshot(query(collection(db, 'riderReviews'), limit(200)), (s) => {
+        const list = s.docs.map((d) => d.data() as RiderReview);
+        list.sort((a, b) => b.reviewId.localeCompare(a.reviewId));
+        setRiderReviews(list);
+      }),
       onSnapshot(query(collection(db, 'auditLogs'), limit(150)), (s) => {
         const list = s.docs.map((d) => d.data() as AuditLog);
         list.sort((a, b) => b.logId.localeCompare(a.logId));
@@ -303,6 +314,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     ];
     return () => unsubs.forEach((u) => u());
   }, [isSuperAdmin]);
+
+  const handleDeleteRiderReview = async (rev: RiderReview) => {
+    try {
+      await deleteDoc(doc(db, 'riderReviews', rev.reviewId));
+      await recordAudit(
+        'delete_rider_review',
+        `riderReviews/${rev.reviewId}`,
+        `Removed review (${rev.rating}/5) for rider ${rev.riderName} on order ${rev.orderId}`
+      );
+      notify('Rider review removed.', 'info');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `riderReviews/${rev.reviewId}`);
+    }
+  };
 
   const recordAudit = async (action: string, targetPath: string, details: string) => {
     if (!user) return;
@@ -446,15 +471,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     try {
       await setDoc(doc(db, 'platformSettings', 'global'), {
         ...draftSettings,
+        orderTimeoutMinutes: Math.max(1, Math.min(120, Number(draftSettings.orderTimeoutMinutes) || 10)),
         settingsId: 'global',
         updatedAt: serverTimestamp(),
       });
       await recordAudit(
         'update_pricing',
         'platformSettings/global',
-        `Tax=${draftSettings.statutoryTaxPercent}% (returns use weight tiers)`
+        `Tax=${draftSettings.statutoryTaxPercent}%, timeout=${Math.max(1, Math.min(120, Number(draftSettings.orderTimeoutMinutes) || 10))}m`
       );
-      notify('Platform delivery pricing and tax settings saved.', 'success');
+      notify('Platform delivery pricing, timeout, and tax settings saved.', 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, 'platformSettings/global');
     }
@@ -844,6 +870,69 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           </div>
                         )}
                       </div>
+                      {/* Customer Ratings & Reviews for this rider */}
+                      {(() => {
+                        const rReviews = riderReviews.filter((rev) => rev.riderId === r.riderId);
+                        const avg =
+                          rReviews.length > 0
+                            ? rReviews.reduce((acc, rev) => acc + (Number(rev.rating) || 0), 0) /
+                              rReviews.length
+                            : 0;
+                        return (
+                          <div className="pt-3 border-t border-slate-100 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="text-[11px] font-semibold text-slate-700 flex items-center gap-1.5">
+                                <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                                Customer rating:{' '}
+                                <span className="font-mono text-slate-900">
+                                  {rReviews.length > 0 ? avg.toFixed(1) : 'New'}
+                                </span>{' '}
+                                <span className="text-slate-500 font-normal">
+                                  ({rReviews.length} review{rReviews.length === 1 ? '' : 's'})
+                                </span>
+                              </p>
+                            </div>
+                            {rReviews.length > 0 && (
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                {rReviews.slice(0, 4).map((rev) => (
+                                  <div
+                                    key={rev.reviewId}
+                                    className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 flex items-start justify-between gap-2 text-xs"
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        <span className="font-semibold text-slate-900">
+                                          {rev.customerName}
+                                        </span>
+                                        <span className="inline-flex items-center gap-0.5 text-amber-700 font-mono font-semibold">
+                                          <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                                          {rev.rating}/5
+                                        </span>
+                                        <span className="text-[10px] font-mono text-slate-400">
+                                          {rev.orderId}
+                                        </span>
+                                      </div>
+                                      {rev.comment && (
+                                        <p className="text-slate-600 mt-1 break-words">
+                                          {rev.comment}
+                                        </p>
+                                      )}
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleDeleteRiderReview(rev)}
+                                      className="p-1 text-slate-400 hover:text-red-600 rounded cursor-pointer shrink-0"
+                                      title="Delete review"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })
@@ -966,7 +1055,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           <p className="font-medium text-slate-900">{o.shopName}</p>
                           <p className="text-xs text-slate-500">{o.locationLabel || o.locationId}</p>
                         </td>
-                        <td className="px-4 py-3 text-xs font-medium">{o.status}</td>
+                        <td className="px-4 py-3 text-xs font-medium space-y-1">
+                          <p className={o.status === 'Cancelled' ? 'text-red-700' : 'text-slate-900'}>
+                            {o.status}
+                          </p>
+                          {['Pending', 'Confirmed'].includes(o.status) && !o.riderId && o.expiresAtMs && (
+                            <OrderCountdown expiresAtMs={o.expiresAtMs} lang="bn" compact />
+                          )}
+                          {o.status === 'Cancelled' && o.cancelReason && (
+                            <p className="text-[10px] text-red-600 max-w-[180px] truncate" title={o.cancelReason}>
+                              {o.cancelReason}
+                            </p>
+                          )}
+                        </td>
                         <td className="px-4 py-3 text-right font-mono tabular-nums">{formatBDT(o.finalAmount)}</td>
                         <td className="px-4 py-3">
                           <select
@@ -1119,10 +1220,26 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </div>
               ))}
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
                 <label className="text-xs text-slate-600">Statutory VAT / Tax (%)</label>
                 <input type="number" step="0.5" min="0" max="50" value={draftSettings.statutoryTaxPercent} onChange={(e) => setDraftSettings({ ...draftSettings, statutoryTaxPercent: Number(e.target.value) })} className="w-full mt-1 px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
+              </div>
+              <div>
+                <label className="text-xs text-slate-600">Auto-Cancel Timeout (min)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={120}
+                  value={draftSettings.orderTimeoutMinutes ?? 10}
+                  onChange={(e) =>
+                    setDraftSettings({
+                      ...draftSettings,
+                      orderTimeoutMinutes: Math.max(1, Math.min(120, Number(e.target.value) || 1)),
+                    })
+                  }
+                  className="w-full mt-1 px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                />
               </div>
               <label className="flex items-center gap-2 text-sm text-slate-700 pt-6 cursor-pointer">
                 <input type="checkbox" checked={draftSettings.multiShopCheckoutEnabled} onChange={(e) => setDraftSettings({ ...draftSettings, multiShopCheckoutEnabled: e.target.checked })} />

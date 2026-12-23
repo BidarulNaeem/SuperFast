@@ -11,6 +11,7 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   statutoryTaxPercent: 0,
   taxLabel: 'Statutory VAT / Tax (Bangladesh)',
   multiShopCheckoutEnabled: true,
+  orderTimeoutMinutes: 10,
   paymentMethods: [
     { id: 'cod', label: 'Cash on Delivery', labelBn: 'ক্যাশ অন ডেলিভারি', enabled: true, requiresGateway: false },
     { id: 'bkash', label: 'bKash (Gateway Pending)', labelBn: 'বিকাশ (গেটওয়ে কনফিগারেশন বাকি)', enabled: false, requiresGateway: true },
