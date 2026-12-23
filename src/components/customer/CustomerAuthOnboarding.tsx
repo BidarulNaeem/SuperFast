@@ -166,7 +166,12 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
       notify('সফলভাবে লগইন হয়েছে।', 'success');
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('Quota') || msg.includes('রিড লিমিট') || msg.includes('quota')) {
+      if (
+        msg.includes('কারিগরি ত্রুটি') ||
+        msg.includes('দুপুর ২টার') ||
+        msg.includes('Quota') ||
+        msg.includes('quota')
+      ) {
         setFormError(msg);
       } else {
         setFormError('লগইন করা যায়নি। আপনার মোবাইল নম্বর ও ৪ ডিজিটের পিন যাচাই করুন।');
@@ -449,7 +454,7 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
             </div>
 
             {formError && (
-              <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+              <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2 whitespace-pre-line">
                 {formError}
               </p>
             )}

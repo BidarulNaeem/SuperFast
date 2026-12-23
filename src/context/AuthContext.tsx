@@ -390,7 +390,7 @@ export function usePortalAuth(portal: PortalView): AuthContextValue {
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.toLowerCase().includes('quota') || msg.toLowerCase().includes('resource-exhausted')) {
           throw new Error(
-            'ডাটাবেজের আজকের ফ্রি রিড লিমিট (Quota Limit) শেষ হয়ে গেছে। লিমিট রিসেট হলেই (সাধারণত দুপুর ২টার পর) আবার সব পোর্টালে লগইন করতে পারবেন।'
+            'কারিগরি ত্রুটির জন্য আমাদের সার্ভিস সাময়িকভাবে বন্ধ আছে। আমরা আন্তরিকভাবে দুঃখিত!\nআগামীকাল অথবা আজকে দুপুর ২টার পর আবার চেষ্টা করুন!'
           );
         }
         throw err;
