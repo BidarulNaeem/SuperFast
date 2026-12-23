@@ -722,6 +722,18 @@ service cloud.firestore {
           incoming().status == 'Cancelled' &&
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cancelReason', 'updatedAt'])
         ) ||
+        // Currently assigned rider cancels before pickup (e.g., shop closed)
+        (
+          existing().riderId == request.auth.uid &&
+          incoming().riderId == existing().riderId &&
+          existing().status in ['Accepted', 'Shopping / Preparing'] &&
+          incoming().status == 'Cancelled' &&
+          'cancelReason' in incoming() &&
+          incoming().cancelReason is string &&
+          incoming().cancelReason.size() >= 3 &&
+          incoming().cancelReason.size() <= 300 &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cancelReason', 'updatedAt'])
+        ) ||
         // Currently assigned rider delivery status progression (COD-only collection on Delivered)
         (
           existing().riderId == request.auth.uid &&
@@ -827,7 +839,7 @@ service cloud.firestore {
           get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.locationId in get(/databases/$(database)/documents/publicRiders/$(incoming().recipientId)).data.assignedLocationIds
         ) ||
         (
-          incoming().type == 'rider_accepted' &&
+          incoming().type in ['rider_accepted', 'order_update'] &&
           'orderId' in incoming() &&
           exists(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
           get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.riderId == request.auth.uid &&

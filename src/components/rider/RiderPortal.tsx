@@ -14,7 +14,18 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { Bike, Check, Lock, MessageSquare, Package, ShieldCheck, Star, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Bike,
+  Check,
+  Lock,
+  MessageSquare,
+  Package,
+  ShieldCheck,
+  Star,
+  Store,
+  X,
+} from 'lucide-react';
 import {
   AppLang,
   DeliveryPersonnel,
@@ -69,6 +80,9 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   const [otpInputs, setOtpInputs] = useState<Record<string, string>>({});
   const [productPhotos, setProductPhotos] = useState<Record<string, string>>({});
   const [riderReviews, setRiderReviews] = useState<RiderReview[]>([]);
+  const [shopClosedOrder, setShopClosedOrder] = useState<Order | null>(null);
+  const [shopClosedNote, setShopClosedNote] = useState('');
+  const [shopClosedBusy, setShopClosedBusy] = useState(false);
 
   // Registration form state
   const [fullName, setFullName] = useState('');
@@ -531,6 +545,61 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     }
   };
 
+  const handleConfirmShopClosed = async () => {
+    if (!user || !shopClosedOrder) return;
+    const order = shopClosedOrder;
+    const extraNote = shopClosedNote.trim();
+    const cancelReason = (
+      `দোকান বন্ধ: "${order.shopName}" দোকানটি বর্তমানে বন্ধ থাকায় অর্ডারটি বাতিল করা হয়েছে। অনুগ্রহ করে অন্য দোকান থেকে অর্ডার করুন।` +
+      (extraNote ? ` (${extraNote})` : '')
+    ).slice(0, 300);
+    const nId = `NTF-${Date.now()}-CLOSED`;
+    const notifTitle = `দোকান বন্ধ: অর্ডার বাতিল (${order.shopName})`.slice(0, 140);
+    const notifBody = (
+      `দুঃখিত, "${order.shopName}" দোকানটি বর্তমানে বন্ধ থাকায় আপনার অর্ডার (${order.orderId}) বাতিল করা হয়েছে। অনুগ্রহ করে অন্য কোনো দোকান থেকে অর্ডার করুন।` +
+      (extraNote ? ` নোট: ${extraNote}` : '')
+    ).slice(0, 400);
+
+    setShopClosedBusy(true);
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'orders', order.orderId), {
+        status: 'Cancelled',
+        cancelReason,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'notifications', nId), {
+        notificationId: nId,
+        recipientId: order.customerId,
+        title: notifTitle,
+        body: notifBody,
+        type: 'order_update',
+        orderId: order.orderId,
+        isRead: false,
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      setShopClosedOrder(null);
+      setShopClosedNote('');
+      notify(
+        lang === 'bn'
+          ? 'অর্ডার বাতিল করা হয়েছে এবং ক্রেতাকে দোকান বন্ধের নোটিফিকেশন পাঠানো হয়েছে।'
+          : 'Order cancelled and customer notified that the shop is closed.',
+        'success'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `orders/${order.orderId}`);
+      notify(
+        lang === 'bn'
+          ? 'অর্ডার বাতিল করা যায়নি। আবার চেষ্টা করুন।'
+          : 'Could not cancel order. Please try again.',
+        'error'
+      );
+    } finally {
+      setShopClosedBusy(false);
+    }
+  };
+
   const resolveLocName = (locId: string) => {
     const node = locations.find((l) => l.locationId === locId);
     if (!node) return locId;
@@ -937,13 +1006,26 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                   </button>
 
                   {active && ['Accepted', 'Shopping / Preparing'].includes(ord.status) && (
-                    <button
-                      type="button"
-                      onClick={() => void advanceStatus(ord, 'Picked Up')}
-                      className="px-4 py-2 text-xs font-semibold bg-slate-900 text-white rounded-lg cursor-pointer"
-                    >
-                      Confirm Pickup
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void advanceStatus(ord, 'Picked Up')}
+                        className="px-4 py-2 text-xs font-semibold bg-slate-900 text-white rounded-lg cursor-pointer"
+                      >
+                        Confirm Pickup
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShopClosedOrder(ord);
+                          setShopClosedNote('');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold border border-red-300 bg-red-50 text-red-700 rounded-lg hover:bg-red-100 cursor-pointer"
+                      >
+                        <Store className="w-3.5 h-3.5" />
+                        {lang === 'bn' ? 'দোকান বন্ধ' : 'Shop Closed'}
+                      </button>
+                    </>
                   )}
                   {active && ord.status === 'Picked Up' && (
                     <button
@@ -1097,6 +1179,94 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
               </button>
             </div>
             <img src={zoomedPhoto.src} alt={zoomedPhoto.label} className="w-full max-h-[75vh] object-contain bg-slate-100" />
+          </div>
+        </div>
+      )}
+
+      {shopClosedOrder && (
+        <div
+          className="fixed inset-0 z-[85] bg-slate-900/50 flex items-center justify-center p-4"
+          onClick={() => !shopClosedBusy && setShopClosedOrder(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white border border-slate-200 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-red-50 border border-red-200 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5 text-red-600" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    {lang === 'bn'
+                      ? 'দোকান বন্ধ হিসেবে অর্ডার বাতিল?'
+                      : 'Cancel Order — Shop Closed?'}
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5 font-mono">
+                    {shopClosedOrder.orderId} · {shopClosedOrder.shopName}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={shopClosedBusy}
+                onClick={() => setShopClosedOrder(null)}
+                className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-red-50 border border-red-200 rounded-xl p-3 text-xs text-red-800 leading-relaxed">
+              {lang === 'bn'
+                ? `"${shopClosedOrder.shopName}" দোকানটি বন্ধ নিশ্চিত করলে এই অর্ডারটি বাতিল হয়ে যাবে এবং ক্রেতার কাছে নোটিফিকেশনে জানানো হবে যে দোকানটি বন্ধ, অন্য দোকান থেকে অর্ডার করার জন্য।`
+                : `Confirming will cancel this order and notify the customer that "${shopClosedOrder.shopName}" is currently closed and to order from another shop.`}
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                {lang === 'bn' ? 'অতিরিক্ত নোট (ঐচ্ছিক)' : 'Optional note for customer'}
+              </label>
+              <input
+                type="text"
+                maxLength={120}
+                value={shopClosedNote}
+                onChange={(e) => setShopClosedNote(e.target.value)}
+                placeholder={
+                  lang === 'bn'
+                    ? 'যেমন: দোকানের শাটার বন্ধ, কল রিসিভ করেননি'
+                    : 'e.g. Shutter closed, no answer on phone'
+                }
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-red-500/30 focus:border-red-600"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={shopClosedBusy}
+                onClick={() => setShopClosedOrder(null)}
+                className="px-4 py-2 text-xs font-medium border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                {lang === 'bn' ? 'ফিরে যান' : 'Go Back'}
+              </button>
+              <button
+                type="button"
+                disabled={shopClosedBusy}
+                onClick={() => void handleConfirmShopClosed()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-red-600 text-white rounded-lg hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+              >
+                <Store className="w-3.5 h-3.5" />
+                {shopClosedBusy
+                  ? lang === 'bn'
+                    ? 'বাতিল হচ্ছে...'
+                    : 'Cancelling...'
+                  : lang === 'bn'
+                    ? 'হ্যাঁ, দোকান বন্ধ — বাতিল করুন'
+                    : 'Confirm Shop Closed'}
+              </button>
+            </div>
           </div>
         </div>
       )}
