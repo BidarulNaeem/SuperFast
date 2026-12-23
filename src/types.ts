@@ -241,6 +241,7 @@ export interface Order {
   status: OrderStatus;
   cancelReason?: string;
   expiresAtMs?: number;
+  timeoutMinutes?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

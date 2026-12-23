@@ -721,6 +721,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           paymentStatus: paymentMethod === 'cod' ? 'pending' : 'awaiting_gateway',
           status: 'Pending',
           expiresAtMs,
+          timeoutMinutes,
         };
 
         const batch = writeBatch(db);

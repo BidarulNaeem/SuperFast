@@ -253,6 +253,7 @@ service cloud.firestore {
         data.paymentMethod in ['cod', 'bkash', 'nagad'] &&
         data.paymentStatus in ['pending', 'collected', 'refunded', 'awaiting_gateway'] &&
         (!('expiresAtMs' in data) || (data.expiresAtMs is number && data.expiresAtMs > 0)) &&
+        (!('timeoutMinutes' in data) || (data.timeoutMinutes is number && data.timeoutMinutes >= 1 && data.timeoutMinutes <= 120)) &&
         data.status in [
           'Pending', 'Confirmed', 'Accepted',
           'Shopping / Preparing', 'Picked Up', 'On The Way',
@@ -701,23 +702,30 @@ service cloud.firestore {
           incoming().ignoredByRiderIds.size() <= existing().ignoredByRiderIds.size() + 1 &&
           incoming().diff(existing()).affectedKeys().hasOnly(['ignoredByRiderIds', 'updatedAt'])
         ) ||
-        // Atomic first-come rider ACCEPT strictly within Admin-assigned location(s) & before expiry
+        // Atomic first-come rider ACCEPT strictly within Admin-assigned location(s) & before server-time expiry
         (
           existing().riderId == '' &&
           existing().status in ['Pending', 'Confirmed'] &&
           !(request.auth.uid in existing().ignoredByRiderIds) &&
-          (!('expiresAtMs' in existing()) || request.time.toMillis() < existing().expiresAtMs) &&
+          (
+            !('timeoutMinutes' in existing()) ||
+            !('createdAt' in existing()) ||
+            !(existing().createdAt is timestamp) ||
+            request.time.toMillis() < existing().createdAt.toMillis() + (existing().timeoutMinutes * 60000)
+          ) &&
           isRiderAssignedToLocation(existing().locationId) &&
           incoming().riderId == request.auth.uid &&
           incoming().status == 'Accepted' &&
           incoming().diff(existing()).affectedKeys().hasOnly(['riderId', 'riderName', 'riderPhone', 'riderVehicle', 'status', 'updatedAt'])
         ) ||
-        // Auto-cancel expired unassigned order by eligible rider when countdown hits 0
+        // Auto-cancel expired unassigned order by eligible rider using tamper-proof server time
         (
           existing().riderId == '' &&
           existing().status in ['Pending', 'Confirmed'] &&
-          'expiresAtMs' in existing() &&
-          request.time.toMillis() >= existing().expiresAtMs &&
+          'timeoutMinutes' in existing() &&
+          'createdAt' in existing() &&
+          existing().createdAt is timestamp &&
+          request.time.toMillis() >= existing().createdAt.toMillis() + (existing().timeoutMinutes * 60000) &&
           isRiderAssignedToLocation(existing().locationId) &&
           incoming().status == 'Cancelled' &&
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cancelReason', 'updatedAt'])

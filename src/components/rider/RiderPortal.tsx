@@ -41,7 +41,7 @@ import {
   VehicleType,
 } from '../../types';
 import { COPY, formatBDT, formatKg } from '../../lib/i18n';
-import { riderDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { riderAuth, riderDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { getLocationLabel } from '../../lib/locations';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../Toast';
@@ -168,7 +168,9 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         list.sort((a, b) => b.orderId.localeCompare(a.orderId));
         setMyOrders(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
+      (err) => {
+        console.warn('Assigned rider orders listener:', err.message);
+      }
     );
     return unsub;
   }, [authReady, user, rider]);
@@ -401,7 +403,15 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       setPreviewOrder(null);
       notify(`Order ${order.orderId} ignored. Other eligible riders can still accept it.`, 'info');
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `orders/${order.orderId}`);
+      console.error('Ignore order error:', err);
+      notify(
+        err instanceof Error
+          ? err.message
+          : lang === 'bn'
+            ? 'অর্ডার ইগনোর করা যায়নি।'
+            : 'Unable to ignore order.',
+        'error'
+      );
     }
   };
 
@@ -415,16 +425,6 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       notify('You are not authorized to accept orders outside your assigned locations.', 'error');
       return;
     }
-    if (order.expiresAtMs && Date.now() >= order.expiresAtMs) {
-      notify(
-        lang === 'bn'
-          ? 'অর্ডারটির সময়সীমা শেষ হয়ে গেছে।'
-          : 'This order has expired and can no longer be accepted.',
-        'error'
-      );
-      void handleAutoCancelExpired(order);
-      return;
-    }
     const orderRef = doc(db, 'orders', order.orderId);
     try {
       await runTransaction(db, async (tx) => {
@@ -433,13 +433,6 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         const current = snap.data() as Order;
         if (current.riderId && current.riderId !== '') {
           throw new Error('Another rider already accepted this order.');
-        }
-        if (current.expiresAtMs && Date.now() >= current.expiresAtMs) {
-          throw new Error(
-            lang === 'bn'
-              ? 'অর্ডারটির সময়সীমা শেষ হয়ে গেছে।'
-              : 'This order has expired.'
-          );
         }
         if ((current.ignoredByRiderIds || []).includes(user.uid)) {
           throw new Error('You have already ignored this order.');
@@ -541,7 +534,15 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       }
       notify(`Order ${order.orderId} marked as ${nextStatus}.`, 'success');
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `orders/${order.orderId}`);
+      console.error('Advance status error:', err);
+      notify(
+        err instanceof Error
+          ? err.message
+          : lang === 'bn'
+            ? 'অর্ডারের স্ট্যাটাস আপডেট করা যায়নি।'
+            : 'Unable to update order status.',
+        'error'
+      );
     }
   };
 
@@ -552,13 +553,13 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     const cancelReason = (
       `দোকান বন্ধ: "${order.shopName}" দোকানটি বর্তমানে বন্ধ থাকায় অর্ডারটি বাতিল করা হয়েছে। অনুগ্রহ করে অন্য দোকান থেকে অর্ডার করুন।` +
       (extraNote ? ` (${extraNote})` : '')
-    ).slice(0, 300);
+    ).slice(0, 260);
     const nId = `NTF-${Date.now()}-CLOSED`;
     const notifTitle = `দোকান বন্ধ: অর্ডার বাতিল (${order.shopName})`.slice(0, 140);
     const notifBody = (
       `দুঃখিত, "${order.shopName}" দোকানটি বর্তমানে বন্ধ থাকায় আপনার অর্ডার (${order.orderId}) বাতিল করা হয়েছে। অনুগ্রহ করে অন্য কোনো দোকান থেকে অর্ডার করুন।` +
       (extraNote ? ` নোট: ${extraNote}` : '')
-    ).slice(0, 400);
+    ).slice(0, 380);
 
     setShopClosedBusy(true);
     try {
@@ -588,13 +589,16 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         'success'
       );
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `orders/${order.orderId}`);
+      console.error('Shop closed cancellation error:', err);
       notify(
-        lang === 'bn'
-          ? 'অর্ডার বাতিল করা যায়নি। আবার চেষ্টা করুন।'
-          : 'Could not cancel order. Please try again.',
+        err instanceof Error
+          ? err.message
+          : lang === 'bn'
+            ? 'অর্ডার বাতিল করা যায়নি। আবার চেষ্টা করুন।'
+            : 'Could not cancel order. Please try again.',
         'error'
       );
+      void riderAuth;
     } finally {
       setShopClosedBusy(false);
     }
