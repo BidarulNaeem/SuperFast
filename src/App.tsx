@@ -180,7 +180,13 @@ function SuperFastShell() {
     try {
       const raw = localStorage.getItem('superfast_cart');
       if (!raw) return;
-      const saved = JSON.parse(raw) as Array<{ productId: string; shopId: string; quantity: number }>;
+      const saved = JSON.parse(raw) as Array<{
+        productId: string;
+        shopId: string;
+        quantity: number;
+        customAmount?: number;
+        measureLabel?: string;
+      }>;
       if (!Array.isArray(saved) || saved.length === 0) return;
       setCart((prev) => {
         if (prev.length > 0) return prev;
@@ -191,10 +197,13 @@ function SuperFastShell() {
             (p) => p.productId === entry.productId && p.shopId === entry.shopId
           );
           if (shop && product) {
+            const qty = Number(entry.quantity);
             rebuilt.push({
               shop,
               product,
-              quantity: Math.max(1, Math.floor(Number(entry.quantity) || 1)),
+              quantity: Number.isFinite(qty) && qty > 0 ? qty : 1,
+              ...(entry.customAmount && entry.customAmount > 0 ? { customAmount: entry.customAmount } : {}),
+              ...(entry.measureLabel ? { measureLabel: entry.measureLabel } : {}),
             });
           }
         }
@@ -211,6 +220,8 @@ function SuperFastShell() {
         productId: c.product.productId,
         shopId: c.shop.shopId,
         quantity: c.quantity,
+        ...(c.customAmount && c.customAmount > 0 ? { customAmount: c.customAmount } : {}),
+        ...(c.measureLabel ? { measureLabel: c.measureLabel } : {}),
       }));
       localStorage.setItem('superfast_cart', JSON.stringify(compact));
     } catch {
@@ -282,7 +293,7 @@ function SuperFastShell() {
       selectedLocation
   );
 
-  const cartCount = cart.reduce((s, c) => s + c.quantity, 0);
+  const cartCount = cart.length;
 
   return (
     <div className="min-h-screen flex flex-col bg-white text-slate-900">

@@ -322,6 +322,11 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     return Math.round(it.price * (1 - discount / 100) * 100) / 100;
   };
 
+  const getItemLineTotal = (it: OrderItem): number => {
+    if (it.customAmount && it.customAmount > 0) return it.customAmount;
+    return Math.round(getItemUnitPrice(it) * it.quantity * 100) / 100;
+  };
+
   const handleAutoCancelExpired = async (order: Order) => {
     if (!user || !rider || rider.approvalStatus !== 'approved') return;
     if (order.riderId || !['Pending', 'Confirmed'].includes(order.status)) return;
@@ -508,10 +513,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
           riderId: user.uid,
           shopName: (order.shopName || 'Shop').slice(0, 120),
           locationLabel: (order.locationLabel || order.locationId || '').slice(0, 200),
-          itemCount: Math.max(
-            1,
-            order.items.reduce((sum, it) => sum + (Number(it.quantity) || 1), 0)
-          ),
+          itemCount: Math.max(1, order.items.length),
           totalWeightKg: Math.max(0, Number(order.totalWeightKg) || 0),
           finalAmount: Math.max(0, Number(order.finalAmount) || 0),
           deliveredAt: serverTimestamp(),
@@ -785,11 +787,13 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                         <div className="min-w-0 flex-1">
                           <p className="text-xs font-semibold text-slate-900 truncate">{itemName}</p>
                           <p className="text-[11px] text-slate-500 font-mono tabular-nums">
-                            {formatBDT(unitPrice)} × {it.quantity} · {formatKg(it.weightKg * it.quantity)}
+                            {it.measureLabel
+                              ? `${it.measureLabel} (${formatBDT(unitPrice)} / ${it.unit})`
+                              : `${formatBDT(unitPrice)} × ${it.quantity} · ${formatKg(it.weightKg * it.quantity)}`}
                           </p>
                         </div>
                         <p className="text-xs font-mono font-semibold text-slate-900 tabular-nums shrink-0">
-                          {formatBDT(unitPrice * it.quantity)}
+                          {formatBDT(getItemLineTotal(it))}
                         </p>
                       </div>
                     );
@@ -905,15 +909,21 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                               <p className="text-[11px] text-slate-500 truncate">{altName}</p>
                             )}
                             <p className="text-xs text-slate-600 font-mono tabular-nums mt-0.5">
-                              {formatBDT(unitPrice)} / {it.unit} · {formatKg(it.weightKg)} × {it.quantity}
+                              {it.measureLabel
+                                ? `${formatBDT(unitPrice)} / ${it.unit} · ${formatKg(it.weightKg * it.quantity)}`
+                                : `${formatBDT(unitPrice)} / ${it.unit} · ${formatKg(it.weightKg)} × ${it.quantity}`}
                             </p>
                           </div>
                           <div className="text-right shrink-0">
                             <p className="text-sm font-mono font-bold text-slate-900 tabular-nums">
-                              {formatBDT(unitPrice * it.quantity)}
+                              {formatBDT(getItemLineTotal(it))}
                             </p>
                             <p className="text-[11px] font-semibold text-emerald-700 tabular-nums">
-                              {lang === 'bn' ? `পরিমাণ: ${it.quantity}` : `Qty: ${it.quantity}`}
+                              {it.measureLabel
+                                ? it.measureLabel
+                                : lang === 'bn'
+                                  ? `পরিমাণ: ${it.quantity}`
+                                  : `Qty: ${it.quantity}`}
                             </p>
                           </div>
                         </div>
@@ -1122,11 +1132,13 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                     <div className="min-w-0 flex-1">
                       <p className="text-sm font-semibold text-slate-900 truncate">{itemName}</p>
                       <p className="text-xs text-slate-600 font-mono tabular-nums">
-                        {formatBDT(unitPrice)} × {it.quantity} ({it.unit}) · {formatKg(it.weightKg * it.quantity)}
+                        {it.measureLabel
+                          ? `${it.measureLabel} (${formatBDT(unitPrice)} / ${it.unit})`
+                          : `${formatBDT(unitPrice)} × ${it.quantity} (${it.unit}) · ${formatKg(it.weightKg * it.quantity)}`}
                       </p>
                     </div>
                     <p className="text-sm font-mono font-bold text-slate-900 tabular-nums shrink-0">
-                      {formatBDT(unitPrice * it.quantity)}
+                      {formatBDT(getItemLineTotal(it))}
                     </p>
                   </div>
                 );

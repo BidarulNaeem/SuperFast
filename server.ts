@@ -27,7 +27,13 @@ const DEFAULT_WEIGHT_TIERS: WeightTier[] = [
 ];
 
 function calculateDeliveryPricing(
-  items: Array<{ price: number; weightKg: number; quantity: number; discountPercent?: number }>,
+  items: Array<{
+    price: number;
+    weightKg: number;
+    quantity: number;
+    discountPercent?: number;
+    customAmount?: number;
+  }>,
   tiers: WeightTier[],
   statutoryTaxPercent: number
 ) {
@@ -35,17 +41,22 @@ function calculateDeliveryPricing(
   let totalWeightKg = 0;
 
   for (const item of items) {
-    const qty = Math.max(0, Math.floor(Number(item.quantity) || 0));
+    const qty = Math.max(0, Number(item.quantity) || 0);
     const unitPrice = Math.max(0, Number(item.price) || 0);
     const discount = Math.min(100, Math.max(0, Number(item.discountPercent) || 0));
     const effectivePrice = unitPrice * (1 - discount / 100);
     const weight = Math.max(0, Number(item.weightKg) || 0);
-    subtotal += effectivePrice * qty;
+    const customAmt = Number(item.customAmount);
+    if (Number.isFinite(customAmt) && customAmt > 0 && qty > 0) {
+      subtotal += customAmt;
+    } else {
+      subtotal += effectivePrice * qty;
+    }
     totalWeightKg += weight * qty;
   }
 
   subtotal = Math.round(subtotal * 100) / 100;
-  totalWeightKg = Math.round(totalWeightKg * 100) / 100;
+  totalWeightKg = Math.round(totalWeightKg * 1000) / 1000;
 
   const activeTiers = Array.isArray(tiers) && tiers.length > 0 ? tiers : DEFAULT_WEIGHT_TIERS;
   const sorted = [...activeTiers].sort((a, b) => a.minKg - b.minKg);
@@ -99,6 +110,7 @@ interface OrderItemInput {
   discountPercent?: number;
   weightKg?: number;
   quantity?: number;
+  customAmount?: number;
 }
 
 const CANONICAL_RETURN_TIERS: WeightTier[] = [
@@ -139,10 +151,12 @@ function computeReturnFeeBreakdown(
 
   for (const item of orderItems.slice(0, 100)) {
     const productId = typeof item.productId === 'string' ? item.productId : '';
-    const orderedQty = Math.max(0, Math.floor(Number(item.quantity) || 0));
+    const orderedQty = Math.max(0, Number(item.quantity) || 0);
     const unitWeight = Number(item.weightKg);
     const unitBasePrice = Number(item.price);
     const discount = Math.min(100, Math.max(0, Number(item.discountPercent) || 0));
+    const customAmt = Number(item.customAmount);
+    const hasCustomAmt = Number.isFinite(customAmt) && customAmt > 0;
 
     if (!productId || orderedQty <= 0 || !Number.isFinite(unitWeight) || unitWeight <= 0 || !Number.isFinite(unitBasePrice) || unitBasePrice < 0) {
       throw new Error('Invalid order item data.');
@@ -150,16 +164,18 @@ function computeReturnFeeBreakdown(
 
     totalOrderedQty += orderedQty;
     const rawRequested = Number(selectedQuantities?.[productId] ?? 0);
-    const requestedQty = Number.isFinite(rawRequested) ? Math.floor(rawRequested) : 0;
+    const requestedQty = Number.isFinite(rawRequested) ? rawRequested : 0;
 
-    if (requestedQty < 0 || requestedQty > orderedQty) {
+    if (requestedQty < 0 || requestedQty > orderedQty + 0.0001) {
       throw new Error(`Invalid return quantity for item "${item.name || productId}".`);
     }
     if (requestedQty === 0) continue;
 
     const effectiveUnitPrice = Math.round(unitBasePrice * (1 - discount / 100) * 100) / 100;
-    const lineWeightKg = Math.round(unitWeight * requestedQty * 100) / 100;
-    const lineSubtotal = Math.round(effectiveUnitPrice * requestedQty * 100) / 100;
+    const lineWeightKg = Math.round(unitWeight * requestedQty * 1000) / 1000;
+    const lineSubtotal = hasCustomAmt
+      ? Math.round(customAmt * Math.min(1, requestedQty / orderedQty) * 100) / 100
+      : Math.round(effectiveUnitPrice * requestedQty * 100) / 100;
 
     totalReturnedQty += requestedQty;
     returnedWeightKg += lineWeightKg;
@@ -171,7 +187,7 @@ function computeReturnFeeBreakdown(
       unit: String(item.unit || 'unit').slice(0, 40),
       weightKg: unitWeight,
       unitPrice: effectiveUnitPrice,
-      quantity: requestedQty,
+      quantity: Math.round(requestedQty * 10000) / 10000,
       lineWeightKg,
       lineSubtotal,
     });
@@ -181,7 +197,7 @@ function computeReturnFeeBreakdown(
     throw new Error('Select at least one product quantity to return.');
   }
 
-  returnedWeightKg = Math.round(returnedWeightKg * 100) / 100;
+  returnedWeightKg = Math.round(returnedWeightKg * 1000) / 1000;
   returnedSubtotal = Math.round(returnedSubtotal * 100) / 100;
 
   let matched = CANONICAL_RETURN_TIERS[3];
@@ -273,6 +289,7 @@ app.post('/api/pricing/calculate', (req, res) => {
       weightKg: Number(it?.weightKg),
       quantity: Number(it?.quantity),
       discountPercent: Number(it?.discountPercent ?? 0),
+      customAmount: it?.customAmount !== undefined ? Number(it.customAmount) : undefined,
     }));
     const result = calculateDeliveryPricing(
       sanitizedItems,

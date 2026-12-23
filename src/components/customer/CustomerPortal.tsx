@@ -74,8 +74,10 @@ import { SearchableLocationSelect } from '../SearchableLocationSelect';
 import { CustomerProfileEditor } from './CustomerProfileEditor';
 import { ShopReviewsSection } from './ShopReviewsSection';
 import { CatalogViewMode, ShopProductGrid } from './ShopProductGrid';
+import { CustomAmountModal } from './CustomAmountModal';
 import { RiderReviewModal } from './RiderReviewModal';
 import { RiderProfileModal } from './RiderProfileModal';
+import { calculateAmountPurchase } from '../../lib/units';
 
 interface CustomerPortalProps {
   lang: AppLang;
@@ -163,6 +165,8 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   } | null>(null);
   const [shopCategoryFilter, setShopCategoryFilter] = useState('All');
   const [shopSearchTerm, setShopSearchTerm] = useState('');
+  const [customAmountProduct, setCustomAmountProduct] = useState<Product | null>(null);
+  const [closedShopNoticeCat, setClosedShopNoticeCat] = useState<string | null>(null);
 
   const leafLocationId = selectedLocation.neighborhoodId;
   const locationLabel = useMemo(
@@ -539,14 +543,76 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     notify(`${lang === 'bn' ? product.nameBn || product.name : product.name} added to cart`, 'success');
   };
 
+  const addCustomAmountToCart = ({
+    product,
+    quantity,
+    customAmount,
+    measureLabel,
+  }: {
+    product: Product;
+    quantity: number;
+    customAmount: number;
+    measureLabel: string;
+  }) => {
+    const shop = locationShops.find((s) => s.shopId === product.shopId);
+    if (!shop) return;
+    if (!settings.multiShopCheckoutEnabled && cart.length > 0 && cart[0].shop.shopId !== shop.shopId) {
+      notify(
+        lang === 'bn'
+          ? 'সিঙ্গেল-শপ চেকআউট মোড চালু রয়েছে। আগে কার্ট খালি করুন।'
+          : 'Single-shop checkout mode is active. Clear your cart to order from another shop.',
+        'error'
+      );
+      return;
+    }
+    setCart((prev) => {
+      const idx = prev.findIndex((c) => c.product.productId === product.productId);
+      const nextItem: CartItem = { product, shop, quantity, customAmount, measureLabel };
+      if (idx >= 0) {
+        const copy = [...prev];
+        copy[idx] = nextItem;
+        return copy;
+      }
+      return [...prev, nextItem];
+    });
+    notify(
+      lang === 'bn'
+        ? `${product.nameBn || product.name} (${measureLabel} · ${formatBDT(customAmount)}) কার্টে যোগ হয়েছে`
+        : `${product.name} (${measureLabel} · ${formatBDT(customAmount)}) added to cart`,
+      'success'
+    );
+  };
+
+  const adjustCartCustomAmount = (productId: string, deltaBDT: number) => {
+    setCart((prev) =>
+      prev
+        .map((c) => {
+          if (c.product.productId !== productId || !c.customAmount) return c;
+          const nextAmount = Math.round((c.customAmount + deltaBDT) * 100) / 100;
+          if (nextAmount <= 0) return { ...c, quantity: 0, customAmount: 0 };
+          const calc = calculateAmountPurchase(c.product, nextAmount, lang);
+          if (calc.quantity > c.product.stock) return c;
+          return {
+            ...c,
+            quantity: calc.quantity,
+            customAmount: calc.amountBDT,
+            measureLabel: calc.measureLabel,
+          };
+        })
+        .filter((c) => c.quantity > 0)
+    );
+  };
+
   const updateCartQty = (productId: string, delta: number) => {
     setCart((prev) =>
       prev
-        .map((c) =>
-          c.product.productId === productId
-            ? { ...c, quantity: Math.min(c.product.stock, c.quantity + delta) }
-            : c
-        )
+        .map((c) => {
+          if (c.product.productId !== productId) return c;
+          if (c.customAmount) {
+            return delta < 0 ? { ...c, quantity: 0 } : c;
+          }
+          return { ...c, quantity: Math.min(c.product.stock, c.quantity + delta) };
+        })
         .filter((c) => c.quantity > 0)
     );
   };
@@ -686,6 +752,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           customerId: user.uid,
           shopId: liveShop.shopId,
           shopName: liveShop.nameBn || liveShop.name,
+          shopCategory: liveShop.category || '',
           shopAddress: liveShop.address,
           districtId: liveShop.districtId || selectedLocation.districtId,
           upazilaId: liveShop.upazilaId || selectedLocation.upazilaId,
@@ -705,8 +772,11 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
             price: c.product.price,
             discountPercent: c.product.discountPercent,
             unit: c.product.unit,
+            ...(c.product.unitType ? { unitType: c.product.unitType } : {}),
             weightKg: c.product.weightKg,
             quantity: c.quantity,
+            ...(c.customAmount && c.customAmount > 0 ? { customAmount: c.customAmount } : {}),
+            ...(c.measureLabel ? { measureLabel: c.measureLabel } : {}),
             // Avoid copying large base64 data URIs into order documents (prevents 1 MiB Firestore limit)
             imageUrl: c.product.imageUrl?.startsWith('data:') ? '' : c.product.imageUrl || '',
           })),
@@ -1319,6 +1389,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                   viewMode={viewMode}
                   onAddToCart={addToCart}
                   onUpdateCartQty={updateCartQty}
+                  onOpenCustomAmount={(prod) => setCustomAmountProduct(prod)}
                 />
               </section>
 
@@ -1384,6 +1455,26 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                   </div>
                 )}
               </div>
+
+              {closedShopNoticeCat && shopCategoryFilter === closedShopNoticeCat && (
+                <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900">
+                  <p>
+                    {lang === 'bn'
+                      ? `শুধুমাত্র "${formatCategoryLabel(closedShopNoticeCat)}" ক্যাটাগরির খোলা দোকানগুলো দেখানো হচ্ছে।`
+                      : `Showing alternative shops in "${formatCategoryLabel(closedShopNoticeCat)}".`}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClosedShopNoticeCat(null);
+                      setShopCategoryFilter('All');
+                    }}
+                    className="font-semibold text-emerald-800 hover:underline cursor-pointer"
+                  >
+                    {lang === 'bn' ? 'সব ক্যাটাগরি দেখুন' : 'Show all categories'}
+                  </button>
+                </div>
+              )}
 
               {shopsGroupedByCategory.length === 0 ? (
                 <div className="border border-dashed border-slate-200 rounded-xl p-12 text-center text-sm text-slate-500">
@@ -1539,19 +1630,35 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                       <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                         <p className="leading-relaxed">{ord.cancelReason}</p>
                         {(ord.cancelReason.includes('দোকান বন্ধ') ||
-                          ord.cancelReason.toLowerCase().includes('shop closed')) && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedShop(null);
-                              setActiveTab('browse');
-                            }}
-                            className="inline-flex items-center justify-center gap-1 px-3 py-1.5 bg-red-700 text-white font-semibold rounded-md hover:bg-red-800 whitespace-nowrap shrink-0 cursor-pointer"
-                          >
-                            <Store className="w-3.5 h-3.5" />
-                            {lang === 'bn' ? 'অন্য দোকান দেখুন' : 'Browse Other Shops'}
-                          </button>
-                        )}
+                          ord.cancelReason.toLowerCase().includes('shop closed')) && (() => {
+                          const targetCat =
+                            ord.shopCategory ||
+                            shops.find((s) => s.shopId === ord.shopId)?.category ||
+                            'All';
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedShop(null);
+                                setShopSearchTerm('');
+                                setShopCategoryFilter(targetCat);
+                                setClosedShopNoticeCat(targetCat !== 'All' ? targetCat : null);
+                                setActiveTab('browse');
+                                window.scrollTo({ top: 0, behavior: 'smooth' });
+                              }}
+                              className="inline-flex items-center justify-center gap-1 px-3 py-1.5 bg-red-700 text-white font-semibold rounded-md hover:bg-red-800 whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <Store className="w-3.5 h-3.5" />
+                              {targetCat !== 'All'
+                                ? lang === 'bn'
+                                  ? `অন্য ${formatCategoryLabel(targetCat)} দেখুন`
+                                  : `Other ${formatCategoryLabel(targetCat)}`
+                                : lang === 'bn'
+                                  ? 'অন্য দোকান দেখুন'
+                                  : 'Browse Other Shops'}
+                            </button>
+                          );
+                        })()}
                       </div>
                     )}
 
@@ -1561,7 +1668,10 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                         <ul className="text-xs text-slate-700 space-y-0.5">
                           {ord.items.map((it) => (
                             <li key={it.productId}>
-                              {lang === 'bn' ? it.nameBn || it.name : it.name} × {it.quantity} ({formatKg(it.weightKg * it.quantity)})
+                              {lang === 'bn' ? it.nameBn || it.name : it.name}{' '}
+                              {it.measureLabel
+                                ? `· ${it.measureLabel}${it.customAmount ? ` (${formatBDT(it.customAmount)})` : ''}`
+                                : `× ${it.quantity} (${formatKg(it.weightKg * it.quantity)})`}
                             </li>
                           ))}
                         </ul>
@@ -1768,7 +1878,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
               <h3 className="text-base font-semibold text-slate-900 flex items-center gap-2">
                 <ShoppingBag className="w-4 h-4 text-emerald-700" />
-                {t.cart} ({cart.reduce((s, c) => s + c.quantity, 0)})
+                {t.cart} ({cart.length})
               </h3>
               <button
                 type="button"
@@ -1823,6 +1933,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                       </div>
                       {group.items.map((item) => {
                         const flagged = invalidCartProductIds.has(item.product.productId);
+                        const isCustomAmt = Boolean(item.customAmount && item.customAmount > 0);
                         return (
                           <div key={item.product.productId} className="flex items-center justify-between gap-3">
                             <div className="min-w-0 flex-1">
@@ -1830,7 +1941,9 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                                 {lang === 'bn' ? item.product.nameBn || item.product.name : item.product.name}
                               </p>
                               <p className="text-xs text-slate-500 font-mono tabular-nums">
-                                {formatBDT(item.product.price * (1 - (item.product.discountPercent || 0) / 100))} · {formatKg(item.product.weightKg * item.quantity)}
+                                {isCustomAmt
+                                  ? `${formatBDT(item.customAmount!)} · ${item.measureLabel || formatKg(item.product.weightKg * item.quantity)}`
+                                  : `${formatBDT(item.product.price * (1 - (item.product.discountPercent || 0) / 100))} · ${formatKg(item.product.weightKg * item.quantity)}`}
                               </p>
                               {flagged && (
                                 <p className="text-[10px] text-red-700 font-medium">
@@ -1838,24 +1951,60 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                                 </p>
                               )}
                             </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => updateCartQty(item.product.productId, -1)}
-                                className="w-7 h-7 border border-slate-300 rounded flex items-center justify-center hover:bg-slate-100 cursor-pointer"
-                              >
-                                {item.quantity === 1 ? <Trash2 className="w-3.5 h-3.5 text-red-600" /> : <Minus className="w-3.5 h-3.5" />}
-                              </button>
-                              <span className="w-6 text-center text-sm font-mono tabular-nums">{item.quantity}</span>
-                              <button
-                                type="button"
-                                disabled={flagged}
-                                onClick={() => updateCartQty(item.product.productId, 1)}
-                                className="w-7 h-7 border border-slate-300 rounded flex items-center justify-center hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
-                              >
-                                <Plus className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
+                            {isCustomAmt ? (
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => adjustCartCustomAmount(item.product.productId, -10)}
+                                  className="px-1.5 h-7 border border-slate-300 rounded text-[10px] font-mono font-semibold hover:bg-slate-100 cursor-pointer"
+                                  title="৳10 কমান"
+                                >
+                                  -10
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setCustomAmountProduct(item.product)}
+                                  className="px-2 h-7 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded text-[11px] font-mono font-bold cursor-pointer"
+                                >
+                                  {formatBDT(item.customAmount!)}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={flagged}
+                                  onClick={() => adjustCartCustomAmount(item.product.productId, 10)}
+                                  className="px-1.5 h-7 border border-slate-300 rounded text-[10px] font-mono font-semibold hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                                  title="৳10 বাড়ান"
+                                >
+                                  +10
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => updateCartQty(item.product.productId, -1)}
+                                  className="w-7 h-7 border border-red-200 rounded flex items-center justify-center hover:bg-red-50 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5 text-red-600" />
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => updateCartQty(item.product.productId, -1)}
+                                  className="w-7 h-7 border border-slate-300 rounded flex items-center justify-center hover:bg-slate-100 cursor-pointer"
+                                >
+                                  {item.quantity === 1 ? <Trash2 className="w-3.5 h-3.5 text-red-600" /> : <Minus className="w-3.5 h-3.5" />}
+                                </button>
+                                <span className="w-6 text-center text-sm font-mono tabular-nums">{item.quantity}</span>
+                                <button
+                                  type="button"
+                                  disabled={flagged}
+                                  onClick={() => updateCartQty(item.product.productId, 1)}
+                                  className="w-7 h-7 border border-slate-300 rounded flex items-center justify-center hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
                           </div>
                         );
                       })}
@@ -2289,6 +2438,17 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           lang={lang}
           initialTab={profileRiderState.tab}
           onClose={() => setProfileRiderState(null)}
+        />
+      )}
+      {customAmountProduct && (
+        <CustomAmountModal
+          product={customAmountProduct}
+          lang={lang}
+          initialAmount={
+            cart.find((c) => c.product.productId === customAmountProduct.productId)?.customAmount || 20
+          }
+          onClose={() => setCustomAmountProduct(null)}
+          onConfirm={addCustomAmountToCart}
         />
       )}
     </div>

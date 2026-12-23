@@ -199,6 +199,8 @@ service cloud.firestore {
         data.weightKg is number && data.weightKg > 0 && data.weightKg <= 500 &&
         data.stock is number && data.stock >= 0 &&
         data.unit is string && data.unit.size() <= 40 &&
+        (!('unitType' in data) || data.unitType in ['kg', 'gram', 'piece', 'yard', 'meter', 'liter', 'ml', 'dozen', 'packet', 'bottle', 'box', 'bundle', 'custom']) &&
+        (!('allowCustomAmount' in data) || data.allowCustomAmount is bool) &&
         (!('imageUrl' in data) || isSafeImageUrl(data.imageUrl)) &&
         data.isActive is bool;
     }
@@ -238,6 +240,7 @@ service cloud.firestore {
         data.neighborhoodId is string && data.neighborhoodId.size() <= 64 &&
         data.locationId is string && data.locationId.size() <= 64 &&
         data.locationId == data.neighborhoodId &&
+        (!('shopCategory' in data) || (data.shopCategory is string && data.shopCategory.size() <= 60)) &&
         !('deliveryOtp' in data) &&
         !('customerPhone' in data) &&
         !('deliveryAddress' in data) &&

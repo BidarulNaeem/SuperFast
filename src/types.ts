@@ -139,6 +139,21 @@ export interface Shop {
   updatedAt?: unknown;
 }
 
+export type ProductUnitType =
+  | 'kg'
+  | 'gram'
+  | 'piece'
+  | 'yard'
+  | 'meter'
+  | 'liter'
+  | 'ml'
+  | 'dozen'
+  | 'packet'
+  | 'bottle'
+  | 'box'
+  | 'bundle'
+  | 'custom';
+
 export interface Product {
   productId: string;
   shopId: string;
@@ -150,6 +165,8 @@ export interface Product {
   price: number;
   discountPercent: number;
   unit: string;
+  unitType?: ProductUnitType;
+  allowCustomAmount?: boolean;
   weightKg: number;
   stock: number;
   imageUrl: string;
@@ -201,8 +218,11 @@ export interface OrderItem {
   price: number;
   discountPercent: number;
   unit: string;
+  unitType?: ProductUnitType;
   weightKg: number;
   quantity: number;
+  customAmount?: number;
+  measureLabel?: string;
   imageUrl: string;
 }
 
@@ -216,6 +236,7 @@ export interface Order {
   customerId: string;
   shopId: string;
   shopName: string;
+  shopCategory?: string;
   shopAddress: string;
   districtId: string;
   upazilaId: string;
@@ -447,4 +468,6 @@ export interface CartItem {
   product: Product;
   shop: Shop;
   quantity: number;
+  customAmount?: number;
+  measureLabel?: string;
 }

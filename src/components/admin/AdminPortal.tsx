@@ -119,6 +119,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const { notify } = useToast();
 
   const [section, setSection] = useState<AdminSection>('overview');
+  const [productShopFilter, setProductShopFilter] = useState<string>('all');
   const [adminLocations, setAdminLocations] = useState<LocationNode[]>(locations);
   const [adminCategories, setAdminCategories] = useState<Category[]>(categories);
   const [adminShops, setAdminShops] = useState<Shop[]>(shops);
@@ -868,6 +869,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             shops={adminShops}
             products={adminProducts}
             onAudit={recordAudit}
+            productShopFilter={productShopFilter}
+            onChangeProductShopFilter={setProductShopFilter}
+            onOpenShopProducts={(shopId) => {
+              setProductShopFilter(shopId);
+              setSection('products');
+            }}
           />
         )}
 

@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { Minus, Plus, ShoppingCart } from 'lucide-react';
 import { AppLang, CartItem, Product, Shop } from '../../types';
 import { COPY, formatBDT, formatKg } from '../../lib/i18n';
+import { productSupportsCustomAmount } from '../../lib/units';
 import { SafeImage } from '../SafeImage';
 
 export type CatalogViewMode = 'grid' | 'list';
@@ -16,6 +17,7 @@ interface ShopProductGridProps {
   viewMode: CatalogViewMode;
   onAddToCart: (product: Product) => void;
   onUpdateCartQty: (productId: string, delta: number) => void;
+  onOpenCustomAmount?: (product: Product) => void;
 }
 
 export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
@@ -28,8 +30,17 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
   viewMode,
   onAddToCart,
   onUpdateCartQty,
+  onOpenCustomAmount,
 }) => {
   const t = COPY[lang];
+
+  const cartItemByProductId = useMemo(() => {
+    const map: Record<string, CartItem> = {};
+    for (const item of cart) {
+      map[item.product.productId] = item;
+    }
+    return map;
+  }, [cart]);
 
   const qtyByProductId = useMemo(() => {
     const map: Record<string, number> = {};
@@ -72,6 +83,18 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
     }
 
     if (qtyInCart > 0) {
+      const existingItem = cartItemByProductId[product.productId];
+      if (existingItem?.customAmount && onOpenCustomAmount) {
+        return (
+          <button
+            type="button"
+            onClick={() => onOpenCustomAmount(product)}
+            className="px-2.5 py-1.5 border border-emerald-700/40 bg-emerald-50 text-emerald-900 text-[11px] font-bold rounded-lg hover:bg-emerald-100 whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
+          >
+            {formatBDT(existingItem.customAmount)}
+          </button>
+        );
+      }
       return (
         <div
           className="inline-flex items-center border border-emerald-700/30 bg-emerald-50 rounded-lg overflow-hidden shrink-0"
@@ -87,7 +110,7 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
             <Minus className="w-3.5 h-3.5" />
           </button>
           <span className="w-6 text-center text-xs font-mono font-bold text-emerald-900 tabular-nums">
-            {qtyInCart}
+            {Number.isInteger(qtyInCart) ? qtyInCart : qtyInCart.toFixed(2)}
           </span>
           <button
             type="button"
@@ -102,17 +125,31 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
       );
     }
 
+    const canBuyByAmount = Boolean(onOpenCustomAmount && productSupportsCustomAmount(product));
+
     return (
-      <button
-        type="button"
-        onClick={() => onAddToCart(product)}
-        className={`inline-flex items-center gap-1 bg-emerald-700 text-white text-xs font-semibold rounded-lg hover:bg-emerald-800 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-          compact ? 'px-3 py-1.5' : 'px-3 py-1.5'
-        }`}
-      >
-        <ShoppingCart className="w-3.5 h-3.5" />
-        <span>{lang === 'bn' ? 'যোগ করুন' : 'Add'}</span>
-      </button>
+      <div className="flex items-center gap-1.5 shrink-0">
+        {canBuyByAmount && (
+          <button
+            type="button"
+            onClick={() => onOpenCustomAmount?.(product)}
+            title={lang === 'bn' ? 'টাকা দিয়ে পরিমাণ নির্ধারণ করুন' : 'Buy by custom BDT amount'}
+            className="px-2 py-1.5 border border-emerald-700/40 bg-emerald-50 text-emerald-800 text-[11px] font-bold rounded-lg hover:bg-emerald-100 whitespace-nowrap cursor-pointer transition-colors"
+          >
+            {lang === 'bn' ? '৳ দিয়ে' : 'By ৳'}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => onAddToCart(product)}
+          className={`inline-flex items-center gap-1 bg-emerald-700 text-white text-xs font-semibold rounded-lg hover:bg-emerald-800 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+            compact ? 'px-2.5 py-1.5' : 'px-3 py-1.5'
+          }`}
+        >
+          <ShoppingCart className="w-3.5 h-3.5" />
+          <span>{lang === 'bn' ? 'যোগ' : 'Add'}</span>
+        </button>
+      </div>
     );
   };
 
@@ -178,7 +215,7 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
               : t.outOfStock}
           </p>
 
-          <div className="mt-auto pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+          <div className="mt-auto pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0">
               <p className="font-mono text-sm sm:text-[15px] font-bold text-slate-900 tabular-nums leading-tight">
                 {formatBDT(discountedPrice)}

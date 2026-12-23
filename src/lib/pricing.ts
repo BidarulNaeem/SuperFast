@@ -72,6 +72,7 @@ export async function calculateOrderPricingServer(
       weightKg: c.product.weightKg,
       quantity: c.quantity,
       discountPercent: c.product.discountPercent || 0,
+      ...(c.customAmount && c.customAmount > 0 ? { customAmount: c.customAmount } : {}),
     })),
     weightTiers: settings.weightTiers,
     statutoryTaxPercent: settings.statutoryTaxPercent,
@@ -101,12 +102,16 @@ export function calculatePricingLocalFallback(
   let subtotal = 0;
   let totalWeightKg = 0;
   for (const item of items) {
-    const eff = item.product.price * (1 - (item.product.discountPercent || 0) / 100);
-    subtotal += eff * item.quantity;
+    if (item.customAmount && item.customAmount > 0 && item.quantity > 0) {
+      subtotal += item.customAmount;
+    } else {
+      const eff = item.product.price * (1 - (item.product.discountPercent || 0) / 100);
+      subtotal += eff * item.quantity;
+    }
     totalWeightKg += item.product.weightKg * item.quantity;
   }
   subtotal = Math.round(subtotal * 100) / 100;
-  totalWeightKg = Math.round(totalWeightKg * 100) / 100;
+  totalWeightKg = Math.round(totalWeightKg * 1000) / 1000;
   const matched = matchWeightTier(totalWeightKg, tiers);
   const statutoryTax = Math.round((subtotal + matched.platformFee) * (statutoryTaxPercent / 100) * 100) / 100;
   const finalAmount = Math.round((subtotal + matched.customerCharge + statutoryTax) * 100) / 100;
