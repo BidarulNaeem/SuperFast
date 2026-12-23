@@ -119,6 +119,8 @@ service cloud.firestore {
     function isValidCategory(data) {
       return data.categoryId is string && data.categoryId.size() <= 64 &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        (!('nameBn' in data) || (data.nameBn is string && data.nameBn.size() <= 80)) &&
+        (!('scope' in data) || data.scope in ['shop', 'product', 'both']) &&
         data.isActive is bool;
     }
 
@@ -159,6 +161,34 @@ service cloud.firestore {
         data.comment is string && data.comment.size() <= 600;
     }
 
+    function isValidRiderDeliveryHistory(data) {
+      return data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 128 &&
+        data.riderId is string && data.riderId.size() >= 1 && data.riderId.size() <= 128 &&
+        data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 120 &&
+        data.locationLabel is string && data.locationLabel.size() <= 200 &&
+        data.itemCount is number && data.itemCount >= 1 && data.itemCount <= 500 &&
+        data.totalWeightKg is number && data.totalWeightKg >= 0 &&
+        data.finalAmount is number && data.finalAmount >= 0 &&
+        data.deliveredAtMs is number && data.deliveredAtMs > 0 &&
+        !('customerPhone' in data) &&
+        !('deliveryAddress' in data) &&
+        !('customerName' in data);
+    }
+
+    function isValidRiderReport(data) {
+      return data.reportId is string && data.reportId.size() >= 1 && data.reportId.size() <= 128 &&
+        data.riderId is string && data.riderId.size() >= 1 && data.riderId.size() <= 128 &&
+        data.riderName is string && data.riderName.size() >= 1 && data.riderName.size() <= 120 &&
+        (!('orderId' in data) || (data.orderId is string && data.orderId.size() <= 128)) &&
+        data.customerId is string && data.customerId.size() >= 1 && data.customerId.size() <= 128 &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120 &&
+        (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 30)) &&
+        data.reason in ['late_delivery', 'rude_behavior', 'wrong_or_damaged', 'overcharging', 'unsafe_driving', 'other'] &&
+        data.details is string && data.details.size() >= 5 && data.details.size() <= 800 &&
+        data.status in ['Open', 'Reviewed', 'Resolved', 'Dismissed'] &&
+        (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 500));
+    }
+
     function isValidProduct(data) {
       return data.productId is string && data.productId.size() <= 128 &&
         data.shopId is string && data.shopId.size() <= 128 &&
@@ -188,6 +218,11 @@ service cloud.firestore {
     function isValidPublicRider(data) {
       return data.riderId is string && data.riderId.size() <= 128 &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 30)) &&
+        (!('vehicleType' in data) || data.vehicleType in ['bicycle', 'motorbike', 'van', 'ebike']) &&
+        (!('ratingAvg' in data) || (data.ratingAvg is number && data.ratingAvg >= 0 && data.ratingAvg <= 5)) &&
+        (!('ratingCount' in data) || (data.ratingCount is number && data.ratingCount >= 0)) &&
+        (!('completedDeliveries' in data) || (data.completedDeliveries is number && data.completedDeliveries >= 0)) &&
         data.assignedLocationIds is list && data.assignedLocationIds.size() >= 1 && data.assignedLocationIds.size() <= 20 &&
         data.approvalStatus in ['approved', 'suspended'] &&
         data.isOnline is bool;
@@ -506,16 +541,7 @@ service cloud.firestore {
 
     // ─── /riderReviews (Customer ratings & comments on riders after delivery) ─
     match /riderReviews/{reviewId} {
-      allow get: if isValidId(reviewId) && isSignedIn() && (
-        existing().customerId == request.auth.uid ||
-        existing().riderId == request.auth.uid ||
-        isAdmin()
-      );
-      allow list: if isSignedIn() && (
-        existing().customerId == request.auth.uid ||
-        existing().riderId == request.auth.uid ||
-        isAdmin()
-      );
+      allow get, list: if isSignedIn();
       allow create: if isValidId(reviewId) && isSignedIn() &&
         isValidRiderReview(incoming()) &&
         incoming().reviewId == reviewId &&
@@ -539,7 +565,41 @@ service cloud.firestore {
       );
     }
 
-    // ─── /publicRiders (Non-PII dispatch directory synced by Admin) ──────
+    // ─── /riderDeliveryHistory (Non-PII completed delivery summaries for rider profiles) ─
+    match /riderDeliveryHistory/{orderId} {
+      allow get, list: if isSignedIn();
+      allow create: if isValidId(orderId) && isSignedIn() &&
+        isValidRiderDeliveryHistory(incoming()) &&
+        incoming().orderId == orderId && (
+          isAdmin() ||
+          (
+            incoming().riderId == request.auth.uid &&
+            existsAfter(/databases/$(database)/documents/orders/$(orderId)) &&
+            getAfter(/databases/$(database)/documents/orders/$(orderId)).data.riderId == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/orders/$(orderId)).data.status == 'Delivered'
+          )
+        );
+      allow update, delete: if isValidId(orderId) && isAdmin();
+    }
+
+    // ─── /riderReports (Customer reports against riders; Admin review queue) ─
+    match /riderReports/{reportId} {
+      allow get: if isValidId(reportId) && isSignedIn() && (
+        existing().customerId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().customerId == request.auth.uid || isAdmin()
+      );
+      allow create: if isValidId(reportId) && isSignedIn() &&
+        isValidRiderReport(incoming()) &&
+        incoming().reportId == reportId &&
+        incoming().customerId == request.auth.uid &&
+        incoming().status == 'Open';
+      allow update: if isValidId(reportId) && isAdmin() && isValidRiderReport(incoming());
+      allow delete: if isValidId(reportId) && isAdmin();
+    }
+
+    // ─── /publicRiders (Public rider dispatch & profile summary synced by Admin) ─
     match /publicRiders/{riderId} {
       allow get: if isValidId(riderId);
       allow list: if true;
@@ -554,7 +614,7 @@ service cloud.firestore {
           incoming().displayName == existing().displayName &&
           incoming().assignedLocationIds == existing().assignedLocationIds &&
           incoming().approvalStatus == existing().approvalStatus &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['isOnline', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['isOnline', 'phone', 'vehicleType', 'completedDeliveries', 'updatedAt'])
         )
       );
       allow delete: if isValidId(riderId) && isAdmin();

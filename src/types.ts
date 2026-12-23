@@ -100,10 +100,13 @@ export interface UserProfile {
   updatedAt?: unknown;
 }
 
+export type CategoryScope = 'shop' | 'product' | 'both';
+
 export interface Category {
   categoryId: string;
   name: string;
   nameBn: string;
+  scope?: CategoryScope;
   isActive: boolean;
   updatedAt?: unknown;
 }
@@ -176,10 +179,15 @@ export interface DeliveryPersonnel {
   updatedAt?: unknown;
 }
 
-/** Non-PII rider dispatch directory synced by Admin so customers can notify eligible riders safely. */
+/** Non-PII rider dispatch & public profile record synced by Admin so customers can inspect rider stats safely. */
 export interface PublicRiderDispatch {
   riderId: string;
   displayName: string;
+  phone?: string;
+  vehicleType?: VehicleType;
+  ratingAvg?: number;
+  ratingCount?: number;
+  completedDeliveries?: number;
   assignedLocationIds: string[];
   approvalStatus: 'approved' | 'suspended';
   isOnline: boolean;
@@ -393,6 +401,45 @@ export interface RiderReview {
   rating: number;
   comment: string;
   createdAt?: unknown;
+}
+
+/** Non-PII completed delivery summary visible to signed-in customers viewing a rider's profile. */
+export interface RiderDeliveryHistory {
+  orderId: string;
+  riderId: string;
+  shopName: string;
+  locationLabel: string;
+  itemCount: number;
+  totalWeightKg: number;
+  finalAmount: number;
+  deliveredAt?: unknown;
+  deliveredAtMs: number;
+}
+
+export type RiderReportReason =
+  | 'late_delivery'
+  | 'rude_behavior'
+  | 'wrong_or_damaged'
+  | 'overcharging'
+  | 'unsafe_driving'
+  | 'other';
+
+export type RiderReportStatus = 'Open' | 'Reviewed' | 'Resolved' | 'Dismissed';
+
+export interface RiderReport {
+  reportId: string;
+  riderId: string;
+  riderName: string;
+  orderId?: string;
+  customerId: string;
+  customerName: string;
+  customerPhone?: string;
+  reason: RiderReportReason;
+  details: string;
+  status: RiderReportStatus;
+  adminNote?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
 }
 
 export interface CartItem {

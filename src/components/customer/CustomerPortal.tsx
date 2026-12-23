@@ -17,6 +17,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Clock,
+  Flag,
   LayoutGrid,
   List,
   Lock,
@@ -31,11 +32,13 @@ import {
   Store,
   Trash2,
   User as UserIcon,
+  UserCheck,
   X,
 } from 'lucide-react';
 import {
   AppLang,
   CartItem,
+  Category,
   CustomerPrivatePhoto,
   FaultType,
   LocationNode,
@@ -72,10 +75,12 @@ import { CustomerProfileEditor } from './CustomerProfileEditor';
 import { ShopReviewsSection } from './ShopReviewsSection';
 import { CatalogViewMode, ShopProductGrid } from './ShopProductGrid';
 import { RiderReviewModal } from './RiderReviewModal';
+import { RiderProfileModal } from './RiderProfileModal';
 
 interface CustomerPortalProps {
   lang: AppLang;
   locations: LocationNode[];
+  categories?: Category[];
   selectedLocation: SelectedLocationChain;
   shops: Shop[];
   products: Product[];
@@ -94,6 +99,7 @@ interface CustomerPortalProps {
 export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   lang,
   locations,
+  categories = [],
   selectedLocation,
   shops,
   products,
@@ -151,6 +157,10 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const [shopReviews, setShopReviews] = useState<ShopReview[]>([]);
   const [riderReviewsByOrder, setRiderReviewsByOrder] = useState<Record<string, RiderReview>>({});
   const [reviewRiderOrder, setReviewRiderOrder] = useState<Order | null>(null);
+  const [profileRiderState, setProfileRiderState] = useState<{
+    order: Order;
+    tab: 'history' | 'reviews' | 'report';
+  } | null>(null);
   const [shopCategoryFilter, setShopCategoryFilter] = useState('All');
   const [shopSearchTerm, setShopSearchTerm] = useState('');
 
@@ -284,6 +294,18 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
   const locationShopIds = useMemo(() => new Set(locationShops.map((s) => s.shopId)), [locationShops]);
 
+  const categoryLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    categories.forEach((c) => {
+      if (c.name) {
+        map.set(c.name, lang === 'bn' ? c.nameBn || c.name : c.name);
+      }
+    });
+    return map;
+  }, [categories, lang]);
+
+  const formatCategoryLabel = (cat: string) => categoryLabelMap.get(cat) || cat;
+
   const shopCategories = useMemo(() => {
     const set = new Set<string>();
     locationShops.forEach((s) => {
@@ -329,7 +351,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     [products, leafLocationId, locationShopIds]
   );
 
-  const categories = useMemo(() => {
+  const productCategoryList = useMemo(() => {
     const source = selectedShop
       ? locationProducts.filter((p) => p.shopId === selectedShop.shopId)
       : locationProducts;
@@ -1257,7 +1279,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                   </div>
 
                   <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-2 border-t border-slate-200/80">
-                    {categories.map((cat) => {
+                    {productCategoryList.map((cat) => {
                       const source = locationProducts.filter((p) => p.shopId === selectedShop.shopId);
                       const catCount =
                         cat === 'All' ? source.length : source.filter((p) => p.category === cat).length;
@@ -1272,7 +1294,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                               : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
                           }`}
                         >
-                          {cat === 'All' ? t.allCategories : cat}
+                          {cat === 'All' ? t.allCategories : formatCategoryLabel(cat)}
                           <span
                             className={`ml-1.5 tabular-nums ${
                               selectedCategory === cat ? 'text-emerald-100' : 'text-slate-400'
@@ -1347,7 +1369,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                               : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
                           }`}
                         >
-                          {cat === 'All' ? (lang === 'bn' ? 'সব দোকান' : 'All shops') : cat}
+                          {cat === 'All' ? (lang === 'bn' ? 'সব দোকান' : 'All shops') : formatCategoryLabel(cat)}
                           <span
                             className={`ml-1.5 tabular-nums ${
                               shopCategoryFilter === cat ? 'text-emerald-100' : 'text-slate-400'
@@ -1369,19 +1391,19 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                     : 'No active shops match your current filter in this location.'}
                 </div>
               ) : (
-                <div className="space-y-9">
+                <div className="space-y-8">
                   {shopsGroupedByCategory.map(({ category, items }) => (
-                    <div key={category} className="space-y-4">
+                    <div key={category} className="space-y-3 sm:space-y-4">
                       <div className="flex items-baseline justify-between gap-3 pb-2 border-b border-slate-200">
-                        <h3 className="font-display text-lg font-bold text-slate-900">
-                          {category}
+                        <h3 className="font-display text-base sm:text-lg font-bold text-slate-900">
+                          {formatCategoryLabel(category)}
                         </h3>
                         <span className="text-xs text-slate-500 tabular-nums">
                           {lang === 'bn' ? `${items.length} টি দোকান` : `${items.length} shop${items.length === 1 ? '' : 's'}`}
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+                      <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-5">
                         {items.map((shop) => {
                           const stats = reviewStatsByShop[shop.shopId];
                           const displayRating = stats ? stats.avg.toFixed(1) : shop.rating.toFixed(1);
@@ -1397,7 +1419,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                                 setSelectedCategory('All');
                                 setSearchTerm('');
                               }}
-                              className="text-left group border border-slate-200 rounded-xl overflow-hidden bg-white hover:border-emerald-600/60 hover:shadow-sm transition-all cursor-pointer flex flex-col"
+                              className="text-left group border border-slate-200 rounded-xl overflow-hidden bg-white hover:border-emerald-600/60 hover:shadow-sm transition-all cursor-pointer flex flex-col min-w-0"
                             >
                               <div className="aspect-[4/3] overflow-hidden bg-slate-100 border-b border-slate-100">
                                 <SafeImage
@@ -1406,49 +1428,49 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                                   className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
                                 />
                               </div>
-                              <div className="p-4 flex-1 flex flex-col">
-                                <p className="text-[11px] text-slate-500 flex flex-wrap items-center gap-1">
-                                  <span>{shop.etaMinutes} min</span>
+                              <div className="p-2.5 sm:p-4 flex-1 flex flex-col min-w-0">
+                                <p className="text-[10px] sm:text-[11px] text-slate-500 flex flex-wrap items-center gap-x-1 gap-y-0.5 leading-tight">
+                                  <span>{shop.etaMinutes}m</span>
                                   <span>·</span>
                                   <span className="inline-flex items-center gap-0.5 tabular-nums text-slate-700 font-medium">
-                                    <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                                    <Star className="w-2.5 h-2.5 sm:w-3 sm:h-3 fill-amber-400 text-amber-400 shrink-0" />
                                     {displayRating}
                                     {displayCount > 0 && (
                                       <span className="text-slate-400 font-normal">({displayCount})</span>
                                     )}
                                   </span>
-                                  <span>·</span>
-                                  <span className="tabular-nums">
+                                  <span className="hidden sm:inline">·</span>
+                                  <span className="tabular-nums hidden sm:inline">
                                     {lang === 'bn' ? `${prodCount} পণ্য` : `${prodCount} items`}
                                   </span>
                                 </p>
-                                <h4 className="text-base font-bold text-slate-900 truncate mt-1">
+                                <h4 className="text-sm sm:text-base font-bold text-slate-900 truncate mt-1">
                                   {primaryName}
                                 </h4>
-                                <p className="text-xs text-slate-500 mt-0.5 truncate">{shop.address}</p>
+                                <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 truncate">{shop.address}</p>
 
                                 {(shop.ownerName || shop.phone) && (
-                                  <div className="mt-2.5 pt-2.5 border-t border-slate-100 space-y-1 text-xs text-slate-600">
+                                  <div className="mt-2 pt-2 border-t border-slate-100 space-y-0.5 sm:space-y-1 text-[11px] sm:text-xs text-slate-600">
                                     {shop.ownerName && (
-                                      <p className="flex items-center gap-1.5 truncate">
-                                        <UserIcon className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                                      <p className="flex items-center gap-1 sm:gap-1.5 truncate">
+                                        <UserIcon className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-emerald-700 shrink-0" />
                                         <span className="truncate font-medium text-slate-800">
                                           {shop.ownerName}
                                         </span>
                                       </p>
                                     )}
                                     {shop.phone && (
-                                      <p className="flex items-center gap-1.5 truncate tabular-nums">
-                                        <Phone className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                                        <span className="font-medium text-slate-800">{shop.phone}</span>
+                                      <p className="flex items-center gap-1 sm:gap-1.5 truncate tabular-nums">
+                                        <Phone className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-emerald-700 shrink-0" />
+                                        <span className="truncate font-medium text-slate-800">{shop.phone}</span>
                                       </p>
                                     )}
                                   </div>
                                 )}
 
-                                <div className="mt-auto pt-3 flex items-center justify-between text-xs font-semibold text-emerald-700">
-                                  <span>{lang === 'bn' ? 'দোকান দেখুন' : 'Visit shop'}</span>
-                                  <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+                                <div className="mt-auto pt-2.5 sm:pt-3 flex items-center justify-between text-[11px] sm:text-xs font-semibold text-emerald-700">
+                                  <span className="truncate">{lang === 'bn' ? 'দোকান দেখুন' : 'Visit shop'}</span>
+                                  <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 group-hover:translate-x-0.5 transition-transform" />
                                 </div>
                               </div>
                             </button>
@@ -1537,10 +1559,24 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                       </div>
                       <div>
                         <p className="text-xs text-slate-500">Delivery Rider</p>
-                        <p className="text-slate-800 mt-0.5">
-                          {ord.riderId ? `${ord.riderName} (${ord.riderVehicle})` : (lang === 'bn' ? 'রাইডারের অপেক্ষায়...' : 'Waiting for rider acceptance')}
-                        </p>
-                        {ord.riderPhone && <p className="text-xs font-mono text-slate-600">{ord.riderPhone}</p>}
+                        {ord.riderId ? (
+                          <button
+                            type="button"
+                            onClick={() => setProfileRiderState({ order: ord, tab: 'history' })}
+                            className="text-left group mt-0.5 cursor-pointer"
+                          >
+                            <p className="text-slate-900 font-semibold group-hover:text-emerald-700 group-hover:underline">
+                              {ord.riderName} ({ord.riderVehicle})
+                            </p>
+                            {ord.riderPhone && (
+                              <p className="text-xs font-mono text-slate-600">{ord.riderPhone}</p>
+                            )}
+                          </button>
+                        ) : (
+                          <p className="text-slate-800 mt-0.5">
+                            {lang === 'bn' ? 'রাইডারের অপেক্ষায়...' : 'Waiting for rider acceptance'}
+                          </p>
+                        )}
                         {riderReview && (
                           <div className="mt-2 p-2 rounded-lg bg-amber-50 border border-amber-200 text-xs">
                             <div className="flex items-center gap-0.5">
@@ -1565,6 +1601,26 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
+                      {ord.riderId && (
+                        <button
+                          type="button"
+                          onClick={() => setProfileRiderState({ order: ord, tab: 'history' })}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-100 border border-slate-200 text-slate-800 rounded-lg hover:bg-slate-200/70 cursor-pointer"
+                        >
+                          <UserCheck className="w-3.5 h-3.5 text-emerald-700" />
+                          {lang === 'bn' ? 'রাইডার প্রোফাইল' : 'Rider Profile'}
+                        </button>
+                      )}
+                      {ord.riderId && (
+                        <button
+                          type="button"
+                          onClick={() => setProfileRiderState({ order: ord, tab: 'report' })}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-red-200 text-red-700 rounded-lg hover:bg-red-50 cursor-pointer"
+                        >
+                          <Flag className="w-3.5 h-3.5" />
+                          {lang === 'bn' ? 'রিপোর্ট' : 'Report'}
+                        </button>
+                      )}
                       {chatUnlocked && (
                         <button
                           type="button"
@@ -2203,6 +2259,21 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           existingReview={riderReviewsByOrder[reviewRiderOrder.orderId]}
           lang={lang}
           onClose={() => setReviewRiderOrder(null)}
+        />
+      )}
+
+      {profileRiderState && (
+        <RiderProfileModal
+          riderId={profileRiderState.order.riderId}
+          riderName={profileRiderState.order.riderName}
+          riderPhone={profileRiderState.order.riderPhone}
+          riderVehicle={profileRiderState.order.riderVehicle}
+          sourceOrderId={profileRiderState.order.orderId}
+          publicRider={publicRiders.find((r) => r.riderId === profileRiderState.order.riderId)}
+          customerOrders={orders}
+          lang={lang}
+          initialTab={profileRiderState.tab}
+          onClose={() => setProfileRiderState(null)}
         />
       )}
     </div>

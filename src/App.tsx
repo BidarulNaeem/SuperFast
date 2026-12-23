@@ -396,6 +396,7 @@ function SuperFastShell() {
               <CustomerPortal
                 lang={lang}
                 locations={locations}
+                categories={categories}
                 selectedLocation={selectedLocation}
                 shops={shops}
                 products={products}

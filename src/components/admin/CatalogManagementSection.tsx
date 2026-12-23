@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-import { Package, Plus, Store, Tag, Trash2, Upload } from 'lucide-react';
+import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { Package, Pencil, Plus, Store, Tag, Trash2, Upload } from 'lucide-react';
 import {
   Category,
+  CategoryScope,
   LocationNode,
   Product,
   SelectedLocationChain,
@@ -75,9 +76,35 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
   const [prodDesc, setProdDesc] = useState('');
 
   // Category form state
+  const [editingCatId, setEditingCatId] = useState<string | null>(null);
   const [catId, setCatId] = useState('');
   const [catName, setCatName] = useState('');
   const [catNameBn, setCatNameBn] = useState('');
+  const [catScope, setCatScope] = useState<CategoryScope>('both');
+  const [catFilter, setCatFilter] = useState<'all' | 'shop' | 'product'>('all');
+  const [confirmDeleteCatId, setConfirmDeleteCatId] = useState<string | null>(null);
+
+  const shopCategoryOptions = useMemo(() => {
+    const active = categories.filter(
+      (c) => c.isActive && (!c.scope || c.scope === 'shop' || c.scope === 'both')
+    );
+    return active.length > 0 ? active : categories.filter((c) => !c.scope || c.scope === 'shop' || c.scope === 'both');
+  }, [categories]);
+
+  const productCategoryOptions = useMemo(() => {
+    const active = categories.filter(
+      (c) => c.isActive && (!c.scope || c.scope === 'product' || c.scope === 'both')
+    );
+    return active.length > 0 ? active : categories.filter((c) => !c.scope || c.scope === 'product' || c.scope === 'both');
+  }, [categories]);
+
+  const filteredCategories = useMemo(() => {
+    if (catFilter === 'all') return categories;
+    return categories.filter((c) => {
+      const s: CategoryScope = c.scope || 'both';
+      return s === catFilter || s === 'both';
+    });
+  }, [categories, catFilter]);
 
   const locationMap = useMemo(
     () => new Map(locations.map((l) => [l.locationId, l])),
@@ -251,73 +278,308 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
     }
   };
 
+  const resetCategoryForm = () => {
+    setEditingCatId(null);
+    setCatId('');
+    setCatName('');
+    setCatNameBn('');
+    setCatScope('both');
+  };
+
   const handleSaveCategory = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanId = catId.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '-');
-    if (!cleanId) return;
+    const rawId = editingCatId || catId.trim() || catName.trim();
+    const cleanId = rawId
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 64);
+    const finalId = cleanId || `cat-${Date.now()}`;
+    if (!catName.trim() && !catNameBn.trim()) {
+      notify('ক্যাটাগরির বাংলা বা ইংরেজি নাম দিন।', 'error');
+      return;
+    }
     try {
-      const existingCat = categories.find((c) => c.categoryId === cleanId);
+      const existingCat = categories.find((c) => c.categoryId === finalId);
+      const safeName = (catName.trim() || catNameBn.trim()).slice(0, 80);
+      const safeNameBn = (catNameBn.trim() || catName.trim()).slice(0, 80);
       await setDoc(
-        doc(db, 'categories', cleanId),
+        doc(db, 'categories', finalId),
         {
-          categoryId: cleanId,
-          name: catName.trim().slice(0, 80),
-          nameBn: (catNameBn.trim() || catName.trim()).slice(0, 80),
+          categoryId: finalId,
+          name: safeName,
+          nameBn: safeNameBn,
+          scope: catScope,
           isActive: existingCat ? existingCat.isActive : true,
           updatedAt: serverTimestamp(),
         },
         { merge: true }
       );
-      await onAudit('save_category', `categories/${cleanId}`, `Category ${catName}`);
-      setCatId('');
-      setCatName('');
-      setCatNameBn('');
-      notify('Category saved.', 'success');
+      await onAudit(
+        editingCatId ? 'edit_category' : 'create_category',
+        `categories/${finalId}`,
+        `Category ${safeName} (${catScope})`
+      );
+      resetCategoryForm();
+      notify(
+        editingCatId ? 'ক্যাটাগরি আপডেট করা হয়েছে।' : 'নতুন ক্যাটাগরি তৈরি করা হয়েছে।',
+        'success'
+      );
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `categories/${cleanId}`);
+      handleFirestoreError(err, OperationType.WRITE, `categories/${finalId}`);
+    }
+  };
+
+  const handleDeleteCategory = async (c: Category) => {
+    try {
+      await deleteDoc(doc(db, 'categories', c.categoryId));
+      await onAudit(
+        'delete_category',
+        `categories/${c.categoryId}`,
+        `Deleted category ${c.name} (${c.scope || 'both'})`
+      );
+      if (editingCatId === c.categoryId) resetCategoryForm();
+      setConfirmDeleteCatId(null);
+      notify(`"${c.nameBn || c.name}" ক্যাটাগরি মুছে ফেলা হয়েছে।`, 'info');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `categories/${c.categoryId}`);
     }
   };
 
   if (mode === 'categories') {
+    const scopeLabel = (s?: CategoryScope) => {
+      if (s === 'shop') return 'দোকান (Shop)';
+      if (s === 'product') return 'পণ্য (Product)';
+      return 'দোকান ও পণ্য (Both)';
+    };
+
+    const scopeBadgeClass = (s?: CategoryScope) => {
+      if (s === 'shop') return 'bg-sky-50 text-sky-800 border-sky-200';
+      if (s === 'product') return 'bg-violet-50 text-violet-800 border-violet-200';
+      return 'bg-emerald-50 text-emerald-800 border-emerald-200';
+    };
+
     return (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <form onSubmit={handleSaveCategory} className="lg:col-span-5 border border-slate-200 rounded-xl p-5 bg-white space-y-3 h-fit">
-          <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
-            <Tag className="w-4 h-4 text-emerald-700" />
-            Add / edit category
-          </h2>
-          <input required value={catId} onChange={(e) => setCatId(e.target.value)} placeholder="ID (e.g. groceries)" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
-          <input required value={catName} onChange={(e) => setCatName(e.target.value)} placeholder="Category Name" className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
-          <input value={catNameBn} onChange={(e) => setCatNameBn(e.target.value)} placeholder="বাংলা নাম" className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
-          <button type="submit" className="w-full py-2.5 bg-emerald-700 text-white text-sm font-semibold rounded-lg hover:bg-emerald-800 cursor-pointer">
-            Save Category
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+              <Tag className="w-4 h-4 text-emerald-700" />
+              {editingCatId ? 'ক্যাটাগরি এডিট করুন' : 'নতুন ক্যাটাগরি তৈরি করুন'}
+            </h2>
+            {editingCatId && (
+              <button
+                type="button"
+                onClick={resetCategoryForm}
+                className="text-xs font-medium text-slate-600 hover:underline cursor-pointer"
+              >
+                বাতিল
+              </button>
+            )}
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              ক্যাটাগরির ধরন (Type)
+            </label>
+            <select
+              value={catScope}
+              onChange={(e) => setCatScope(e.target.value as CategoryScope)}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+            >
+              <option value="shop">দোকানের ক্যাটাগরি (Shop Only)</option>
+              <option value="product">পণ্যের ক্যাটাগরি (Product Only)</option>
+              <option value="both">দোকান ও পণ্য উভয়ের জন্য (Both)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              বাংলা নাম *
+            </label>
+            <input
+              required
+              value={catNameBn}
+              onChange={(e) => setCatNameBn(e.target.value)}
+              placeholder="যেমন: মুদি দোকান, কাঁচাবাজার, ফার্মেসি"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              English Name *
+            </label>
+            <input
+              required
+              value={catName}
+              onChange={(e) => {
+                setCatName(e.target.value);
+                if (!editingCatId && !catId) {
+                  // Auto-hint slug only visually; kept clean on submit
+                }
+              }}
+              placeholder="e.g. Groceries, Fresh Produce, Pharmacy"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              ক্যাটাগরি ID (ঐচ্ছিক / Slug)
+            </label>
+            <input
+              value={catId}
+              disabled={Boolean(editingCatId)}
+              onChange={(e) => setCatId(e.target.value)}
+              placeholder="যেমন: groceries (ফাঁকা রাখলে স্বয়ংক্রিয় তৈরি হবে)"
+              className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg disabled:bg-slate-100 disabled:text-slate-500"
+            />
+          </div>
+
+          <button
+            type="submit"
+            className="w-full py-2.5 bg-emerald-700 text-white text-sm font-semibold rounded-lg hover:bg-emerald-800 cursor-pointer"
+          >
+            {editingCatId ? 'পরিবর্তন সংরক্ষণ করুন (Update)' : 'ক্যাটাগরি তৈরি করুন (Save)'}
           </button>
         </form>
-        <div className="lg:col-span-7 border border-slate-200 rounded-xl divide-y divide-slate-100 bg-white">
-          {categories.length === 0 ? (
-            <p className="p-8 text-center text-sm text-slate-500">No categories created yet.</p>
-          ) : (
-            categories.map((c) => (
-              <div key={c.categoryId} className="p-4 flex items-center justify-between text-sm">
-                <div>
-                  <p className="font-semibold text-slate-900">{c.name} ({c.nameBn})</p>
-                  <p className="text-xs font-mono text-slate-500">{c.categoryId}</p>
-                </div>
+
+        <div className="lg:col-span-7 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              {[
+                { id: 'all' as const, label: `সব (${categories.length})` },
+                {
+                  id: 'shop' as const,
+                  label: `দোকান (${categories.filter((c) => !c.scope || c.scope === 'shop' || c.scope === 'both').length})`,
+                },
+                {
+                  id: 'product' as const,
+                  label: `পণ্য (${categories.filter((c) => !c.scope || c.scope === 'product' || c.scope === 'both').length})`,
+                },
+              ].map((tab) => (
                 <button
+                  key={tab.id}
                   type="button"
-                  onClick={() =>
-                    void updateDoc(doc(db, 'categories', c.categoryId), {
-                      isActive: !c.isActive,
-                      updatedAt: serverTimestamp(),
-                    })
-                  }
-                  className="text-xs font-medium text-emerald-700 hover:underline cursor-pointer"
+                  onClick={() => setCatFilter(tab.id)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${
+                    catFilter === tab.id
+                      ? 'bg-emerald-700 text-white border-emerald-700'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
                 >
-                  {c.isActive ? 'Active (Deactivate)' : 'Inactive (Activate)'}
+                  {tab.label}
                 </button>
-              </div>
-            ))
-          )}
+              ))}
+            </div>
+          </div>
+
+          <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 bg-white">
+            {filteredCategories.length === 0 ? (
+              <p className="p-8 text-center text-sm text-slate-500">
+                কোনো ক্যাটাগরি তৈরি করা হয়নি। বাম পাশের ফর্ম থেকে নতুন ক্যাটাগরি যোগ করুন।
+              </p>
+            ) : (
+              filteredCategories.map((c) => {
+                const shopCount = shops.filter((s) => s.category === c.name).length;
+                const prodCount = products.filter((p) => p.category === c.name).length;
+                const confirming = confirmDeleteCatId === c.categoryId;
+                return (
+                  <div
+                    key={c.categoryId}
+                    className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-semibold text-slate-900">
+                          {c.nameBn || c.name}
+                          {c.nameBn && c.nameBn !== c.name && (
+                            <span className="text-slate-500 font-normal ml-1.5">({c.name})</span>
+                          )}
+                        </p>
+                        <span
+                          className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${scopeBadgeClass(
+                            c.scope
+                          )}`}
+                        >
+                          {scopeLabel(c.scope)}
+                        </span>
+                        {!c.isActive && (
+                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                            Hidden
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-500 mt-0.5 font-mono">
+                        {c.categoryId} · {shopCount} shop{shopCount === 1 ? '' : 's'} · {prodCount}{' '}
+                        product{prodCount === 1 ? '' : 's'}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {confirming ? (
+                        <>
+                          <span className="text-[11px] font-medium text-red-700">মুছবেন?</span>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteCategory(c)}
+                            className="px-2.5 py-1 text-xs font-semibold bg-red-600 text-white rounded-md hover:bg-red-700 cursor-pointer"
+                          >
+                            হ্যাঁ, মুছুন
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteCatId(null)}
+                            className="px-2.5 py-1 text-xs font-medium border border-slate-300 text-slate-700 rounded-md hover:bg-slate-50 cursor-pointer"
+                          >
+                            না
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingCatId(c.categoryId);
+                              setCatId(c.categoryId);
+                              setCatName(c.name);
+                              setCatNameBn(c.nameBn || '');
+                              setCatScope(c.scope || 'both');
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium border border-slate-300 text-slate-700 rounded-md hover:bg-slate-50 cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void updateDoc(doc(db, 'categories', c.categoryId), {
+                                isActive: !c.isActive,
+                                updatedAt: serverTimestamp(),
+                              })
+                            }
+                            className="px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-50 rounded-md cursor-pointer"
+                          >
+                            {c.isActive ? 'Hide' : 'Activate'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteCatId(c.categoryId)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium border border-red-200 text-red-700 rounded-md hover:bg-red-50 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            Delete
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
         </div>
       </div>
     );
@@ -356,9 +618,14 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
             <input required value={shopOwnerName} onChange={(e) => setShopOwnerName(e.target.value)} placeholder="মালিকের নাম (Owner Name) *" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
             <input required value={shopPhone} onChange={(e) => setShopPhone(e.target.value)} placeholder="ফোন নাম্বার (017XXXXXXXX) *" className="px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
             <select value={shopCat} onChange={(e) => setShopCat(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
-              {(categories.length > 0 ? categories : [{ categoryId: 'g', name: 'Groceries' }]).map((c) => (
-                <option key={c.categoryId} value={c.name}>{c.name}</option>
+              {(shopCategoryOptions.length > 0 ? shopCategoryOptions : [{ categoryId: 'g', name: 'Groceries', nameBn: 'মুদি পণ্য' }]).map((c) => (
+                <option key={c.categoryId} value={c.name}>
+                  {c.nameBn ? `${c.nameBn} (${c.name})` : c.name}
+                </option>
               ))}
+              {shopCat && !shopCategoryOptions.some((c) => c.name === shopCat) && (
+                <option value={shopCat}>{shopCat}</option>
+              )}
             </select>
             <input value={shopHours} onChange={(e) => setShopHours(e.target.value)} placeholder="Opening hours" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
           </div>
@@ -534,9 +801,14 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
           <input required value={prodName} onChange={(e) => setProdName(e.target.value)} placeholder="Product name (EN)" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
           <input value={prodNameBn} onChange={(e) => setProdNameBn(e.target.value)} placeholder="পণ্যের নাম (বাংলা)" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
           <select value={prodCat} onChange={(e) => setProdCat(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
-            {(categories.length > 0 ? categories : [{ categoryId: 'g', name: 'Groceries' }]).map((c) => (
-              <option key={c.categoryId} value={c.name}>{c.name}</option>
+            {(productCategoryOptions.length > 0 ? productCategoryOptions : [{ categoryId: 'g', name: 'Groceries', nameBn: 'মুদি পণ্য' }]).map((c) => (
+              <option key={c.categoryId} value={c.name}>
+                {c.nameBn ? `${c.nameBn} (${c.name})` : c.name}
+              </option>
             ))}
+            {prodCat && !productCategoryOptions.some((c) => c.name === prodCat) && (
+              <option value={prodCat}>{prodCat}</option>
+            )}
           </select>
           <input value={prodUnit} onChange={(e) => setProdUnit(e.target.value)} placeholder="Unit (e.g. 1 kg)" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
           <input required type="number" min="1" value={prodPrice} onChange={(e) => setProdPrice(e.target.value)} placeholder="Price (৳)" className="px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />

@@ -24,6 +24,7 @@ import {
 import {
   BarChart3,
   Eye,
+  Flag,
   KeyRound,
   LayoutDashboard,
   Lock,
@@ -53,6 +54,8 @@ import {
   PlatformSettings,
   Product,
   ReturnRequest,
+  RiderReport,
+  RiderReportStatus,
   RiderReview,
   Shop,
   TransactionLedger,
@@ -81,6 +84,7 @@ type AdminSection =
   | 'products'
   | 'categories'
   | 'riders'
+  | 'reports'
   | 'customers'
   | 'orders'
   | 'chats'
@@ -126,6 +130,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [returns, setReturns] = useState<ReturnRequest[]>([]);
   const [transactions, setTransactions] = useState<TransactionLedger[]>([]);
   const [riderReviews, setRiderReviews] = useState<RiderReview[]>([]);
+  const [riderReports, setRiderReports] = useState<RiderReport[]>([]);
+  const [reportStatusFilter, setReportStatusFilter] = useState<'All' | RiderReportStatus>('All');
+  const [reportNotes, setReportNotes] = useState<Record<string, string>>({});
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [initializing, setInitializing] = useState(false);
   const [monitorOrder, setMonitorOrder] = useState<Order | null>(null);
@@ -306,6 +313,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         list.sort((a, b) => b.reviewId.localeCompare(a.reviewId));
         setRiderReviews(list);
       }),
+      onSnapshot(query(collection(db, 'riderReports'), limit(200)), (s) => {
+        const list = s.docs.map((d) => d.data() as RiderReport);
+        list.sort((a, b) => b.reportId.localeCompare(a.reportId));
+        setRiderReports(list);
+      }),
       onSnapshot(query(collection(db, 'auditLogs'), limit(150)), (s) => {
         const list = s.docs.map((d) => d.data() as AuditLog);
         list.sort((a, b) => b.logId.localeCompare(a.logId));
@@ -315,9 +327,59 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     return () => unsubs.forEach((u) => u());
   }, [isSuperAdmin]);
 
+  const handleUpdateRiderReport = async (rep: RiderReport, status: RiderReportStatus) => {
+    const adminNote = (reportNotes[rep.reportId] ?? rep.adminNote ?? '').trim().slice(0, 500);
+    try {
+      await updateDoc(doc(db, 'riderReports', rep.reportId), {
+        status,
+        adminNote,
+        updatedAt: serverTimestamp(),
+      });
+      await recordAudit(
+        'rider_report_update',
+        `riderReports/${rep.reportId}`,
+        `Rider ${rep.riderName} report marked ${status}`
+      );
+      notify(`Report ${rep.reportId} updated to ${status}.`, 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `riderReports/${rep.reportId}`);
+    }
+  };
+
+  const handleDeleteRiderReport = async (rep: RiderReport) => {
+    try {
+      await deleteDoc(doc(db, 'riderReports', rep.reportId));
+      await recordAudit(
+        'delete_rider_report',
+        `riderReports/${rep.reportId}`,
+        `Deleted report against rider ${rep.riderName}`
+      );
+      notify('Rider report deleted.', 'info');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `riderReports/${rep.reportId}`);
+    }
+  };
+
   const handleDeleteRiderReview = async (rev: RiderReview) => {
     try {
       await deleteDoc(doc(db, 'riderReviews', rev.reviewId));
+      const remaining = riderReviews.filter(
+        (r) => r.riderId === rev.riderId && r.reviewId !== rev.reviewId
+      );
+      const nextCount = remaining.length;
+      const nextAvg =
+        nextCount > 0
+          ? Number(
+              (
+                remaining.reduce((acc, r) => acc + (Number(r.rating) || 0), 0) / nextCount
+              ).toFixed(2)
+            )
+          : 0;
+      await updateDoc(doc(db, 'publicRiders', rev.riderId), {
+        ratingAvg: nextAvg,
+        ratingCount: nextCount,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
       await recordAudit(
         'delete_rider_review',
         `riderReviews/${rev.reviewId}`,
@@ -406,9 +468,27 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     const isOnline = overrides?.isOnline ?? rider.isOnline;
     if (approvalStatus === 'pending') return;
 
+    const rReviews = riderReviews.filter((rev) => rev.riderId === rider.riderId);
+    const ratingCount = rReviews.length;
+    const ratingAvg =
+      ratingCount > 0
+        ? Number(
+            (rReviews.reduce((acc, rev) => acc + (Number(rev.rating) || 0), 0) / ratingCount).toFixed(2)
+          )
+        : 0;
+    const completedDeliveries = Math.max(
+      rider.completedDeliveries || 0,
+      orders.filter((o) => o.riderId === rider.riderId && o.status === 'Delivered').length
+    );
+
     await setDoc(doc(db, 'publicRiders', rider.riderId), {
       riderId: rider.riderId,
       displayName: rider.fullName.slice(0, 120),
+      phone: (rider.phone || '').slice(0, 30),
+      vehicleType: rider.vehicleType,
+      ratingAvg,
+      ratingCount,
+      completedDeliveries,
       assignedLocationIds: Array.from(new Set(assignedLocationIds.filter(Boolean))).slice(0, 20),
       approvalStatus: approvalStatus === 'approved' ? 'approved' : 'suspended',
       isOnline: approvalStatus === 'approved' ? Boolean(isOnline) : false,
@@ -651,13 +731,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     );
   }
 
-  const navItems: Array<{ id: AdminSection; label: string; icon: React.ReactNode }> = [
+  const openReportsCount = riderReports.filter((r) => r.status === 'Open').length;
+
+  const navItems: Array<{ id: AdminSection; label: string; icon: React.ReactNode; badge?: number }> = [
     { id: 'overview', label: 'Overview', icon: <LayoutDashboard className="w-4 h-4" /> },
     { id: 'locations', label: 'Locations', icon: <MapPin className="w-4 h-4" /> },
     { id: 'shops', label: 'Shops', icon: <Store className="w-4 h-4" /> },
     { id: 'products', label: 'Products', icon: <Package className="w-4 h-4" /> },
     { id: 'categories', label: 'Categories', icon: <Tag className="w-4 h-4" /> },
     { id: 'riders', label: 'Delivery Riders', icon: <Truck className="w-4 h-4" /> },
+    {
+      id: 'reports',
+      label: 'Rider Reports',
+      icon: <Flag className="w-4 h-4" />,
+      badge: openReportsCount > 0 ? openReportsCount : undefined,
+    },
     { id: 'customers', label: 'Customers', icon: <Users className="w-4 h-4" /> },
     { id: 'orders', label: 'Orders', icon: <ShoppingBag className="w-4 h-4" /> },
     { id: 'chats', label: 'Chat Monitoring', icon: <MessageSquare className="w-4 h-4" /> },
@@ -679,14 +767,27 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               key={item.id}
               type="button"
               onClick={() => setSection(item.id)}
-              className={`flex items-center gap-2.5 px-3 py-2 text-sm rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`flex items-center justify-between gap-2 px-3 py-2 text-sm rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 section === item.id
                   ? 'bg-emerald-700 text-white font-medium'
                   : 'text-slate-700 hover:bg-slate-200/70'
               }`}
             >
-              {item.icon}
-              {item.label}
+              <span className="flex items-center gap-2.5">
+                {item.icon}
+                {item.label}
+              </span>
+              {item.badge !== undefined && (
+                <span
+                  className={`text-[10px] font-bold font-mono px-1.5 py-0.5 rounded-full ${
+                    section === item.id
+                      ? 'bg-white text-red-700'
+                      : 'bg-red-600 text-white'
+                  }`}
+                >
+                  {item.badge}
+                </span>
+              )}
             </button>
           ))}
         </nav>
@@ -814,6 +915,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             >
                               {r.isOnline ? 'Online' : 'Offline'}
                             </span>
+                            {(() => {
+                              const openCount = riderReports.filter(
+                                (rep) => rep.riderId === r.riderId && rep.status === 'Open'
+                              ).length;
+                              if (openCount === 0) return null;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => setSection('reports')}
+                                  className="text-[11px] font-semibold px-2 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 hover:bg-red-100 cursor-pointer inline-flex items-center gap-1"
+                                >
+                                  <Flag className="w-3 h-3" />
+                                  {openCount} open report{openCount === 1 ? '' : 's'}
+                                </button>
+                              );
+                            })()}
                           </div>
                           <p className="text-xs text-slate-500 mt-0.5">
                             {r.phone} · {r.vehicleType} · NID ****{r.nidLastFour} · Active orders:{' '}
@@ -936,6 +1053,164 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     </div>
                   );
                 })
+              )}
+            </div>
+          </div>
+        )}
+
+        {section === 'reports' && (
+          <div className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h1 className="font-display text-2xl font-bold text-slate-900">
+                  Customer Rider Reports
+                </h1>
+                <p className="text-sm text-slate-600">
+                  Review complaints submitted by customers against delivery riders and take action.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(['All', 'Open', 'Reviewed', 'Resolved', 'Dismissed'] as const).map((st) => {
+                  const count =
+                    st === 'All'
+                      ? riderReports.length
+                      : riderReports.filter((r) => r.status === st).length;
+                  return (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setReportStatusFilter(st)}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${
+                        reportStatusFilter === st
+                          ? 'bg-emerald-700 text-white border-emerald-700'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      {st} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              {riderReports.filter(
+                (r) => reportStatusFilter === 'All' || r.status === reportStatusFilter
+              ).length === 0 ? (
+                <div className="border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500 bg-white">
+                  No rider reports match this filter.
+                </div>
+              ) : (
+                riderReports
+                  .filter((r) => reportStatusFilter === 'All' || r.status === reportStatusFilter)
+                  .map((rep) => {
+                    const targetRider = riders.find((r) => r.riderId === rep.riderId);
+                    const noteVal = reportNotes[rep.reportId] ?? rep.adminNote ?? '';
+                    const badgeClass =
+                      rep.status === 'Open'
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                        : rep.status === 'Reviewed'
+                          ? 'bg-sky-50 text-sky-800 border-sky-200'
+                          : rep.status === 'Resolved'
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : 'bg-slate-100 text-slate-600 border-slate-200';
+                    return (
+                      <div
+                        key={rep.reportId}
+                        className="border border-slate-200 rounded-xl p-5 bg-white space-y-3"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${badgeClass}`}
+                              >
+                                {rep.status}
+                              </span>
+                              <span className="text-xs font-mono text-slate-500">
+                                {rep.reportId}
+                              </span>
+                              <span className="text-xs font-semibold text-red-700 bg-red-50 border border-red-200 px-2 py-0.5 rounded">
+                                {rep.reason.replace(/_/g, ' ')}
+                              </span>
+                            </div>
+                            <p className="text-sm font-bold text-slate-900">
+                              Rider: {rep.riderName}{' '}
+                              {targetRider?.phone && (
+                                <span className="font-mono text-xs font-normal text-slate-500">
+                                  ({targetRider.phone})
+                                </span>
+                              )}
+                            </p>
+                            <p className="text-xs text-slate-600">
+                              Reported by <strong>{rep.customerName}</strong>
+                              {rep.customerPhone ? ` · ${rep.customerPhone}` : ''}
+                              {rep.orderId ? ` · Order ${rep.orderId}` : ''}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            {targetRider && targetRider.approvalStatus !== 'suspended' && (
+                              <button
+                                type="button"
+                                onClick={() => void handleRiderApproval(targetRider, 'suspended')}
+                                className="px-3 py-1.5 text-xs font-semibold border border-red-200 text-red-700 rounded-lg hover:bg-red-50 cursor-pointer"
+                              >
+                                Suspend Rider
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteRiderReport(rep)}
+                              className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg hover:bg-red-50 cursor-pointer"
+                              title="Delete report"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <p className="text-sm text-slate-800 bg-slate-50 border border-slate-200 rounded-lg p-3 leading-relaxed">
+                          {rep.details}
+                        </p>
+
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 pt-1">
+                          <input
+                            type="text"
+                            value={noteVal}
+                            onChange={(e) =>
+                              setReportNotes((prev) => ({
+                                ...prev,
+                                [rep.reportId]: e.target.value,
+                              }))
+                            }
+                            placeholder="Admin note (visible to reporting customer)..."
+                            className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                          />
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            {(['Reviewed', 'Resolved', 'Dismissed'] as RiderReportStatus[]).map(
+                              (nextSt) => (
+                                <button
+                                  key={nextSt}
+                                  type="button"
+                                  onClick={() => void handleUpdateRiderReport(rep, nextSt)}
+                                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
+                                    nextSt === 'Resolved'
+                                      ? 'bg-emerald-700 text-white hover:bg-emerald-800'
+                                      : nextSt === 'Reviewed'
+                                        ? 'bg-sky-700 text-white hover:bg-sky-800'
+                                        : 'border border-slate-300 text-slate-700 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  Mark {nextSt}
+                                </button>
+                              )
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
               )}
             </div>
           </div>

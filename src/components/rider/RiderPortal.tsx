@@ -12,6 +12,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { Bike, Check, Lock, MessageSquare, Package, ShieldCheck, Star, X } from 'lucide-react';
 import {
@@ -362,10 +363,12 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         isOnline: !rider.isOnline,
         updatedAt: serverTimestamp(),
       });
-      // Sync online state to non-PII dispatch record if approved
+      // Sync online state & public contact summary to dispatch record if approved
       if (rider.approvalStatus === 'approved') {
         await updateDoc(doc(db, 'publicRiders', user.uid), {
           isOnline: !rider.isOnline,
+          phone: (rider.phone || '').slice(0, 30),
+          vehicleType: rider.vehicleType,
           updatedAt: serverTimestamp(),
         }).catch(() => {});
       }
@@ -486,15 +489,42 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     }
 
     try {
-      await updateDoc(doc(db, 'orders', order.orderId), {
-        status: nextStatus,
-        ...(nextStatus === 'Delivered'
-          ? {
-              paymentStatus: order.paymentMethod === 'cod' ? 'collected' : order.paymentStatus,
-            }
-          : {}),
-        updatedAt: serverTimestamp(),
-      });
+      if (nextStatus === 'Delivered' && user) {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'orders', order.orderId), {
+          status: 'Delivered',
+          paymentStatus: order.paymentMethod === 'cod' ? 'collected' : order.paymentStatus,
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'riderDeliveryHistory', order.orderId), {
+          orderId: order.orderId,
+          riderId: user.uid,
+          shopName: (order.shopName || 'Shop').slice(0, 120),
+          locationLabel: (order.locationLabel || order.locationId || '').slice(0, 200),
+          itemCount: Math.max(
+            1,
+            order.items.reduce((sum, it) => sum + (Number(it.quantity) || 1), 0)
+          ),
+          totalWeightKg: Math.max(0, Number(order.totalWeightKg) || 0),
+          finalAmount: Math.max(0, Number(order.finalAmount) || 0),
+          deliveredAt: serverTimestamp(),
+          deliveredAtMs: Date.now(),
+        });
+        await batch.commit();
+        // Best-effort sync of completed deliveries counter & contact to public profile
+        const newCompletedCount = myOrders.filter((o) => o.status === 'Delivered').length + 1;
+        await updateDoc(doc(db, 'publicRiders', user.uid), {
+          phone: (rider?.phone || '').slice(0, 30),
+          vehicleType: rider?.vehicleType || 'motorbike',
+          completedDeliveries: Math.max(newCompletedCount, (rider?.completedDeliveries || 0) + 1),
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      } else {
+        await updateDoc(doc(db, 'orders', order.orderId), {
+          status: nextStatus,
+          updatedAt: serverTimestamp(),
+        });
+      }
       notify(`Order ${order.orderId} marked as ${nextStatus}.`, 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `orders/${order.orderId}`);
