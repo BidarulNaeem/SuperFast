@@ -35,6 +35,7 @@ import { ToastProvider } from './components/Toast';
 import { SuperFastLogo } from './components/Logo';
 import { NotificationsDrawer } from './components/NotificationsDrawer';
 import { NotificationCenterBridge } from './components/NotificationCenterBridge';
+import { MandatoryNotificationGate } from './components/MandatoryNotificationGate';
 
 const CustomerAuthOnboarding = lazy(() =>
   import('./components/customer/CustomerAuthOnboarding').then((m) => ({
@@ -686,6 +687,8 @@ function SuperFastShell() {
           onSelectOrderNotification={handleSelectOrderNotification}
         />
       </PortalAuthScope>
+
+      <MandatoryNotificationGate lang={lang} />
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   collection,
   limit,
@@ -6,20 +6,14 @@ import {
   query,
   where,
 } from 'firebase/firestore';
-import { BellRing, X } from 'lucide-react';
 import { AppLang, AppNotification } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from './Toast';
 import {
-  dismissNotificationPrompt,
-  getSystemNotificationPermission,
   installAudioUnlockListeners,
-  isNotificationPromptDismissed,
   playNotificationSound,
   registerNotificationServiceWorker,
-  requestSystemNotificationPermission,
   showSystemNotification,
-  supportsSystemNotifications,
 } from '../lib/notifications';
 
 interface NotificationCenterBridgeProps {
@@ -29,16 +23,11 @@ interface NotificationCenterBridgeProps {
 }
 
 export const NotificationCenterBridge: React.FC<NotificationCenterBridgeProps> = ({
-  lang,
   onItemsChange,
   onClickNotification,
 }) => {
   const { user, authReady, db } = useAuth();
   const { notify } = useToast();
-  const [perm, setPerm] = useState<NotificationPermission | 'unsupported'>(() =>
-    getSystemNotificationPermission()
-  );
-  const [dismissed, setDismissed] = useState<boolean>(() => isNotificationPromptDismissed());
 
   const seenIdsRef = useRef<Set<string>>(new Set());
   const initializedForUidRef = useRef<string | null>(null);
@@ -147,72 +136,5 @@ export const NotificationCenterBridge: React.FC<NotificationCenterBridgeProps> =
     return unsub;
   }, [authReady, user, db]);
 
-  const handleEnable = async () => {
-    const nextPerm = await requestSystemNotificationPermission();
-    setPerm(nextPerm);
-    if (nextPerm === 'granted') {
-      playNotificationSound('test', true);
-      void showSystemNotification({
-        title: lang === 'bn' ? 'SuperFast নোটিফিকেশন চালু!' : 'SuperFast Alerts Enabled!',
-        body:
-          lang === 'bn'
-            ? 'নতুন অর্ডার, আপডেট ও চ্যাট মেসেজ এখন শব্দসহ ফোনের হেডারে আসবে।'
-            : 'New orders, updates, and chats will now appear in your notification bar with sound.',
-        tag: 'sf-enabled',
-        notifType: 'test',
-      });
-      notify(
-        lang === 'bn'
-          ? 'শব্দ ও ফোনের হেডার নোটিফিকেশন চালু হয়েছে!'
-          : 'Sound and system notifications enabled!',
-        'success'
-      );
-    } else if (nextPerm === 'denied') {
-      notify(
-        lang === 'bn'
-          ? 'ব্রাউজারের সেটিংস থেকে Notification Allow করে দিন।'
-          : 'Please allow notifications in your browser settings.',
-        'error'
-      );
-    }
-  };
-
-  if (!user || !supportsSystemNotifications() || perm !== 'default' || dismissed) {
-    return null;
-  }
-
-  return (
-    <div className="bg-emerald-50 border-b border-emerald-200 px-4 py-2">
-      <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-2 text-emerald-950 font-medium">
-          <BellRing className="w-4 h-4 text-emerald-700 shrink-0" />
-          <span>
-            {lang === 'bn'
-              ? 'নতুন অর্ডার, আপডেট ও চ্যাট মেসেজ শব্দসহ ফোনের হেডারে পেতে নোটিফিকেশন চালু করুন।'
-              : 'Enable notifications to receive orders, updates, and chats with sound in your notification bar.'}
-          </span>
-        </div>
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => void handleEnable()}
-            className="px-3 py-1 bg-emerald-700 text-white font-semibold rounded-md hover:bg-emerald-800 cursor-pointer"
-          >
-            {lang === 'bn' ? 'চালু করুন' : 'Enable'}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              dismissNotificationPrompt();
-              setDismissed(true);
-            }}
-            aria-label="Dismiss"
-            className="p-1 text-emerald-800/70 hover:text-emerald-950 rounded cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
-    </div>
-  );
+  return null;
 };
