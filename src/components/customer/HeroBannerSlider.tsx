@@ -10,7 +10,7 @@ interface HeroBannerSliderProps {
   onSelectCategory: (targetCategory: string) => void;
 }
 
-const AUTO_ADVANCE_MS = 5000;
+const AUTO_ADVANCE_MS = 3000;
 
 export const HeroBannerSlider: React.FC<HeroBannerSliderProps> = ({
   slides,
