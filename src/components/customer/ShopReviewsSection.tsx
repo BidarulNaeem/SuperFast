@@ -3,8 +3,8 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDocs,
   limit,
-  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -33,28 +33,53 @@ export const ShopReviewsSection: React.FC<ShopReviewsSectionProps> = ({ shop, la
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
 
+  const cacheKey = `superfast_shop_reviews_${shop.shopId}_v1`;
+
   useEffect(() => {
+    const TTL_MS = 10 * 60 * 1000;
+    try {
+      const raw = localStorage.getItem(cacheKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { ts: number; items: ShopReview[] };
+        if (Array.isArray(parsed.items)) {
+          setReviews(parsed.items);
+          setLoading(false);
+          if (Date.now() - Number(parsed.ts || 0) < TTL_MS) return;
+        }
+      }
+    } catch {
+      // Ignore cache read error
+    }
+
+    let active = true;
     setLoading(true);
     const q = query(
       collection(db, 'shopReviews'),
       where('shopId', '==', shop.shopId),
       limit(100)
     );
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
+    void getDocs(q)
+      .then((snap) => {
+        if (!active) return;
         const list = snap.docs.map((d) => d.data() as ShopReview);
         list.sort((a, b) => b.reviewId.localeCompare(a.reviewId));
         setReviews(list);
+        try {
+          localStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), items: list }));
+        } catch {
+          // Ignore quota error
+        }
         setLoading(false);
-      },
-      (err) => {
-        console.warn('Shop reviews listener warning:', err.message);
+      })
+      .catch((err) => {
+        if (!active) return;
+        console.warn('Shop reviews fetch warning:', err instanceof Error ? err.message : err);
         setLoading(false);
-      }
-    );
-    return unsub;
-  }, [shop.shopId]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [shop.shopId, cacheKey]);
 
   const stats = useMemo(() => {
     if (reviews.length === 0) return { avg: 0, count: 0 };
@@ -83,14 +108,26 @@ export const ShopReviewsSection: React.FC<ShopReviewsSectionProps> = ({ shop, la
     setSubmitting(true);
     const reviewId = `REV-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     try {
-      await setDoc(doc(db, 'shopReviews', reviewId), {
+      const payload = {
         reviewId,
         shopId: shop.shopId,
         customerId: user.uid,
         customerName: (profile.displayName || 'Customer').slice(0, 120),
         rating: Math.min(5, Math.max(1, Math.round(rating))),
         comment: cleanComment.slice(0, 600),
+      };
+      await setDoc(doc(db, 'shopReviews', reviewId), {
+        ...payload,
         createdAt: serverTimestamp(),
+      });
+      setReviews((prev) => {
+        const next = [payload as ShopReview, ...prev];
+        try {
+          localStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), items: next }));
+        } catch {
+          // Ignore quota error
+        }
+        return next;
       });
       setComment('');
       setRating(5);
@@ -108,6 +145,15 @@ export const ShopReviewsSection: React.FC<ShopReviewsSectionProps> = ({ shop, la
   const handleDelete = async (review: ShopReview) => {
     try {
       await deleteDoc(doc(db, 'shopReviews', review.reviewId));
+      setReviews((prev) => {
+        const next = prev.filter((r) => r.reviewId !== review.reviewId);
+        try {
+          localStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), items: next }));
+        } catch {
+          // Ignore quota error
+        }
+        return next;
+      });
       notify(lang === 'bn' ? 'রিভিউ মুছে ফেলা হয়েছে।' : 'Review deleted.', 'info');
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `shopReviews/${review.reviewId}`);

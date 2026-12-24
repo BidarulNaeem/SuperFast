@@ -17,10 +17,12 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Check,
   Clock,
   FileText,
   Flag,
   LayoutGrid,
+  Link2,
   List,
   Lock,
   MapPin,
@@ -186,7 +188,53 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const [customAmountProduct, setCustomAmountProduct] = useState<Product | null>(null);
   const [detailProduct, setDetailProduct] = useState<Product | null>(null);
   const [closedShopNoticeCat, setClosedShopNoticeCat] = useState<string | null>(null);
+  const [copiedShopId, setCopiedShopId] = useState<string | null>(null);
   const shopsSectionRef = useRef<HTMLElement | null>(null);
+  const prevLeafLocRef = useRef<string>(selectedLocation.neighborhoodId);
+
+  const buildShopShareUrl = (shopId: string) =>
+    `${window.location.origin}/shop/${encodeURIComponent(shopId)}`;
+
+  const syncBrowseUrl = (shopId: string | null, productId: string | null) => {
+    if (typeof window === 'undefined') return;
+    let targetPath = '/';
+    if (productId) {
+      targetPath = `/product/${encodeURIComponent(productId)}`;
+    } else if (shopId) {
+      targetPath = `/shop/${encodeURIComponent(shopId)}`;
+    }
+    const current = `${window.location.pathname}${window.location.search}`;
+    if (current !== targetPath) {
+      window.history.pushState(null, '', targetPath);
+    }
+  };
+
+  const handleCopyShopLink = async (shopId: string, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    const url = buildShopShareUrl(shopId);
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedShopId(shopId);
+      notify(lang === 'bn' ? 'দোকানের লিংক কপি হয়েছে।' : 'Shop link copied.', 'success');
+      window.setTimeout(() => {
+        setCopiedShopId((prev) => (prev === shopId ? null : prev));
+      }, 2000);
+    } catch {
+      notify(lang === 'bn' ? 'লিংক কপি করা যায়নি।' : 'Could not copy link.', 'error');
+    }
+  };
+
+  const openShop = (shop: Shop | null) => {
+    setSelectedShop(shop);
+    setSelectedCategory('All');
+    setSearchTerm('');
+    syncBrowseUrl(shop?.shopId || null, null);
+  };
+
+  const openProductDetail = (prod: Product | null) => {
+    setDetailProduct(prod);
+    syncBrowseUrl(selectedShop?.shopId || prod?.shopId || null, prod?.productId || null);
+  };
 
   const handleHeroCategoryClick = (targetCategory: string) => {
     setClosedShopNoticeCat(null);
@@ -213,26 +261,50 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     }
   }, [profile?.residentialAddress, profile?.phone, deliveryAddress, customerPhone]);
 
-  // Load customer's own private verification photos from Firestore vault (never public URLs)
+  // Load customer's own private road side verification photos (cached locally to avoid extra Firestore reads)
   useEffect(() => {
     if (!authReady || !user) {
       setPrivatePhotos({});
       return;
     }
+    const cacheKey = `superfast_cust_photos_v2_${user.uid}`;
+    let hasCachedBoth = false;
+    try {
+      const raw = localStorage.getItem(cacheKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { road1?: string; road2?: string };
+        if (parsed.road1 || parsed.road2) {
+          setPrivatePhotos({ road1: parsed.road1, road2: parsed.road2 });
+          if (parsed.road1 && parsed.road2) {
+            hasCachedBoth = true;
+          }
+        }
+      }
+    } catch {
+      // Ignore cache error
+    }
+    if (hasCachedBoth) return;
+
     let active = true;
     const loadPrivatePhotos = async () => {
       try {
-        const [hSnap, r1Snap, r2Snap] = await Promise.all([
-          getDoc(doc(db, 'customerPrivate', user.uid, 'photos', 'house')),
+        const [r1Snap, r2Snap] = await Promise.all([
           getDoc(doc(db, 'customerPrivate', user.uid, 'photos', 'road1')),
           getDoc(doc(db, 'customerPrivate', user.uid, 'photos', 'road2')),
         ]);
         if (!active) return;
-        setPrivatePhotos({
-          house: hSnap.exists() ? (hSnap.data() as CustomerPrivatePhoto).dataUrl : undefined,
+        const nextPhotos = {
           road1: r1Snap.exists() ? (r1Snap.data() as CustomerPrivatePhoto).dataUrl : undefined,
           road2: r2Snap.exists() ? (r2Snap.data() as CustomerPrivatePhoto).dataUrl : undefined,
-        });
+        };
+        setPrivatePhotos(nextPhotos);
+        try {
+          if (nextPhotos.road1 || nextPhotos.road2) {
+            localStorage.setItem(cacheKey, JSON.stringify(nextPhotos));
+          }
+        } catch {
+          // Ignore quota error
+        }
       } catch {
         // Non-blocking private photo fetch
       }
@@ -332,10 +404,61 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const hasInvalidCartItems = invalidCartProductIds.size > 0;
 
   useEffect(() => {
-    setSelectedShop(null);
-    setSelectedCategory('All');
+    if (prevLeafLocRef.current !== leafLocationId) {
+      prevLeafLocRef.current = leafLocationId;
+      setSelectedShop(null);
+      setSelectedCategory('All');
+    }
     setSwitchLoc(selectedLocation);
   }, [selectedLocation, leafLocationId]);
+
+  // Sync deep links (/shop/:shopId and /product/:productId) and browser back/forward
+  useEffect(() => {
+    const applyRouteFromUrl = () => {
+      const path = window.location.pathname;
+      const params = new URLSearchParams(window.location.search);
+      const shopMatch = path.match(/^\/shop\/([^/]+)/i);
+      const productMatch = path.match(/^\/product\/([^/]+)/i);
+      const shopIdParam = shopMatch ? decodeURIComponent(shopMatch[1]) : params.get('shop');
+      const productIdParam = productMatch ? decodeURIComponent(productMatch[1]) : params.get('product');
+
+      if (productIdParam) {
+        const matchedProduct = products.find((p) => p.productId === productIdParam && p.isActive);
+        if (matchedProduct) {
+          const matchedShop = shops.find((s) => s.shopId === matchedProduct.shopId && s.isActive);
+          if (matchedShop) {
+            setSelectedShop(matchedShop);
+          }
+          setDetailProduct(matchedProduct);
+          return;
+        }
+      }
+      if (shopIdParam) {
+        const matchedShop = shops.find((s) => s.shopId === shopIdParam && s.isActive);
+        if (matchedShop) {
+          setSelectedShop(matchedShop);
+          setDetailProduct(null);
+          return;
+        }
+      }
+      if (path === '/' && !shopIdParam && !productIdParam) {
+        setDetailProduct(null);
+        setSelectedShop(null);
+      }
+    };
+
+    applyRouteFromUrl();
+    window.addEventListener('popstate', applyRouteFromUrl);
+    return () => window.removeEventListener('popstate', applyRouteFromUrl);
+  }, [shops, products]);
+
+  const activeOrdersCount = useMemo(
+    () =>
+      orders.filter(
+        (o) => !['Delivered', 'Cancelled', 'Returned', 'Refunded'].includes(o.status)
+      ).length,
+    [orders]
+  );
 
   // Filter strictly to Admin-activated shops assigned to the exact selected location
   const locationShops = useMemo(
@@ -899,12 +1022,12 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           otp,
         });
 
-        // Snapshot all 3 location photos (House, Road Side 1, Road Side 2) strictly for the currently assigned rider + Admin
-        if (privatePhotos.house || privatePhotos.road1 || privatePhotos.road2) {
+        // Snapshot 2 road side location photos strictly for the currently assigned rider + Admin
+        if (privatePhotos.road1 || privatePhotos.road2) {
           batch.set(doc(db, 'orders', orderId, 'private', 'deliveryPhotos'), {
             orderId,
             customerId: user.uid,
-            housePhotoDataUrl: privatePhotos.house || '',
+            housePhotoDataUrl: '',
             roadSidePhoto1DataUrl: privatePhotos.road1 || '',
             roadSidePhoto2DataUrl: privatePhotos.road2 || '',
           });
@@ -1200,7 +1323,9 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                   ? 'দোকান ও পণ্য'
                   : 'Browse'
                 : tab === 'orders'
-                  ? `${t.myOrders} (${orders.length})`
+                  ? activeOrdersCount > 0
+                    ? `${t.myOrders} (${activeOrdersCount})`
+                    : t.myOrders
                   : t.account}
             </button>
           ))}
@@ -1284,11 +1409,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
               <section className="space-y-6">
                 <button
                   type="button"
-                  onClick={() => {
-                    setSelectedShop(null);
-                    setSelectedCategory('All');
-                    setSearchTerm('');
-                  }}
+                  onClick={() => openShop(null)}
                   className="inline-flex items-center gap-1.5 text-sm font-semibold text-emerald-700 hover:underline cursor-pointer"
                 >
                   <ArrowLeft className="w-4 h-4" />
@@ -1306,7 +1427,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                   <div className="md:col-span-8 p-6 flex flex-col justify-center">
                     {(() => {
                       const stats = reviewStatsByShop[selectedShop.shopId];
-                      const displayRating = stats ? stats.avg.toFixed(1) : selectedShop.rating.toFixed(1);
+                      const displayRating = stats && stats.count > 0 ? stats.avg.toFixed(1) : '0.0';
                       const displayCount = stats ? stats.count : 0;
                       const primaryName = selectedShop.nameBn || selectedShop.name;
                       const secondaryName =
@@ -1358,6 +1479,23 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                                 <span>{selectedShop.phone}</span>
                               </a>
                             )}
+                            <button
+                              type="button"
+                              onClick={(e) => void handleCopyShopLink(selectedShop.shopId, e)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                            >
+                              {copiedShopId === selectedShop.shopId ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5" />
+                                  {lang === 'bn' ? 'কপি হয়েছে' : 'Copied'}
+                                </>
+                              ) : (
+                                <>
+                                  <Link2 className="w-3.5 h-3.5" />
+                                  {lang === 'bn' ? 'দোকানের লিংক' : 'Copy Shop Link'}
+                                </>
+                              )}
+                            </button>
                           </div>
                           {selectedShop.openingHours && (
                             <p className="text-xs text-slate-500 mt-2">{selectedShop.openingHours}</p>
@@ -1483,7 +1621,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                   onAddToCart={(prod) => addToCart(prod, 1)}
                   onUpdateCartQty={updateCartQty}
                   onOpenCustomAmount={(prod) => setCustomAmountProduct(prod)}
-                  onOpenProductDetail={(prod) => setDetailProduct(prod)}
+                  onOpenProductDetail={(prod) => openProductDetail(prod)}
                 />
               </section>
 
@@ -1592,29 +1730,41 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                       <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-5">
                         {items.map((shop) => {
                           const stats = reviewStatsByShop[shop.shopId];
-                          const displayRating = stats ? stats.avg.toFixed(1) : shop.rating.toFixed(1);
+                          const displayRating = stats && stats.count > 0 ? stats.avg.toFixed(1) : '0.0';
                           const displayCount = stats ? stats.count : 0;
                           const primaryName = shop.nameBn || shop.name;
                           const prodCount = locationProducts.filter((p) => p.shopId === shop.shopId).length;
                           return (
-                            <button
+                            <div
                               key={shop.shopId}
-                              type="button"
-                              onClick={() => {
-                                setSelectedShop(shop);
-                                setSelectedCategory('All');
-                                setSearchTerm('');
-                              }}
-                              className="text-left group border border-slate-200 rounded-xl overflow-hidden bg-white hover:border-emerald-600/60 hover:shadow-sm transition-all cursor-pointer flex flex-col min-w-0"
+                              className="relative group border border-slate-200 rounded-xl overflow-hidden bg-white hover:border-emerald-600/60 hover:shadow-sm transition-all flex flex-col min-w-0"
                             >
-                              <div className="aspect-[4/3] overflow-hidden bg-slate-100 border-b border-slate-100">
-                                <SafeImage
-                                  src={shop.imageUrl}
-                                  alt={primaryName}
-                                  className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
-                                />
-                              </div>
-                              <div className="p-2.5 sm:p-4 flex-1 flex flex-col min-w-0">
+                              <button
+                                type="button"
+                                onClick={(e) => void handleCopyShopLink(shop.shopId, e)}
+                                title={lang === 'bn' ? 'দোকানের লিংক কপি করুন' : 'Copy shop link'}
+                                aria-label={lang === 'bn' ? 'দোকানের লিংক কপি করুন' : 'Copy shop link'}
+                                className="absolute top-2 right-2 z-10 inline-flex items-center justify-center w-7 h-7 rounded-full bg-white/90 text-slate-700 border border-slate-200 shadow-xs hover:text-emerald-700 hover:border-emerald-300 cursor-pointer"
+                              >
+                                {copiedShopId === shop.shopId ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-700" />
+                                ) : (
+                                  <Link2 className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openShop(shop)}
+                                className="text-left cursor-pointer flex flex-col flex-1 min-w-0"
+                              >
+                                <div className="aspect-[4/3] overflow-hidden bg-slate-100 border-b border-slate-100">
+                                  <SafeImage
+                                    src={shop.imageUrl}
+                                    alt={primaryName}
+                                    className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                                  />
+                                </div>
+                                <div className="p-2.5 sm:p-4 flex-1 flex flex-col min-w-0">
                                 <p className="text-[10px] sm:text-[11px] text-slate-500 flex flex-wrap items-center gap-x-1 gap-y-0.5 leading-tight">
                                   <span>{shop.etaMinutes}m</span>
                                   <span>·</span>
@@ -1658,8 +1808,9 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                                   <span className="truncate">{lang === 'bn' ? 'দোকান দেখুন' : 'Visit shop'}</span>
                                   <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 group-hover:translate-x-0.5 transition-transform" />
                                 </div>
-                              </div>
-                            </button>
+                                </div>
+                              </button>
+                            </div>
                           );
                         })}
                       </div>
@@ -2595,7 +2746,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         <ProductDetailModal
           product={detailProduct}
           lang={lang}
-          onClose={() => setDetailProduct(null)}
+          onClose={() => openProductDetail(null)}
           onAddToCart={(prod, q, variant) => addToCart(prod, q, variant)}
           onOpenCustomAmount={(prod) => setCustomAmountProduct(prod)}
         />

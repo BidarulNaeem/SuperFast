@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   collection,
   limit,
@@ -8,7 +8,7 @@ import {
 } from 'firebase/firestore';
 import { AppLang, AppNotification } from '../types';
 import { useAuth } from '../context/AuthContext';
-import { useToast } from './Toast';
+import { StickyAlertPopup } from './StickyAlertPopup';
 import {
   installAudioUnlockListeners,
   playNotificationSound,
@@ -27,23 +27,36 @@ export const NotificationCenterBridge: React.FC<NotificationCenterBridgeProps> =
   onClickNotification,
 }) => {
   const { user, authReady, db } = useAuth();
-  const { notify } = useToast();
+  const [stickyAlerts, setStickyAlerts] = useState<AppNotification[]>([]);
 
   const seenIdsRef = useRef<Set<string>>(new Set());
   const initializedForUidRef = useRef<string | null>(null);
   const onItemsChangeRef = useRef(onItemsChange);
   const onClickNotificationRef = useRef(onClickNotification);
-  const notifyRef = useRef(notify);
   onItemsChangeRef.current = onItemsChange;
   onClickNotificationRef.current = onClickNotification;
-  notifyRef.current = notify;
 
   useEffect(() => {
     installAudioUnlockListeners();
     void registerNotificationServiceWorker();
   }, []);
 
-  // Listen to Service Worker notification clicks (when user taps notification in phone header/shade)
+  // Repeat alert chime gently every 5 seconds while an unacknowledged popup is open
+  useEffect(() => {
+    if (stickyAlerts.length === 0) return;
+    const top = stickyAlerts[0];
+    const shouldRepeat =
+      top.type === 'order_request' ||
+      top.type === 'rider_accepted' ||
+      top.type === 'chat';
+    if (!shouldRepeat) return;
+    const timer = window.setInterval(() => {
+      playNotificationSound(top.type, true);
+    }, 5500);
+    return () => window.clearInterval(timer);
+  }, [stickyAlerts]);
+
+  // Listen to Service Worker notification clicks
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
     const handleSwMessage = (event: MessageEvent) => {
@@ -67,6 +80,7 @@ export const NotificationCenterBridge: React.FC<NotificationCenterBridgeProps> =
     if (!user) {
       seenIdsRef.current.clear();
       initializedForUidRef.current = null;
+      setStickyAlerts([]);
       onItemsChangeRef.current([]);
       return;
     }
@@ -75,6 +89,7 @@ export const NotificationCenterBridge: React.FC<NotificationCenterBridgeProps> =
     if (initializedForUidRef.current !== uid) {
       seenIdsRef.current.clear();
       initializedForUidRef.current = null;
+      setStickyAlerts([]);
     }
 
     const q = query(
@@ -97,7 +112,7 @@ export const NotificationCenterBridge: React.FC<NotificationCenterBridgeProps> =
           return;
         }
 
-        // Subsequent updates: alert for any newly created unread notification
+        // Subsequent updates: queue sticky click-to-dismiss popups + play sound
         const freshUnread: AppNotification[] = [];
         for (const n of list) {
           if (!seenIdsRef.current.has(n.notificationId)) {
@@ -108,17 +123,25 @@ export const NotificationCenterBridge: React.FC<NotificationCenterBridgeProps> =
 
         if (freshUnread.length === 0) return;
 
-        // Play the highest-priority sound once if multiple arrived together
+        // Play the highest-priority sound immediately
         const priority: AppNotification['type'] = freshUnread.some((n) => n.type === 'order_request')
           ? 'order_request'
           : freshUnread.some((n) => n.type === 'chat')
             ? 'chat'
-            : freshUnread[0].type;
-        playNotificationSound(priority);
+            : freshUnread.some((n) => n.type === 'rider_accepted')
+              ? 'rider_accepted'
+              : freshUnread[0].type;
+        playNotificationSound(priority, true);
 
-        // Dispatch phone header / system shade notifications + in-app toast
+        // Keep sticky popup open until user explicitly clicks it
+        setStickyAlerts((prev) => {
+          const existingIds = new Set(prev.map((p) => p.notificationId));
+          const toAdd = freshUnread.filter((n) => !existingIds.has(n.notificationId));
+          return [...toAdd, ...prev];
+        });
+
+        // Also dispatch phone shade / system notification when browser grants permission
         for (const n of freshUnread.slice(0, 3)) {
-          notifyRef.current(`${n.title} — ${n.body}`, 'info');
           void showSystemNotification({
             title: n.title,
             body: n.body,
@@ -136,5 +159,22 @@ export const NotificationCenterBridge: React.FC<NotificationCenterBridgeProps> =
     return unsub;
   }, [authReady, user, db]);
 
-  return null;
+  const handleAcknowledge = useCallback((notif: AppNotification, openTarget: boolean) => {
+    setStickyAlerts((prev) => prev.filter((item) => item.notificationId !== notif.notificationId));
+    if (openTarget && notif.orderId) {
+      onClickNotificationRef.current(notif.orderId, notif.type);
+    }
+  }, []);
+
+  const handleDismissAll = useCallback(() => {
+    setStickyAlerts([]);
+  }, []);
+
+  return (
+    <StickyAlertPopup
+      alerts={stickyAlerts}
+      onAcknowledge={handleAcknowledge}
+      onDismissAll={handleDismissAll}
+    />
+  );
 };

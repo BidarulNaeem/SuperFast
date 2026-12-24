@@ -125,6 +125,34 @@ const ACTIVE_ORDER_STATUSES = [
   'On The Way',
 ];
 
+const ADMIN_SECTION_IDS: readonly AdminSection[] = [
+  'overview',
+  'locations',
+  'shops',
+  'products',
+  'categories',
+  'banners',
+  'branding',
+  'riders',
+  'reports',
+  'customers',
+  'orders',
+  'chats',
+  'returns',
+  'pricing',
+  'ledger',
+  'analytics',
+];
+
+const getAdminSectionFromUrl = (): AdminSection => {
+  if (typeof window === 'undefined') return 'overview';
+  const param = new URLSearchParams(window.location.search).get('tab');
+  if (param && (ADMIN_SECTION_IDS as readonly string[]).includes(param)) {
+    return param as AdminSection;
+  }
+  return 'overview';
+};
+
 export const AdminPortal: React.FC<AdminPortalProps> = ({
   locations,
   categories,
@@ -137,7 +165,27 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const { user, isSuperAdmin, changeAccountPassword } = useAuth();
   const { notify } = useToast();
 
-  const [section, setSection] = useState<AdminSection>('overview');
+  const [section, setSectionState] = useState<AdminSection>(getAdminSectionFromUrl);
+  const setSection = useCallback((next: AdminSection) => {
+    setSectionState(next);
+    if (typeof window !== 'undefined') {
+      const target = next === 'overview' ? '/admin' : `/admin?tab=${encodeURIComponent(next)}`;
+      const current = `${window.location.pathname}${window.location.search}`;
+      if (current !== target) {
+        window.history.pushState(null, '', target);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (window.location.pathname.startsWith('/admin')) {
+        setSectionState(getAdminSectionFromUrl());
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
   const [productShopFilter, setProductShopFilter] = useState<string>('all');
   const [adminLocations, setAdminLocations] = useState<LocationNode[]>(locations);
   const [adminCategories, setAdminCategories] = useState<Category[]>(categories);
@@ -232,13 +280,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setSelectedCustomer(c);
     setSelectedCustomerPhotos({ loading: true });
     try {
-      const [hSnap, r1Snap, r2Snap] = await Promise.all([
-        getDoc(doc(db, 'customerPrivate', c.uid, 'photos', 'house')),
+      const [r1Snap, r2Snap] = await Promise.all([
         getDoc(doc(db, 'customerPrivate', c.uid, 'photos', 'road1')),
         getDoc(doc(db, 'customerPrivate', c.uid, 'photos', 'road2')),
       ]);
       setSelectedCustomerPhotos({
-        house: hSnap.exists() ? (hSnap.data() as CustomerPrivatePhoto).dataUrl : undefined,
         road1: r1Snap.exists() ? (r1Snap.data() as CustomerPrivatePhoto).dataUrl : undefined,
         road2: r2Snap.exists() ? (r2Snap.data() as CustomerPrivatePhoto).dataUrl : undefined,
         loading: false,
@@ -1967,9 +2013,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               {selectedCustomerPhotos.loading ? (
                 <p className="text-xs text-slate-500 py-4">Loading private photos...</p>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {[
-                    { label: 'বাড়ির ছবি (House Photo)', src: selectedCustomerPhotos.house },
+                    ...(selectedCustomerPhotos.house
+                      ? [{ label: 'বাড়ির ছবি (House Photo)', src: selectedCustomerPhotos.house }]
+                      : []),
                     { label: 'রাস্তার পাশ ১ (Road Side 1)', src: selectedCustomerPhotos.road1 },
                     { label: 'রাস্তার পাশ ২ (Road Side 2)', src: selectedCustomerPhotos.road2 },
                   ].map((item) => (
@@ -2054,9 +2102,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             {selectedOrderPhotos.loading ? (
               <p className="text-xs text-slate-500 py-8 text-center">Loading delivery photos...</p>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {[
-                  { label: 'বাড়ির ছবি (House Photo)', src: selectedOrderPhotos.house },
+                  ...(selectedOrderPhotos.house
+                    ? [{ label: 'বাড়ির ছবি (House Photo)', src: selectedOrderPhotos.house }]
+                    : []),
                   { label: 'রাস্তার পাশ ১ (Road Side 1)', src: selectedOrderPhotos.road1 },
                   { label: 'রাস্তার পাশ ২ (Road Side 2)', src: selectedOrderPhotos.road2 },
                 ].map((item) => (

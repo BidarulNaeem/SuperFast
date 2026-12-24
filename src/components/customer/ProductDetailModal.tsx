@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Minus, Plus, ShoppingCart, X } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Link2, Minus, Plus, ShoppingCart, X } from 'lucide-react';
 import { AppLang, Product, ProductVariant } from '../../types';
 import { formatBDT, formatKg } from '../../lib/i18n';
 import {
@@ -36,7 +36,30 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   const [slideIndex, setSlideIndex] = useState(0);
   const [selectedVariantId, setSelectedVariantId] = useState<string>('');
   const [qty, setQty] = useState(1);
+  const [copiedProductLink, setCopiedProductLink] = useState(false);
   const touchStartXRef = useRef<number | null>(null);
+
+  const handleCopyProductLink = async () => {
+    const url = `${window.location.origin}/product/${encodeURIComponent(product.productId)}`;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = url;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setCopiedProductLink(true);
+      window.setTimeout(() => setCopiedProductLink(false), 2000);
+    } catch {
+      // Ignore clipboard denial
+    }
+  };
 
   const selectedVariant = useMemo(
     () => (selectedVariantId ? variants.find((v) => v.variantId === selectedVariantId) : undefined),
@@ -145,7 +168,26 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
       >
         {/* Top Close Header */}
         <div className="sticky top-0 z-10 flex items-center justify-between gap-2 px-4 py-3 bg-white/95 backdrop-blur border-b border-slate-100">
-          <p className="text-sm font-bold text-slate-900 truncate">{displayName}</p>
+          <p className="text-sm font-bold text-slate-900 truncate flex-1">{displayName}</p>
+          <button
+            type="button"
+            onClick={() => void handleCopyProductLink()}
+            title={lang === 'bn' ? 'পণ্যের লিংক কপি করুন' : 'Copy product link'}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer shrink-0 ${
+              copiedProductLink
+                ? 'bg-emerald-700 text-white border-emerald-700'
+                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+            }`}
+          >
+            {copiedProductLink ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
+            {copiedProductLink
+              ? lang === 'bn'
+                ? 'কপি হয়েছে'
+                : 'Copied'
+              : lang === 'bn'
+                ? 'লিংক'
+                : 'Link'}
+          </button>
           <button
             type="button"
             onClick={onClose}

@@ -1,5 +1,5 @@
-import React, { useMemo } from 'react';
-import { Layers, Minus, Plus, ShoppingCart } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Check, Layers, Link2, Minus, Plus, ShoppingCart } from 'lucide-react';
 import { AppLang, CartItem, Product, Shop } from '../../types';
 import { COPY, formatBDT, formatKg } from '../../lib/i18n';
 import {
@@ -43,6 +43,21 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
   onOpenProductDetail,
 }) => {
   const t = COPY[lang];
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const handleCopyLink = async (e: React.MouseEvent, productId: string) => {
+    e.stopPropagation();
+    const url = `${window.location.origin}/product/${encodeURIComponent(productId)}`;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+      }
+      setCopiedId(productId);
+      window.setTimeout(() => setCopiedId((prev) => (prev === productId ? null : prev)), 2000);
+    } catch {
+      // Ignore clipboard denial
+    }
+  };
 
   const cartItemByProductId = useMemo(() => {
     const map: Record<string, CartItem> = {};
@@ -242,6 +257,19 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
               {lang === 'bn' ? `${variants.length} সাইজ` : `${variants.length} sizes`}
             </span>
           )}
+          <button
+            type="button"
+            onClick={(e) => void handleCopyLink(e, product.productId)}
+            aria-label={lang === 'bn' ? 'পণ্যের লিংক কপি করুন' : 'Copy product link'}
+            title={lang === 'bn' ? 'পণ্যের লিংক কপি করুন' : 'Copy product link'}
+            className={`absolute top-2 right-2 w-7 h-7 rounded-full border shadow-xs flex items-center justify-center cursor-pointer transition-colors ${
+              copiedId === product.productId
+                ? 'bg-emerald-700 text-white border-emerald-700'
+                : 'bg-white/90 text-slate-700 border-slate-200 hover:bg-white'
+            }`}
+          >
+            {copiedId === product.productId ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
+          </button>
           {isOutOfStock && (
             <div className="absolute inset-0 bg-white/75 flex items-center justify-center">
               <span className="px-2.5 py-1 rounded bg-slate-900/85 text-white text-[11px] font-semibold">

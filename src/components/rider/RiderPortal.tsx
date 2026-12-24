@@ -106,6 +106,34 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   const [shopClosedNote, setShopClosedNote] = useState('');
   const [shopClosedBusy, setShopClosedBusy] = useState(false);
 
+  // URL-synced tabs for Rider Portal (/rider?tab=requests|active|history)
+  const getRiderTabFromUrl = (): 'requests' | 'active' | 'history' => {
+    if (typeof window === 'undefined') return 'requests';
+    const p = new URLSearchParams(window.location.search).get('tab');
+    if (p === 'active' || p === 'history' || p === 'requests') return p;
+    return 'requests';
+  };
+  const [riderTab, setRiderTabState] = useState<'requests' | 'active' | 'history'>(getRiderTabFromUrl);
+  const setRiderTab = (next: 'requests' | 'active' | 'history') => {
+    setRiderTabState(next);
+    if (typeof window !== 'undefined') {
+      const target = next === 'requests' ? '/rider' : `/rider?tab=${next}`;
+      const current = `${window.location.pathname}${window.location.search}`;
+      if (current !== target) {
+        window.history.pushState(null, '', target);
+      }
+    }
+  };
+  useEffect(() => {
+    const onPopState = () => {
+      if (window.location.pathname.startsWith('/rider')) {
+        setRiderTabState(getRiderTabFromUrl());
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   // Live Memo, Shop Due Settlement, and Doorstep Delivery-Charge-Only Return states
   const [memoOrderId, setMemoOrderId] = useState<string | null>(null);
   const [settleOrder, setSettleOrder] = useState<Order | null>(null);
@@ -533,7 +561,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         nidLastFour: nidLastFour.trim().slice(0, 20),
         approvalStatus: 'pending',
         isOnline: false,
-        rating: 5.0,
+        rating: 0,
         completedDeliveries: 0,
         totalEarnings: 0,
         createdAt: serverTimestamp(),
@@ -1080,6 +1108,42 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         </div>
       </div>
 
+      {(() => {
+        const isOrderOpenForRider = (ord: Order) =>
+          ['Accepted', 'Shopping / Preparing', 'Picked Up', 'On The Way'].includes(ord.status) ||
+          (ord.shopPaymentStatus === 'due' && ord.subtotal > 0) ||
+          ((ord.returnType === 'partial' || ord.returnType === 'full') &&
+            (ord.returnedItems?.length || 0) > 0 &&
+            ord.returnHandoverStatus !== 'handed_over');
+        const activeList = myOrders.filter(isOrderOpenForRider);
+        const historyList = myOrders.filter((o) => !isOrderOpenForRider(o));
+        const displayedOrders = riderTab === 'history' ? historyList : activeList;
+        return (
+          <>
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start w-fit max-w-full overflow-x-auto">
+              {(
+                [
+                  { id: 'requests', label: lang === 'bn' ? `নতুন রিকোয়েস্ট (${availableOrders.length})` : `Requests (${availableOrders.length})` },
+                  { id: 'active', label: lang === 'bn' ? `চলমান ডেলিভারি (${activeList.length})` : `Active (${activeList.length})` },
+                  { id: 'history', label: lang === 'bn' ? `সম্পন্ন (${historyList.length})` : `History (${historyList.length})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setRiderTab(tab.id)}
+                  className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    riderTab === tab.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+      {riderTab === 'requests' && (
       <section className="space-y-3">
         <h2 className="text-lg font-semibold text-slate-900">
           Incoming order requests ({availableOrders.length})
@@ -1187,15 +1251,29 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
           </div>
         )}
       </section>
+      )}
 
+      {riderTab !== 'requests' && (
       <section className="space-y-4">
-        <h2 className="text-lg font-semibold text-slate-900">My assigned deliveries</h2>
-        {myOrders.length === 0 ? (
+        <h2 className="text-lg font-semibold text-slate-900">
+          {riderTab === 'history'
+            ? lang === 'bn'
+              ? 'সম্পন্ন ডেলিভারি ও ইতিহাস'
+              : 'Completed deliveries'
+            : lang === 'bn'
+              ? 'চলমান ডেলিভারি ও ডিউ'
+              : 'My active deliveries'}
+        </h2>
+        {displayedOrders.length === 0 ? (
           <div className="border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
-            Accept an incoming request to start delivering.
+            {riderTab === 'history'
+              ? lang === 'bn'
+                ? 'এখনো কোনো সম্পন্ন ডেলিভারি নেই।'
+                : 'No completed deliveries yet.'
+              : 'Accept an incoming request to start delivering.'}
           </div>
         ) : (
-          myOrders.map((ord) => {
+          displayedOrders.map((ord) => {
             const active = ['Accepted', 'Shopping / Preparing', 'Picked Up', 'On The Way'].includes(ord.status);
             const contact = privateContacts[ord.orderId];
             const dPhotos = deliveryPhotos[ord.orderId];
@@ -1514,6 +1592,10 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
           })
         )}
       </section>
+      )}
+          </>
+        );
+      })()}
 
       {/* INCOMING ORDER DETAILS MODAL (Accept / Ignore) */}
       {previewOrder && (

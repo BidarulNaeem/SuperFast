@@ -8,8 +8,6 @@ import {
 import {
   AlertTriangle,
   CheckCircle2,
-  Eye,
-  EyeOff,
   Lock,
   MapPin,
   ShieldCheck,
@@ -29,8 +27,8 @@ import {
   getPrivatePhotoPath,
   hashPhoneNumber,
   isValidBdPhone,
-  isValidCustomerPin,
   normalizeBdPhone,
+  phoneOnlyAuthSecret,
   phoneToAuthEmail,
 } from '../../lib/photos';
 import { useAuth } from '../../context/AuthContext';
@@ -58,7 +56,6 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
   locations,
   locationsLoading,
   onCompleted,
-  onOpenAdminPortal,
 }) => {
   const {
     user,
@@ -76,12 +73,14 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
 
   const [mode, setMode] = useState<'register' | 'signin'>('register');
 
-  // Sign-in form (Mobile Number + Password)
+  // Phone-only sign-in form (NO password or PIN required)
   const [loginPhone, setLoginPhone] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
   const [loginBusy, setLoginBusy] = useState(false);
+  // Hidden legacy fallback ONLY shown if an old PIN/password account tries to sign in
+  const [showLegacyPinFallback, setShowLegacyPinFallback] = useState(false);
+  const [legacyPin, setLegacyPin] = useState('');
 
-  // Registration form (Phone Number only — no Gmail or OTP required)
+  // Registration form (Phone number only + 2 Road Side photos — NO password/PIN, NO house photo)
   const [fullName, setFullName] = useState(profile?.displayName || user?.displayName || '');
   const [phone, setPhone] = useState(profile?.phone || '');
   const [address, setAddress] = useState(profile?.residentialAddress || '');
@@ -89,20 +88,15 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
     profile?.selectedLocation || EMPTY_CHAIN
   );
   const [locationConfirmed, setLocationConfirmed] = useState(false);
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPin, setShowPin] = useState(false);
 
-  // Exactly 3 mandatory private location photos (NO face/profile photo)
-  const [housePhoto, setHousePhoto] = useState<CompressedPhotoResult | null>(null);
+  // Exactly 2 mandatory private road side location photos (NO house photo, NO face photo)
   const [roadSidePhoto1, setRoadSidePhoto1] = useState<CompressedPhotoResult | null>(null);
   const [roadSidePhoto2, setRoadSidePhoto2] = useState<CompressedPhotoResult | null>(null);
 
   const [uploadProgress, setUploadProgress] = useState<{
-    house: number | null;
     road1: number | null;
     road2: number | null;
-  }>({ house: null, road1: null, road2: null });
+  }>({ road1: null, road2: null });
 
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
@@ -153,16 +147,13 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
       setFormError('সঠিক বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।');
       return;
     }
-    if (!isValidCustomerPin(loginPassword) && loginPassword.length < 6) {
-      setFormError('সঠিক ৪ ডিজিটের পিন দিন।');
-      return;
-    }
     setLoginBusy(true);
     try {
-      await signInWithEmailPassword(
-        phoneToAuthEmail(normalizedPhone),
-        customerPinToAuthPassword(loginPassword)
-      );
+      const secret =
+        showLegacyPinFallback && legacyPin.trim()
+          ? customerPinToAuthPassword(legacyPin)
+          : phoneOnlyAuthSecret(normalizedPhone);
+      await signInWithEmailPassword(phoneToAuthEmail(normalizedPhone), secret);
       notify('সফলভাবে লগইন হয়েছে।', 'success');
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
@@ -174,7 +165,12 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
       ) {
         setFormError(msg);
       } else {
-        setFormError('লগইন করা যায়নি। আপনার মোবাইল নম্বর ও ৪ ডিজিটের পিন যাচাই করুন।');
+        setShowLegacyPinFallback(true);
+        setFormError(
+          showLegacyPinFallback && legacyPin.trim()
+            ? 'লগইন করা যায়নি। মোবাইল নম্বর অথবা পুরনো পিন/পাসওয়ার্ড যাচাই করুন।'
+            : 'এই নম্বরে সরাসরি প্রবেশ করা যায়নি। নতুন কাস্টমার হলে "নতুন অ্যাকাউন্ট" ট্যাবে যান, অথবা পুরনো পিন দিয়ে তৈরি করা অ্যাকাউন্ট হলে নিচে পিন লিখুন।'
+        );
       }
     } finally {
       setLoginBusy(false);
@@ -210,70 +206,64 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
       setFormError('আপনার স্থায়ী ডেলিভারি লোকেশন নিশ্চিতকরণ চেকবক্সে টিক দিন।');
       return;
     }
-    if (!isCompletingPendingUser) {
-      if (!isValidCustomerPin(password)) {
-        setFormError('সঠিক ৪ সংখ্যার পিন দিন (শুধুমাত্র ০–৯ সংখ্যা, যেমন: 1234)।');
-        return;
-      }
-      if (password !== confirmPassword) {
-        setFormError('দুইবারের পিন মিলছে না। একই ৪ সংখ্যার পিন লিখুন।');
-        return;
-      }
-    }
-    if (!housePhoto || !roadSidePhoto1 || !roadSidePhoto2) {
+    if (!roadSidePhoto1 || !roadSidePhoto2) {
       setFormError(
-        'রেজিস্ট্রেশন সম্পন্ন করতে অবশ্যই ৩টি ছবিই আপলোড করুন: বাড়ির ছবি, রাস্তার পাশের ছবি ১, এবং রাস্তার পাশের ছবি ২।'
+        'রেজিস্ট্রেশন সম্পন্ন করতে অবশ্যই রাস্তার ২টি ছবিই আপলোড করুন: রাস্তার পাশের ছবি ১ এবং রাস্তার পাশের ছবি ২।'
       );
       return;
     }
 
     setSubmitting(true);
-    setUploadProgress({ house: 10, road1: 10, road2: 10 });
+    setUploadProgress({ road1: 15, road2: 15 });
     try {
       const authEmail = phoneToAuthEmail(normalizedPhone);
+      const authSecret = phoneOnlyAuthSecret(normalizedPhone);
       let targetUser = user;
       if (!isCompletingPendingUser) {
-        targetUser = await registerWithEmailPassword(
-          authEmail,
-          customerPinToAuthPassword(password),
-          cleanName
-        );
+        try {
+          targetUser = await registerWithEmailPassword(authEmail, authSecret, cleanName);
+        } catch (regErr) {
+          if (regErr instanceof Error && regErr.message.includes('email-already-in-use')) {
+            // Returning phone-only customer: sign them right in seamlessly
+            try {
+              await signInWithEmailPassword(authEmail, authSecret);
+              notify('আপনার আগের অ্যাকাউন্টে লগইন হয়েছে।', 'success');
+              return;
+            } catch {
+              setMode('signin');
+              setLoginPhone(phone);
+              setShowLegacyPinFallback(true);
+              setFormError('এই মোবাইল নম্বরটি ইতিমধ্যে নিবন্ধিত আছে। লগইন ট্যাবে গিয়ে প্রবেশ করুন।');
+              return;
+            }
+          }
+          throw regErr;
+        }
       }
 
       if (!targetUser) {
         setFormError('অ্যাকাউন্ট সেশন তৈরি করা যায়নি।');
         setSubmitting(false);
-        setUploadProgress({ house: null, road1: null, road2: null });
+        setUploadProgress({ road1: null, road2: null });
         return;
       }
 
-      // Duplicate phone check via SHA-256 hash registry (no phone enumeration possible)
+      // Duplicate phone check via SHA-256 hash registry
       const phoneHash = await hashPhoneNumber(normalizedPhone);
       const phoneRegRef = doc(db, 'phoneRegistry', phoneHash);
       const existingPhoneSnap = await getDoc(phoneRegRef);
       if (existingPhoneSnap.exists() && existingPhoneSnap.data()?.uid !== targetUser.uid) {
         setFormError('এই মোবাইল নম্বরটি ইতিমধ্যে অন্য একটি SuperFast অ্যাকাউন্টে ব্যবহৃত হয়েছে।');
         setSubmitting(false);
-        setUploadProgress({ house: null, road1: null, road2: null });
+        setUploadProgress({ road1: null, road2: null });
         return;
       }
 
-      // Upload all 3 required private location photos individually with clear progress
-      const housePath = getPrivatePhotoPath(targetUser.uid, 'house');
+      // Upload the 2 required private road side photos
       const road1Path = getPrivatePhotoPath(targetUser.uid, 'road1');
       const road2Path = getPrivatePhotoPath(targetUser.uid, 'road2');
 
-      setUploadProgress({ house: 40, road1: 10, road2: 10 });
-      await setDoc(doc(db, 'customerPrivate', targetUser.uid, 'photos', 'house'), {
-        customerId: targetUser.uid,
-        category: 'house',
-        dataUrl: housePhoto.dataUrl,
-        mimeType: housePhoto.mimeType,
-        sizeBytes: housePhoto.sizeBytes,
-        updatedAt: serverTimestamp(),
-      });
-      setUploadProgress({ house: 100, road1: 45, road2: 10 });
-
+      setUploadProgress({ road1: 50, road2: 15 });
       await setDoc(doc(db, 'customerPrivate', targetUser.uid, 'photos', 'road1'), {
         customerId: targetUser.uid,
         category: 'road1',
@@ -282,7 +272,7 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
         sizeBytes: roadSidePhoto1.sizeBytes,
         updatedAt: serverTimestamp(),
       });
-      setUploadProgress({ house: 100, road1: 100, road2: 50 });
+      setUploadProgress({ road1: 100, road2: 55 });
 
       await setDoc(doc(db, 'customerPrivate', targetUser.uid, 'photos', 'road2'), {
         customerId: targetUser.uid,
@@ -292,7 +282,7 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
         sizeBytes: roadSidePhoto2.sizeBytes,
         updatedAt: serverTimestamp(),
       });
-      setUploadProgress({ house: 100, road1: 100, road2: 100 });
+      setUploadProgress({ road1: 100, road2: 100 });
 
       if (!existingPhoneSnap.exists()) {
         await setDoc(phoneRegRef, {
@@ -316,13 +306,12 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
         selectedLocation: locationChain,
         locationLabel: locLabel.slice(0, 200),
         locationConfirmedAt: serverTimestamp(),
-        // Honest contact storage: phone number is not falsely marked verified
         emailVerified: false,
         phoneVerified: false,
-        housePhotoUrl: housePath,
+        housePhotoUrl: '',
         roadSidePhoto1Url: road1Path,
         roadSidePhoto2Url: road2Path,
-        hasHousePhoto: true,
+        hasHousePhoto: false,
         hasRoadSidePhoto1: true,
         hasRoadSidePhoto2: true,
         registrationComplete: true,
@@ -332,21 +321,31 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
 
       await setDoc(doc(db, 'users', targetUser.uid), updatedProfile, { merge: true });
 
+      // Cache road photos locally right away to avoid re-reading them from Firestore
+      try {
+        localStorage.setItem(
+          `superfast_cust_photos_v2_${targetUser.uid}`,
+          JSON.stringify({
+            ts: Date.now(),
+            road1: roadSidePhoto1.dataUrl,
+            road2: roadSidePhoto2.dataUrl,
+          })
+        );
+      } catch {
+        // Ignore quota error
+      }
+
       setProfileState(updatedProfile);
       notify(
         lang === 'bn'
-          ? 'নিবন্ধন সম্পন্ন হয়েছে! আপনার স্থায়ী লোকেশন ও ৩টি ছবি সংরক্ষিত হয়েছে।'
-          : 'Registration complete! Your permanent delivery location and 3 photos are saved.',
+          ? 'নিবন্ধন সম্পন্ন হয়েছে! আপনার লোকেশন ও রাস্তার ২টি ছবি সংরক্ষিত হয়েছে।'
+          : 'Registration complete! Your delivery location and 2 road photos are saved.',
         'success'
       );
       onCompleted(locationChain);
     } catch (err) {
-      setUploadProgress({ house: null, road1: null, road2: null });
-      if (err instanceof Error && err.message.includes('email-already-in-use')) {
-        setFormError('এই মোবাইল নম্বরটি ইতিমধ্যে নিবন্ধিত আছে। লগইন ট্যাবে গিয়ে সাইন ইন করুন।');
-      } else {
-        handleFirestoreError(err, OperationType.WRITE, `customer-registration/${user?.uid || 'new'}`);
-      }
+      setUploadProgress({ road1: null, road2: null });
+      handleFirestoreError(err, OperationType.WRITE, `customer-registration/${user?.uid || 'new'}`);
     } finally {
       setSubmitting(false);
     }
@@ -357,7 +356,7 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
       <div className="mb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-medium text-emerald-800 mb-1.5">
-            {lang === 'bn' ? 'সুপারফাস্ট গ্রাহক নিবন্ধন' : 'SuperFast Customer Access'}
+            {lang === 'bn' ? 'সুপারফাস্ট গ্রাহক প্রবেশ' : 'SuperFast Customer Access'}
           </p>
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900">
             {isCompletingPendingUser
@@ -369,13 +368,13 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
                   ? 'নতুন গ্রাহক অ্যাকাউন্ট তৈরি করুন'
                   : 'Create your customer account'
                 : lang === 'bn'
-                  ? 'আপনার অ্যাকাউন্টে লগইন করুন'
-                  : 'Sign in to your account'}
+                  ? 'ফোন নম্বর দিয়ে প্রবেশ করুন'
+                  : 'Sign in with phone number'}
           </h1>
           <p className="text-sm text-slate-600 mt-1 max-w-2xl">
             {lang === 'bn'
-              ? 'নিবন্ধনের সময় আপনার স্থায়ী ডেলিভারি লোকেশন ও বাড়ি/রাস্তার ৩টি গোপন ছবি আপলোড করুন। কোনো OTP যাচাইকরণের প্রয়োজন নেই।'
-              : 'Enter your contact details, set your permanent delivery location, and upload your House Photo and 2 Road Side photos. No OTP required.'}
+              ? 'কোনো পাসওয়ার্ড বা পিন লাগবে না—শুধু মোবাইল নম্বর দিলেই হবে। নিবন্ধনের সময় রাস্তার ২টি ছবি আপলোড করুন।'
+              : 'No password or PIN required—just enter your mobile number. Upload 2 road side photos to register.'}
           </p>
         </div>
 
@@ -386,12 +385,13 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
               onClick={() => {
                 setMode('register');
                 setFormError('');
+                setShowLegacyPinFallback(false);
               }}
               className={`px-4 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
                 mode === 'register' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
               }`}
             >
-              Register
+              {lang === 'bn' ? 'নতুন অ্যাকাউন্ট' : 'Register'}
             </button>
             <button
               type="button"
@@ -403,7 +403,7 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
                 mode === 'signin' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
               }`}
             >
-              Sign In
+              {lang === 'bn' ? 'লগইন' : 'Sign In'}
             </button>
           </div>
         )}
@@ -422,36 +422,24 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
                 value={loginPhone}
                 onChange={(e) => setLoginPhone(e.target.value)}
                 placeholder="017XXXXXXXX"
-                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                className="w-full px-3 py-2.5 text-sm font-mono border border-slate-300 rounded-lg"
               />
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                ৪ ডিজিটের পিন (4-Digit PIN)
-              </label>
-              <div className="relative">
+
+            {showLegacyPinFallback && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  পুরনো অ্যাকাউন্টের পিন / পাসওয়ার্ড (ঐচ্ছিক)
+                </label>
                 <input
-                  type={showPin ? 'text' : 'password'}
-                  inputMode="numeric"
-                  required
-                  value={loginPassword}
-                  onChange={(e) => setLoginPassword(e.target.value)}
-                  placeholder="আপনার ৪ সংখ্যার পিন দিন"
-                  className="w-full px-3 py-2 pr-10 text-sm font-mono tracking-widest border border-slate-300 rounded-lg"
+                  type="password"
+                  value={legacyPin}
+                  onChange={(e) => setLegacyPin(e.target.value)}
+                  placeholder="আগের ৪ ডিজিট পিন থাকলে দিন"
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
                 />
-                <button
-                  type="button"
-                  onClick={() => setShowPin((s) => !s)}
-                  aria-label={showPin ? 'পিন লুকান' : 'পিন দেখুন'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
-                >
-                  {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
               </div>
-              <p className="text-[11px] text-slate-500 mt-1">
-                আগের অ্যাকাউন্টে পাসওয়ার্ড দেওয়া থাকলে সেই পাসওয়ার্ড দিয়েও লগইন করা যাবে।
-              </p>
-            </div>
+            )}
 
             {formError && (
               <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2 whitespace-pre-line">
@@ -464,7 +452,7 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
               disabled={loginBusy}
               className="w-full py-2.5 bg-emerald-700 text-white text-sm font-semibold rounded-lg hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
             >
-              {loginBusy ? 'লগইন হচ্ছে...' : 'মোবাইল নম্বর দিয়ে লগইন করুন'}
+              {loginBusy ? 'প্রবেশ হচ্ছে...' : 'প্রবেশ করুন'}
             </button>
           </form>
         </div>
@@ -524,59 +512,9 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
               />
             </div>
 
-            {!isCompletingPendingUser && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    ৪ ডিজিটের পিন (4-Digit PIN) *
-                  </label>
-                  <div className="relative">
-                    <input
-                      type={showPin ? 'text' : 'password'}
-                      inputMode="numeric"
-                      pattern="\d{4}"
-                      maxLength={4}
-                      required
-                      value={password}
-                      onChange={(e) =>
-                        setPassword(e.target.value.replace(/\D/g, '').slice(0, 4))
-                      }
-                      placeholder="•••• (যেমন: 1234)"
-                      className="w-full px-3 py-2 pr-10 text-sm font-mono tracking-widest border border-slate-300 rounded-lg"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPin((s) => !s)}
-                      aria-label={showPin ? 'পিন লুকান' : 'পিন দেখুন'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
-                    >
-                      {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    পিন নিশ্চিত করুন (আবার একই ৪ ডিজিট দিন) *
-                  </label>
-                  <input
-                    type={showPin ? 'text' : 'password'}
-                    inputMode="numeric"
-                    pattern="\d{4}"
-                    maxLength={4}
-                    required
-                    value={confirmPassword}
-                    onChange={(e) =>
-                      setConfirmPassword(e.target.value.replace(/\D/g, '').slice(0, 4))
-                    }
-                    placeholder="•••• (আবার লিখুন)"
-                    className="w-full px-3 py-2 text-sm font-mono tracking-widest border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <p className="sm:col-span-2 text-[11px] text-emerald-800 -mt-2">
-                  পাসওয়ার্ডের দরকার নেই—শুধু আপনার মনে থাকে এমন ৪টি সংখ্যা দুইবার দিলেই অ্যাকাউন্ট তৈরি হয়ে যাবে।
-                </p>
-              </div>
-            )}
+            <p className="text-[11px] text-emerald-800">
+              পাসওয়ার্ড বা পিন লাগবে না—শুধু মোবাইল নম্বর দিলেই আপনার অ্যাকাউন্ট তৈরি ও লগইন হবে।
+            </p>
           </section>
 
           {/* 2. Permanent Delivery Location */}
@@ -613,25 +551,17 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
             )}
           </section>
 
-          {/* 3. Required 3 Private Location Photos (NO face/profile photo) */}
+          {/* 3. Required 2 Private Road Side Photos (NO house photo) */}
           <section className="space-y-3">
             <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2 border-b border-slate-100 pb-2">
               <Lock className="w-4 h-4 text-emerald-700" />
-              3. ডেলিভারির জন্য বাধ্যতামূলক ৩টি গোপন ছবি (Mandatory Location Photos)
+              3. ডেলিভারির জন্য বাধ্যতামূলক রাস্তার ২টি গোপন ছবি (Mandatory Road Side Photos)
             </h2>
             <p className="text-xs text-slate-600">
-              সবগুলো ছবি গোপনে সংরক্ষিত থাকবে। শুধুমাত্র আপনি, Super Admin, এবং আপনার অর্ডারে নির্ধারিত (assigned) ডেলিভারি রাইডার এই ছবিগুলো দেখতে পারবেন। অর্ডার অন্য রাইডারকে দেওয়া হলে আগের রাইডারের অ্যাক্সেস সাথে সাথে বন্ধ হয়ে যাবে।
+              ছবিগুলো গোপনে সংরক্ষিত থাকবে। শুধুমাত্র আপনি, Super Admin, এবং আপনার অর্ডারে নির্ধারিত রাইডার এই ছবিগুলো দেখতে পারবেন।
             </p>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <PrivatePhotoUpload
-                category="house"
-                label="বাড়ির ছবি (House Photo)"
-                helperText="আপনার বাড়ি বা ভবনের স্পষ্ট সামনের ছবি।"
-                value={housePhoto}
-                progressPercent={uploadProgress.house}
-                onChange={setHousePhoto}
-              />
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <PrivatePhotoUpload
                 category="road1"
                 label="রাস্তার পাশের ছবি ১ (Road Side Photo 1)"

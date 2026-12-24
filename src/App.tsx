@@ -29,6 +29,10 @@ import {
 import { COPY } from './lib/i18n';
 import { customerDb as db } from './lib/firebase';
 import { registerPortalDb } from './lib/syncQueue';
+import {
+  readCatalogItemsFromIdb,
+  writeCatalogItemsToIdb,
+} from './lib/catalogCache';
 import { getLocationLabel, resolveLocationChain } from './lib/locations';
 import { DEFAULT_PLATFORM_SETTINGS } from './lib/pricing';
 import { getProductVariants, resolveProductForVariant } from './lib/units';
@@ -71,7 +75,7 @@ const STORAGE_CATALOG_ITEMS_KEY = 'superfast_catalog_items_v1';
 const STORAGE_HERO_SLIDES_KEY = 'superfast_hero_slides_v1';
 const STORAGE_BRANDING_KEY = 'superfast_portal_branding_v1';
 const STORAGE_CATALOG_TS_KEY = 'superfast_catalog_fetched_at_v1';
-const CATALOG_CACHE_TTL_MS = 30 * 60 * 1000;
+const CATALOG_CACHE_TTL_MS = 60 * 60 * 1000; // 60 minutes stale-while-revalidate
 const MAX_ITEMS_CACHE_BYTES = 1_800_000;
 
 function readCatalogCacheTimestamp(): number {
@@ -222,6 +226,17 @@ function getPortalFromPath(pathname: string): PortalView {
   return 'customer';
 }
 
+function getCustomerTabFromLocation(): 'browse' | 'orders' | 'account' {
+  if (typeof window === 'undefined') return 'browse';
+  const clean = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+  if (clean === '/orders') return 'orders';
+  if (clean === '/account') return 'account';
+  const tabParam = new URLSearchParams(window.location.search).get('tab')?.toLowerCase();
+  if (tabParam === 'orders') return 'orders';
+  if (tabParam === 'account') return 'account';
+  return 'browse';
+}
+
 function getPathForPortal(portal: PortalView): string {
   if (portal === 'rider') return '/rider';
   if (portal === 'admin') return '/admin';
@@ -247,6 +262,7 @@ function SuperFastShell() {
     if (typeof window === 'undefined') return;
     const handlePopState = () => {
       setPortalState(getPortalFromPath(window.location.pathname));
+      setCustomerTabState(getCustomerTabFromLocation());
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -289,7 +305,18 @@ function SuperFastShell() {
   const [selectedLocation, setSelectedLocation] = useState<SelectedLocationChain | null>(null);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [cartOpen, setCartOpen] = useState(false);
-  const [customerTab, setCustomerTab] = useState<'browse' | 'orders' | 'account'>('browse');
+  const [customerTab, setCustomerTabState] = useState<'browse' | 'orders' | 'account'>(() =>
+    getCustomerTabFromLocation()
+  );
+  const setCustomerTab = useCallback((tab: 'browse' | 'orders' | 'account') => {
+    setCustomerTabState(tab);
+    if (typeof window !== 'undefined' && getPortalFromPath(window.location.pathname) === 'customer') {
+      const nextUrl = tab === 'browse' ? '/' : `/?tab=${tab}`;
+      if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
+        window.history.pushState({ portal: 'customer', tab }, '', nextUrl);
+      }
+    }
+  }, []);
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [focusRiderOrderId, setFocusRiderOrderId] = useState<string | null>(null);
@@ -371,17 +398,25 @@ function SuperFastShell() {
         setShops(nextShops);
         setProducts(nextProducts);
         writeCachedItems({ shops: nextShops, products: nextProducts });
-        if (slideSnap) {
-          const nextSlides = slideSnap.docs
-            .map((d) => d.data() as HeroSlide)
-            .sort(
-              (a, b) =>
-                (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0) ||
-                a.slideId.localeCompare(b.slideId)
-            );
-          setHeroSlides(nextSlides);
-          writeCachedHeroSlides(nextSlides);
+        const sortedSlides = slideSnap
+          ? slideSnap.docs
+              .map((d) => d.data() as HeroSlide)
+              .sort(
+                (a, b) =>
+                  (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0) ||
+                  a.slideId.localeCompare(b.slideId)
+              )
+          : undefined;
+        if (sortedSlides) {
+          setHeroSlides(sortedSlides);
+          writeCachedHeroSlides(sortedSlides);
         }
+        // Always persist full catalog snapshot to high-quota IndexedDB for instant zero-buffering load
+        void writeCatalogItemsToIdb({
+          shops: nextShops,
+          products: nextProducts,
+          heroSlides: sortedSlides,
+        });
       })
       .catch((err) => {
         console.warn('Firestore catalog items fetch error:', err);
@@ -390,22 +425,50 @@ function SuperFastShell() {
     await Promise.all([metaPromise, itemsPromise]);
   }, []);
 
-  // Load catalog on mount only when cache is missing or older than 10 minutes
+  // Hydrate immediately from IndexedDB (zero buffering even when images exceed localStorage limits)
+  // and only hit Firestore when cache is missing or older than 60 minutes.
   useEffect(() => {
-    const cachedTs = readCatalogCacheTimestamp();
-    const hasFreshCache =
-      Boolean(cachedMeta && cachedMeta.locations.length > 0 && cachedItems && cachedItems.shops.length > 0) &&
-      Date.now() - cachedTs < CATALOG_CACHE_TTL_MS;
-    if (hasFreshCache) {
-      lastCatalogFetchRef.current = cachedTs;
-      return;
-    }
     let active = true;
-    void loadCatalog(() => !active);
+    const bootstrapCatalog = async () => {
+      const cachedTs = readCatalogCacheTimestamp();
+      let hasItems = Boolean(cachedItems && cachedItems.shops.length > 0);
+      let idbTs = 0;
+
+      if (!hasItems || heroSlides.length === 0) {
+        const idbSnap = await readCatalogItemsFromIdb<Shop, Product, HeroSlide>();
+        if (!active) return;
+        if (idbSnap && Array.isArray(idbSnap.shops) && idbSnap.shops.length > 0) {
+          hasItems = true;
+          idbTs = Number(idbSnap.ts || 0);
+          setShops((prev) => (prev.length > 0 ? prev : idbSnap.shops!));
+          if (Array.isArray(idbSnap.products)) {
+            setProducts((prev) => (prev.length > 0 ? prev : idbSnap.products!));
+          }
+          if (Array.isArray(idbSnap.heroSlides) && idbSnap.heroSlides.length > 0) {
+            setHeroSlides((prev) => (prev.length > 0 ? prev : idbSnap.heroSlides!));
+          }
+        }
+      }
+
+      const effectiveTs = Math.max(cachedTs, idbTs);
+      const hasFreshCache =
+        Boolean(cachedMeta && cachedMeta.locations.length > 0 && hasItems) &&
+        Date.now() - effectiveTs < CATALOG_CACHE_TTL_MS;
+
+      if (hasFreshCache) {
+        lastCatalogFetchRef.current = effectiveTs;
+        return;
+      }
+
+      // If we already rendered cached data, refresh silently in the background (zero buffering!)
+      void loadCatalog(() => !active);
+    };
+    void bootstrapCatalog();
     return () => {
       active = false;
     };
-  }, [loadCatalog, cachedMeta, cachedItems]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadCatalog]);
 
   // Refresh catalog only when returning from Admin or after 10+ minutes stale
   useEffect(() => {

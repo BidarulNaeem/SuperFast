@@ -368,7 +368,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       phone: shopPhone.trim().slice(0, 30),
       openingHours: shopHours.trim().slice(0, 100),
       imageUrl: shopImg.trim() || GENERATED_IMAGES.shopFreshMart,
-      rating: existingShop?.rating ?? 5.0,
+      rating: existingShop?.rating ?? 0,
       etaMinutes: Math.max(10, Number(shopEta) || 25),
       isFeatured: existingShop?.isFeatured ?? true,
       isAvailable: existingShop?.isAvailable ?? true,

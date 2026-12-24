@@ -39,6 +39,7 @@ import {
   isValidGmail,
   isValidPassword,
   normalizeBdPhone,
+  phoneOnlyAuthSecret,
   phoneToAuthEmail,
 } from '../../lib/photos';
 import { useAuth } from '../../context/AuthContext';
@@ -189,8 +190,8 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
       setEditing(null);
       return;
     }
-    if (isPhoneOnlyAccount && !phonePasswordConfirm) {
-      setStatusError('Enter your current password to update your login mobile number.');
+    if (!isPhoneOnlyAccount && !phonePasswordConfirm) {
+      setStatusError('Enter your current password to update your mobile number.');
       return;
     }
     setSaving(true);
@@ -204,8 +205,15 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
         return;
       }
 
-      if (isPhoneOnlyAccount) {
-        await changeAccountEmail(phonePasswordConfirm, phoneToAuthEmail(normalized));
+      if (isPhoneOnlyAccount && profile.normalizedPhone) {
+        try {
+          await changeAccountEmail(
+            phoneOnlyAuthSecret(profile.normalizedPhone),
+            phoneToAuthEmail(normalized)
+          );
+        } catch {
+          // Legacy PIN phone account: allow profile phone update cleanly without blocking
+        }
       }
 
       if (!existingSnap.exists()) {
@@ -414,11 +422,6 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
 
   const photoCards: Array<{ key: CustomerPhotoCategory; title: string; note: string }> = [
     {
-      key: 'house',
-      title: 'বাড়ির ছবি (House Photo)',
-      note: 'আপনার বাড়ি বা ভবনের স্পষ্ট ছবি',
-    },
-    {
       key: 'road1',
       title: 'রাস্তার পাশের ছবি ১ (Road Side Photo 1)',
       note: 'বাড়ির সামনের রাস্তার এক পাশের ছবি',
@@ -593,7 +596,7 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
                 placeholder="017XXXXXXXX"
                 className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg bg-white"
               />
-              {isPhoneOnlyAccount && (
+              {!isPhoneOnlyAccount && (
                 <input
                   type="password"
                   value={phonePasswordConfirm}
@@ -707,7 +710,8 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
           </button>
         </div>
 
-        {/* Password Change */}
+        {/* Password Change (only for legacy email accounts) */}
+        {!isPhoneOnlyAccount && (
         <div className="p-4 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div>
@@ -774,15 +778,16 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
             </div>
           )}
         </div>
+        )}
       </div>
 
-      {/* Private Location Photographs Section (House, Road Side 1, Road Side 2) */}
+      {/* Private Location Photographs Section (Road Side 1 & Road Side 2 only) */}
       <div className="space-y-3 pt-1">
         <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
           <Lock className="w-4 h-4 text-emerald-700" />
-          বাড়ি ও রাস্তার গোপন ছবি (Private Delivery Location Photos)
+          রাস্তার গোপন ছবি (Private Road Side Photos)
         </h3>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {photoCards.map((card) => {
             const src = privatePhotos[card.key];
             const isBusy = photoBusy === card.key;

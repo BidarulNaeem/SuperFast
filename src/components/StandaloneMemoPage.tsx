@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Bluetooth, Download, FileText, Image as ImageIcon, Printer, Share2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { CheckCircle2, FileText, Loader2 } from 'lucide-react';
 import { formatBDT, formatKg } from '../lib/i18n';
 import {
   decodeMemoPayload,
@@ -7,42 +7,53 @@ import {
   downloadMemoPng,
   formatShopPaymentMethod,
   getOrderLiveStatusSummary,
-  printThermalReceipt,
-  printViaRawBt,
-  renderMemoPngDataUrl,
-  shareMemoFile,
 } from '../lib/memoExport';
 
 export const StandaloneMemoPage: React.FC = () => {
-  const [paperWidth, setPaperWidth] = useState<58 | 80>(80);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [pngUrl, setPngUrl] = useState<string | null>(null);
+  const [downloadState, setDownloadState] = useState<'idle' | 'generating' | 'started' | 'error'>('idle');
+  const triggeredRef = useRef(false);
 
-  const decoded = useMemo(() => {
-    if (typeof window === 'undefined') return null;
+  const queryParams = useMemo(() => {
+    if (typeof window === 'undefined') return { d: '', dl: '', autoprint: false };
     const params = new URLSearchParams(window.location.search);
-    const d = params.get('d') || '';
-    return decodeMemoPayload(d);
+    return {
+      d: params.get('d') || '',
+      dl: (params.get('dl') || '').toLowerCase(),
+      autoprint: params.get('autoprint') === '1',
+    };
   }, []);
 
-  const autoprint = useMemo(() => {
-    if (typeof window === 'undefined') return false;
-    return new URLSearchParams(window.location.search).get('autoprint') === '1';
-  }, []);
+  const decoded = useMemo(() => decodeMemoPayload(queryParams.d), [queryParams.d]);
 
+  // Automatically trigger real PDF or PNG download immediately upon opening the link in a browser
   useEffect(() => {
-    if (decoded?.paperWidthMm) {
-      setPaperWidth(decoded.paperWidthMm);
+    if (!decoded || triggeredRef.current) return;
+    const dl = queryParams.dl;
+    if (dl === 'pdf' || dl === 'png') {
+      triggeredRef.current = true;
+      setDownloadState('generating');
+      const run = async () => {
+        try {
+          if (dl === 'pdf') {
+            await downloadMemoPdf(decoded.order, decoded.contact, decoded.options);
+          } else {
+            await downloadMemoPng(decoded.order, decoded.contact, decoded.options);
+          }
+          setDownloadState('started');
+        } catch {
+          setDownloadState('error');
+        }
+      };
+      // Short yield so the page mounts cleanly before download fires
+      const timer = window.setTimeout(() => void run(), 180);
+      return () => window.clearTimeout(timer);
     }
-  }, [decoded]);
-
-  useEffect(() => {
-    if (!decoded || !autoprint) return;
-    const timer = window.setTimeout(() => {
-      window.print();
-    }, 550);
-    return () => window.clearTimeout(timer);
-  }, [decoded, autoprint]);
+    if (queryParams.autoprint) {
+      triggeredRef.current = true;
+      const timer = window.setTimeout(() => window.print(), 450);
+      return () => window.clearTimeout(timer);
+    }
+  }, [decoded, queryParams.dl, queryParams.autoprint]);
 
   if (!decoded) {
     return (
@@ -51,7 +62,7 @@ export const StandaloneMemoPage: React.FC = () => {
           <FileText className="w-10 h-10 text-slate-400 mx-auto" />
           <h1 className="text-lg font-bold text-slate-900">মেমো পাওয়া যায়নি</h1>
           <p className="text-xs text-slate-600">
-            মেমো লিংকটি অসম্পূর্ণ অথবা মেয়াদোত্তীর্ণ। অনুগ্রহ করে অর্ডার তালিকা থেকে আবার মেমো খুলুন।
+            মেমো লিংকটি অসম্পূর্ণ অথবা মেয়াদোত্তীর্ণ। অনুগ্রহ করে অর্ডার তালিকা থেকে আবার লিংক কপি করুন।
           </p>
           <a
             href="/"
@@ -88,101 +99,35 @@ export const StandaloneMemoPage: React.FC = () => {
     }
   })();
 
+  const formatLabel = queryParams.dl === 'png' ? 'PNG' : 'PDF';
+
   return (
     <div className="min-h-screen bg-slate-100 py-6 px-3 sm:px-6 print:bg-white print:p-0">
       <div className="max-w-2xl mx-auto space-y-4">
-        {/* Action Bar (hidden when printing) */}
-        <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm flex flex-wrap items-center justify-between gap-2 print:hidden">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={busy !== null}
-              onClick={async () => {
-                setBusy('pdf');
-                try {
-                  await downloadMemoPdf(order, contact, options);
-                } finally {
-                  setBusy(null);
-                }
-              }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 cursor-pointer disabled:opacity-60"
-            >
-              <Download className="w-3.5 h-3.5" />
-              {busy === 'pdf' ? 'তৈরি হচ্ছে...' : 'PDF ডাউনলোড'}
-            </button>
-            <button
-              type="button"
-              disabled={busy !== null}
-              onClick={async () => {
-                setBusy('png');
-                try {
-                  await downloadMemoPng(order, contact, options);
-                } finally {
-                  setBusy(null);
-                }
-              }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-slate-800 text-white rounded-lg hover:bg-slate-900 cursor-pointer disabled:opacity-60"
-            >
-              <ImageIcon className="w-3.5 h-3.5" />
-              {busy === 'png' ? 'তৈরি হচ্ছে...' : 'PNG ডাউনলোড'}
-            </button>
-            <button
-              type="button"
-              disabled={busy !== null}
-              onClick={async () => {
-                setBusy('share');
-                try {
-                  const res = await shareMemoFile(order, contact, 'pdf', options, paperWidth);
-                  if (res === 'unsupported') {
-                    const url = await renderMemoPngDataUrl(order, contact, options);
-                    setPngUrl(url);
-                  }
-                } finally {
-                  setBusy(null);
-                }
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border border-emerald-300 bg-emerald-50 text-emerald-800 rounded-lg hover:bg-emerald-100 cursor-pointer"
-            >
-              <Share2 className="w-3.5 h-3.5" />
-              শেয়ার
-            </button>
+        {(queryParams.dl === 'pdf' || queryParams.dl === 'png') && (
+          <div className="bg-white border border-emerald-200 rounded-xl px-4 py-3 shadow-sm flex items-center gap-3 print:hidden">
+            {downloadState === 'started' ? (
+              <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0" />
+            ) : (
+              <Loader2 className="w-5 h-5 text-emerald-700 animate-spin shrink-0" />
+            )}
+            <div className="text-xs sm:text-sm text-slate-800">
+              {downloadState === 'started' ? (
+                <span className="font-semibold text-emerald-800">
+                  {formatLabel} মেমো ডাউনলোড শুরু হয়েছে!
+                </span>
+              ) : downloadState === 'error' ? (
+                <span className="text-red-700 font-semibold">
+                  স্বয়ংক্রিয় ডাউনলোড ব্যর্থ হয়েছে। অনুগ্রহ করে পেজটি রিফ্রেশ করুন।
+                </span>
+              ) : (
+                <span className="font-medium">
+                  আপনার {formatLabel} মেমো তৈরি ও ডাউনলোড হচ্ছে...
+                </span>
+              )}
+            </div>
           </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            <select
-              value={paperWidth}
-              onChange={(e) => setPaperWidth(Number(e.target.value) === 58 ? 58 : 80)}
-              aria-label="Thermal paper width"
-              className="px-2 py-2 text-xs font-mono border border-slate-300 rounded-lg bg-white"
-            >
-              <option value={58}>58mm</option>
-              <option value={80}>80mm</option>
-            </select>
-            <button
-              type="button"
-              onClick={() => printThermalReceipt(order, contact, paperWidth, options)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border border-slate-300 bg-white text-slate-900 rounded-lg hover:bg-slate-50 cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              থার্মাল প্রিন্ট
-            </button>
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border border-slate-300 bg-white text-slate-900 rounded-lg hover:bg-slate-50 cursor-pointer"
-            >
-              A4 / PDF প্রিন্ট
-            </button>
-            <button
-              type="button"
-              onClick={() => void printViaRawBt(order, contact, paperWidth, options)}
-              className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-semibold border border-blue-200 bg-blue-50 text-blue-800 rounded-lg cursor-pointer"
-            >
-              <Bluetooth className="w-3.5 h-3.5" />
-              RawBT
-            </button>
-          </div>
-        </div>
+        )}
 
         {/* Printable Invoice Card */}
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm print:border-0 print:shadow-none print:rounded-none">
@@ -338,15 +283,6 @@ export const StandaloneMemoPage: React.FC = () => {
             </p>
           </div>
         </div>
-
-        {pngUrl && (
-          <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2 print:hidden">
-            <p className="text-xs font-semibold text-slate-700">
-              ছবিটি সেভ করতে ছবির ওপর চেপে ধরে (Long-press) Save Image করুন:
-            </p>
-            <img src={pngUrl} alt="SuperFast Memo" className="w-full h-auto rounded border border-slate-200" />
-          </div>
-        )}
       </div>
     </div>
   );

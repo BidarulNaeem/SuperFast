@@ -444,7 +444,7 @@ service cloud.firestore {
               (
                 incoming().status == 'active' &&
                 incoming().registrationComplete == true &&
-                incoming().hasHousePhoto == true &&
+                (!('hasHousePhoto' in incoming()) || incoming().hasHousePhoto is bool) &&
                 incoming().hasRoadSidePhoto1 == true &&
                 incoming().hasRoadSidePhoto2 == true &&
                 incoming().selectedLocation is map &&
@@ -479,7 +479,7 @@ service cloud.firestore {
               existing().status == 'pending' &&
               incoming().status == 'active' &&
               incoming().registrationComplete == true &&
-              incoming().hasHousePhoto == true &&
+              (!('hasHousePhoto' in incoming()) || incoming().hasHousePhoto is bool) &&
               incoming().hasRoadSidePhoto1 == true &&
               incoming().hasRoadSidePhoto2 == true &&
               incoming().selectedLocation is map &&

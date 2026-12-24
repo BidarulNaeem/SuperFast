@@ -71,6 +71,15 @@ export function customerPinToAuthPassword(pinOrLegacyPassword: string): string {
   return pinOrLegacyPassword;
 }
 
+/**
+ * Deterministic internal credential for phone-only customer sign-in/registration
+ * (no user-facing password or PIN prompt).
+ */
+export function phoneOnlyAuthSecret(normalizedPhone: string): string {
+  const digits = normalizedPhone.replace(/\D/g, '');
+  return `sfph-${digits}#bd26`;
+}
+
 /** Computes a SHA-256 hex hash so duplicate phone checks never expose raw phone numbers. */
 export async function hashPhoneNumber(normalizedPhone: string): Promise<string> {
   const data = new TextEncoder().encode(`superfast-phone-v1:${normalizedPhone}`);

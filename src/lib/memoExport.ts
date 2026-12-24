@@ -424,7 +424,7 @@ function renderMemoToCanvas(
 export function isEmbeddedWebView(): boolean {
   if (typeof navigator === 'undefined') return false;
   const ua = navigator.userAgent || '';
-  if (/appcreator|webtonative|median|gonative|webview/i.test(ua)) return true;
+  if (/webtonative|median|gonative|webview/i.test(ua)) return true;
   if (/\bwv\b/i.test(ua)) return true;
   if (/Android/i.test(ua) && /Version\/\d+\.\d+/i.test(ua) && !/Firefox/i.test(ua)) return true;
   return false;
@@ -842,7 +842,7 @@ export async function renderThermalReceiptDataUrl(
 }
 
 /**
- * Triggers direct Bluetooth thermal printing on Android via RawBT app scheme (works inside AppCreator24 WebView).
+ * Triggers direct Bluetooth thermal printing on Android via RawBT app scheme.
  */
 export async function printViaRawBt(
   order: Order,
@@ -860,8 +860,7 @@ export async function printViaRawBt(
 }
 
 /**
- * Uses the native Android/iOS Share Sheet to save/share/print PNG, PDF, or Thermal Receipt images
- * cleanly even when embedded WebViews (like AppCreator24) block blob downloads or window.print().
+ * Uses the native Android/iOS Share Sheet to save/share/print PNG, PDF, or Thermal Receipt images.
  */
 export async function shareMemoFile(
   order: Order,
@@ -1324,6 +1323,17 @@ export function getServerMemoDownloadUrl(
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const d = encodeMemoPayload(order, contact, options, paperWidthMm);
   return `${origin}/api/memo-file?d=${encodeURIComponent(d)}&dl=1`;
+}
+
+export function getMemoDirectDownloadUrl(
+  order: Order,
+  contact: OrderPrivateContact | null | undefined,
+  options: MemoRenderOptions,
+  format: 'pdf' | 'png'
+): string {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const d = encodeMemoPayload(order, contact, options, 80);
+  return `${origin}/memo?d=${encodeURIComponent(d)}&dl=${format}`;
 }
 
 export function getChromeIntentForUrl(targetUrl: string): string | null {
