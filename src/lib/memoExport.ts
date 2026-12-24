@@ -111,6 +111,7 @@ function wrapCanvasText(
 
 export interface MemoRenderOptions {
   viewer: 'customer' | 'rider' | 'admin';
+  includeShopDue?: boolean;
 }
 
 function renderMemoToCanvas(
@@ -144,7 +145,9 @@ function renderMemoToCanvas(
   });
 
   const showShopDueBlock =
-    (options.viewer === 'rider' || options.viewer === 'admin') && Boolean(order.shopPaymentStatus);
+    options.viewer !== 'customer' &&
+    options.includeShopDue === true &&
+    Boolean(order.shopPaymentStatus);
   const hasReturnSummary = Boolean(order.returnedSubtotal && order.returnedSubtotal > 0);
   const hasReason = Boolean(order.returnReason);
 
@@ -418,6 +421,68 @@ function renderMemoToCanvas(
   return canvas;
 }
 
+export function isEmbeddedWebView(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/appcreator|webtonative|median|gonative|webview/i.test(ua)) return true;
+  if (/\bwv\b/i.test(ua)) return true;
+  if (/Android/i.test(ua) && /Version\/\d+\.\d+/i.test(ua) && !/Firefox/i.test(ua)) return true;
+  return false;
+}
+
+export function getChromeOpenIntentUrl(): string | null {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return null;
+  const ua = navigator.userAgent || '';
+  if (!/Android/i.test(ua)) return null;
+  try {
+    const scheme = window.location.protocol.replace(':', '') || 'https';
+    const hostAndPath = `${window.location.host}${window.location.pathname}${window.location.search}`;
+    return `intent://${hostAndPath}#Intent;scheme=${scheme};package=com.android.chrome;end`;
+  } catch {
+    return null;
+  }
+}
+
+export async function renderMemoPngDataUrl(
+  order: Order,
+  contact: OrderPrivateContact | null | undefined,
+  options: MemoRenderOptions
+): Promise<string> {
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await document.fonts.ready;
+  }
+  const canvas = renderMemoToCanvas(order, contact, options);
+  return canvas.toDataURL('image/png');
+}
+
+function canvasToBlob(
+  canvas: HTMLCanvasElement,
+  mime: string,
+  quality?: number
+): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    try {
+      canvas.toBlob((blob) => resolve(blob), mime, quality);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function triggerBlobOrUrlDownload(url: string, filename: string, isBlob: boolean): void {
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.rel = 'noopener noreferrer';
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  if (isBlob) {
+    window.setTimeout(() => URL.revokeObjectURL(url), 15000);
+  }
+}
+
 export async function downloadMemoPng(
   order: Order,
   contact: OrderPrivateContact | null | undefined,
@@ -427,13 +492,14 @@ export async function downloadMemoPng(
     await document.fonts.ready;
   }
   const canvas = renderMemoToCanvas(order, contact, options);
-  const url = canvas.toDataURL('image/png');
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `SuperFast-Memo-${order.orderId}.png`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
+  const blob = await canvasToBlob(canvas, 'image/png');
+  const filename = `SuperFast-Memo-${order.orderId}.png`;
+  if (blob) {
+    const blobUrl = URL.createObjectURL(blob);
+    triggerBlobOrUrlDownload(blobUrl, filename, true);
+    return;
+  }
+  triggerBlobOrUrlDownload(canvas.toDataURL('image/png'), filename, false);
 }
 
 /**
@@ -508,11 +574,11 @@ function buildPdfBlobFromJpeg(jpegBytes: Uint8Array, imgW: number, imgH: number)
   return new Blob(chunks as BlobPart[], { type: 'application/pdf' });
 }
 
-export async function downloadMemoPdf(
+export async function generateMemoPdfBlob(
   order: Order,
   contact: OrderPrivateContact | null | undefined,
   options: MemoRenderOptions
-): Promise<void> {
+): Promise<Blob> {
   if (typeof document !== 'undefined' && document.fonts?.ready) {
     await document.fonts.ready;
   }
@@ -524,15 +590,318 @@ export async function downloadMemoPdf(
   for (let i = 0; i < binary.length; i += 1) {
     jpegBytes[i] = binary.charCodeAt(i);
   }
-  const blob = buildPdfBlobFromJpeg(jpegBytes, canvas.width, canvas.height);
+  return buildPdfBlobFromJpeg(jpegBytes, canvas.width, canvas.height);
+}
+
+export async function downloadMemoPdf(
+  order: Order,
+  contact: OrderPrivateContact | null | undefined,
+  options: MemoRenderOptions
+): Promise<void> {
+  const blob = await generateMemoPdfBlob(order, contact, options);
   const blobUrl = URL.createObjectURL(blob);
+  triggerBlobOrUrlDownload(blobUrl, `SuperFast-Memo-${order.orderId}.pdf`, true);
+}
+
+/**
+ * Renders a crisp high-contrast black-and-white POS thermal receipt canvas (384px for 58mm, 576px for 80mm)
+ * with Bengali font support so RawBT / Bluetooth thermal printer apps print cleanly from Android WebViews.
+ */
+function renderThermalReceiptCanvas(
+  order: Order,
+  contact: OrderPrivateContact | null | undefined,
+  paperWidthMm: 58 | 80,
+  options: MemoRenderOptions
+): HTMLCanvasElement {
+  const width = paperWidthMm === 58 ? 384 : 576;
+  const pad = paperWidthMm === 58 ? 14 : 20;
+  const contentW = width - pad * 2;
+  const fontStack = '"Hind Siliguri", Arial, sans-serif';
+  const baseFont = paperWidthMm === 58 ? 18 : 22;
+  const smallFont = paperWidthMm === 58 ? 15 : 18;
+  const lineH = paperWidthMm === 58 ? 24 : 28;
+  const smallLineH = paperWidthMm === 58 ? 20 : 24;
+
+  const returnedMap = new Map<string, number>();
+  (order.returnedItems || []).forEach((r) => {
+    returnedMap.set(r.productId, (returnedMap.get(r.productId) || 0) + r.returnedQty);
+  });
+  const statusInfo = getOrderLiveStatusSummary(order);
+  const showShopDue =
+    options.viewer !== 'customer' &&
+    options.includeShopDue === true &&
+    Boolean(order.shopPaymentStatus);
+
+  const mCanvas = document.createElement('canvas');
+  const mctx = mCanvas.getContext('2d')!;
+  const nameColW = Math.round(contentW * 0.56);
+
+  const metaLines: string[] = [
+    `অর্ডার: ${order.orderId}`,
+    `সময়: ${formatDateTimeBn(order.deliveredAtMs || order.pickedUpAtMs)}`,
+    `স্ট্যাটাস: ${statusInfo.labelBn}`,
+  ];
+  const partyLines: string[] = [`দোকান: ${order.shopName}`];
+  if (order.shopAddress) partyLines.push(order.shopAddress);
+  if (contact?.customerName) partyLines.push(`ক্রেতা: ${contact.customerName}`);
+  if (contact?.customerPhone) partyLines.push(`ফোন: ${contact.customerPhone}`);
+  if (contact?.deliveryAddress) partyLines.push(`ঠিকানা: ${contact.deliveryAddress}`);
+  if (order.riderName) {
+    partyLines.push(`রাইডার: ${order.riderName}${order.riderPhone ? ` (${order.riderPhone})` : ''}`);
+  }
+
+  mctx.font = `400 ${smallFont}px ${fontStack}`;
+  const wrappedMeta = metaLines.flatMap((l) => wrapCanvasText(mctx, l, contentW));
+  const wrappedParty = partyLines.flatMap((l) => wrapCanvasText(mctx, l, contentW));
+
+  let itemBlockH = 0;
+  mctx.font = `600 ${smallFont}px ${fontStack}`;
+  order.items.forEach((it) => {
+    const lines = wrapCanvasText(mctx, it.nameBn || it.name, nameColW);
+    const hasRet = (returnedMap.get(it.productId) || 0) > 0;
+    itemBlockH += lines.length * smallLineH + (hasRet ? smallLineH : 0) + 10;
+  });
+
+  const extraTotals =
+    (order.originalSubtotal && order.originalSubtotal > order.subtotal ? 1 : 0) +
+    (order.returnedSubtotal && order.returnedSubtotal > 0 ? 1 : 0) +
+    (order.platformFee > 0 ? 1 : 0) +
+    (order.statutoryTax > 0 ? 1 : 0);
+
+  const totalH =
+    96 +
+    wrappedMeta.length * smallLineH +
+    18 +
+    wrappedParty.length * smallLineH +
+    20 +
+    smallLineH +
+    16 +
+    itemBlockH +
+    20 +
+    (2 + extraTotals) * lineH +
+    lineH +
+    36 +
+    (showShopDue ? lineH + 22 : 0) +
+    70;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = totalH;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, width, totalH);
+  ctx.fillStyle = '#000000';
+
+  let y = pad + 26;
+  const drawDashed = () => {
+    ctx.save();
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.moveTo(pad, y);
+    ctx.lineTo(width - pad, y);
+    ctx.stroke();
+    ctx.restore();
+    y += 16;
+  };
+
+  ctx.textAlign = 'center';
+  ctx.font = `700 ${baseFont + 10}px ${fontStack}`;
+  ctx.fillText('SuperFast', width / 2, y);
+  y += lineH;
+  ctx.font = `600 ${smallFont}px ${fontStack}`;
+  ctx.fillText('মেমো / চালান', width / 2, y);
+  y += 14;
+  ctx.textAlign = 'left';
+  drawDashed();
+
+  ctx.font = `400 ${smallFont}px ${fontStack}`;
+  wrappedMeta.forEach((line) => {
+    ctx.fillText(line, pad, y + smallFont - 4);
+    y += smallLineH;
+  });
+  y += 4;
+  drawDashed();
+
+  wrappedParty.forEach((line) => {
+    ctx.fillText(line, pad, y + smallFont - 4);
+    y += smallLineH;
+  });
+  y += 4;
+  drawDashed();
+
+  ctx.font = `700 ${smallFont}px ${fontStack}`;
+  ctx.fillText('পণ্য', pad, y + smallFont - 4);
+  ctx.textAlign = 'center';
+  ctx.fillText('পরিমাণ', pad + nameColW + Math.round((contentW - nameColW) * 0.25), y + smallFont - 4);
+  ctx.textAlign = 'right';
+  ctx.fillText('মোট', width - pad, y + smallFont - 4);
+  ctx.textAlign = 'left';
+  y += smallLineH + 2;
+  drawDashed();
+
+  order.items.forEach((it) => {
+    const retQty = returnedMap.get(it.productId) || 0;
+    const qtyLabel = it.measureLabel || `${it.quantity} ${it.unit}`;
+    const lineTotal = formatBDT(getItemLineTotal(it));
+    ctx.font = `600 ${smallFont}px ${fontStack}`;
+    const lines = wrapCanvasText(ctx, it.nameBn || it.name, nameColW);
+    lines.forEach((line, idx) => {
+      ctx.fillText(line, pad, y + smallFont - 4 + idx * smallLineH);
+    });
+    ctx.textAlign = 'center';
+    ctx.font = `400 ${smallFont}px ${fontStack}`;
+    ctx.fillText(
+      qtyLabel,
+      pad + nameColW + Math.round((contentW - nameColW) * 0.25),
+      y + smallFont - 4
+    );
+    ctx.textAlign = 'right';
+    ctx.font = `700 ${smallFont}px ${fontStack}`;
+    ctx.fillText(lineTotal, width - pad, y + smallFont - 4);
+    ctx.textAlign = 'left';
+    y += lines.length * smallLineH;
+    if (retQty > 0) {
+      ctx.font = `700 ${smallFont - 2}px ${fontStack}`;
+      ctx.fillText(`ফেরত: ${retQty} টি`, pad, y + smallFont - 6);
+      y += smallLineH;
+    }
+    y += 10;
+  });
+
+  drawDashed();
+
+  const drawKv = (k: string, v: string, bold = false) => {
+    ctx.font = `${bold ? '700' : '400'} ${bold ? baseFont : smallFont}px ${fontStack}`;
+    ctx.fillText(k, pad, y + (bold ? baseFont : smallFont) - 4);
+    ctx.textAlign = 'right';
+    ctx.fillText(v, width - pad, y + (bold ? baseFont : smallFont) - 4);
+    ctx.textAlign = 'left';
+    y += bold ? lineH + 4 : lineH;
+  };
+
+  if (order.originalSubtotal && order.originalSubtotal > order.subtotal) {
+    drawKv('মূল দাম', formatBDT(order.originalSubtotal));
+  }
+  if (order.returnedSubtotal && order.returnedSubtotal > 0) {
+    drawKv('ফেরত বাদ', `-${formatBDT(order.returnedSubtotal)}`);
+  }
+  drawKv('পণ্যের নেট দাম', formatBDT(order.subtotal));
+  drawKv(`ডেলিভারি (${formatKg(order.totalWeightKg)})`, formatBDT(order.deliveryCharge));
+  if (order.platformFee > 0) drawKv('প্ল্যাটফর্ম ফি', formatBDT(order.platformFee));
+  if (order.statutoryTax > 0) drawKv('ভ্যাট/ট্যাক্স', formatBDT(order.statutoryTax));
+  drawDashed();
+
+  drawKv(
+    order.status === 'Delivered' || order.paymentStatus === 'collected'
+      ? 'মোট পরিশোধিত'
+      : 'মোট পরিশোধযোগ্য',
+    formatBDT(order.finalAmount),
+    true
+  );
+
+  if (showShopDue) {
+    y += 2;
+    drawDashed();
+    ctx.textAlign = 'center';
+    ctx.font = `700 ${smallFont}px ${fontStack}`;
+    ctx.fillText(
+      order.shopPaymentStatus === 'paid'
+        ? `দোকানের ডিউ: পেইড (${formatShopPaymentMethod(order.shopPaymentMethod, true)})`
+        : `দোকানের ডিউ বাকি: ${formatBDT(order.subtotal)}`,
+      width / 2,
+      y + smallFont - 2
+    );
+    ctx.textAlign = 'left';
+    y += lineH;
+  }
+
+  y += 6;
+  drawDashed();
+  ctx.textAlign = 'center';
+  ctx.font = `600 ${smallFont}px ${fontStack}`;
+  ctx.fillText('ধন্যবাদ! আবার অর্ডার করুন।', width / 2, y + smallFont);
+  return canvas;
+}
+
+export async function renderThermalReceiptDataUrl(
+  order: Order,
+  contact: OrderPrivateContact | null | undefined,
+  paperWidthMm: 58 | 80,
+  options: MemoRenderOptions
+): Promise<string> {
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await document.fonts.ready;
+  }
+  return renderThermalReceiptCanvas(order, contact, paperWidthMm, options).toDataURL('image/png');
+}
+
+/**
+ * Triggers direct Bluetooth thermal printing on Android via RawBT app scheme (works inside AppCreator24 WebView).
+ */
+export async function printViaRawBt(
+  order: Order,
+  contact: OrderPrivateContact | null | undefined,
+  paperWidthMm: 58 | 80,
+  options: MemoRenderOptions
+): Promise<void> {
+  const dataUrl = await renderThermalReceiptDataUrl(order, contact, paperWidthMm, options);
   const link = document.createElement('a');
-  link.href = blobUrl;
-  link.download = `SuperFast-Memo-${order.orderId}.pdf`;
+  link.href = `rawbt:${dataUrl}`;
+  link.style.display = 'none';
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+}
+
+/**
+ * Uses the native Android/iOS Share Sheet to save/share/print PNG, PDF, or Thermal Receipt images
+ * cleanly even when embedded WebViews (like AppCreator24) block blob downloads or window.print().
+ */
+export async function shareMemoFile(
+  order: Order,
+  contact: OrderPrivateContact | null | undefined,
+  kind: 'png' | 'pdf' | 'thermal_png',
+  options: MemoRenderOptions,
+  paperWidthMm: 58 | 80 = 80
+): Promise<'shared' | 'cancelled' | 'unsupported'> {
+  if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
+    return 'unsupported';
+  }
+  let file: File;
+  if (kind === 'pdf') {
+    const blob = await generateMemoPdfBlob(order, contact, options);
+    file = new File([blob], `SuperFast-Memo-${order.orderId}.pdf`, { type: 'application/pdf' });
+  } else {
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      await document.fonts.ready;
+    }
+    const canvas =
+      kind === 'thermal_png'
+        ? renderThermalReceiptCanvas(order, contact, paperWidthMm, options)
+        : renderMemoToCanvas(order, contact, options);
+    const blob = await canvasToBlob(canvas, 'image/png');
+    if (!blob) return 'unsupported';
+    const suffix = kind === 'thermal_png' ? `Thermal-${paperWidthMm}mm` : 'Memo';
+    file = new File([blob], `SuperFast-${suffix}-${order.orderId}.png`, { type: 'image/png' });
+  }
+
+  if (typeof navigator.canShare === 'function' && !navigator.canShare({ files: [file] })) {
+    return 'unsupported';
+  }
+  try {
+    await navigator.share({
+      title: `SuperFast Memo ${order.orderId}`,
+      files: [file],
+    });
+    return 'shared';
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return 'cancelled';
+    }
+    return 'unsupported';
+  }
 }
 
 function escapeHtml(text: string): string {
@@ -564,7 +933,9 @@ export function printThermalReceipt(
   });
   const statusInfo = getOrderLiveStatusSummary(order);
   const showShopDue =
-    (options.viewer === 'rider' || options.viewer === 'admin') && Boolean(order.shopPaymentStatus);
+    options.viewer !== 'customer' &&
+    options.includeShopDue === true &&
+    Boolean(order.shopPaymentStatus);
 
   const itemsHtml = order.items
     .map((it) => {

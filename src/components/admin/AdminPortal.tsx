@@ -1546,11 +1546,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               দোকানের ডিউ: {formatBDT(o.subtotal)}
                             </span>
                           )}
-                          {o.shopPaymentStatus === 'paid' && (
+                          {o.shopPaymentStatus === 'paid' && o.returnType !== 'full' && (
                             <span className="inline-block px-1.5 py-0.5 rounded bg-emerald-100 border border-emerald-300 text-emerald-900 text-[10px] font-semibold">
-                              {o.returnType === 'full'
-                                ? 'দোকানে ফেরত'
-                                : `পেইড${o.shopPaymentMethod ? ` (${formatShopPaymentMethod(o.shopPaymentMethod, true)})` : ''}`}
+                              {`পেইড${o.shopPaymentMethod ? ` (${formatShopPaymentMethod(o.shopPaymentMethod, true)})` : ''}`}
                             </span>
                           )}
                           {o.returnType === 'partial' && (
@@ -1558,6 +1556,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               আংশিক ফেরত
                             </span>
                           )}
+                          {(o.returnType === 'partial' || o.returnType === 'full') &&
+                            (o.returnHandoverStatus === 'handed_over' ? (
+                              <span
+                                className="inline-block px-1.5 py-0.5 rounded bg-emerald-100 border border-emerald-300 text-emerald-900 text-[10px] font-semibold"
+                                title={o.returnHandoverNote || ''}
+                              >
+                                দোকানদারকে ফেরত সম্পন্ন
+                              </span>
+                            ) : (
+                              <span className="inline-block px-1.5 py-0.5 rounded bg-rose-100 border border-rose-300 text-rose-900 text-[10px] font-bold">
+                                দোকানে ফেরত বাকি
+                              </span>
+                            ))}
                           {['Pending', 'Confirmed'].includes(o.status) && !o.riderId && o.expiresAtMs && (
                             <OrderCountdown expiresAtMs={o.expiresAtMs} lang="bn" compact />
                           )}

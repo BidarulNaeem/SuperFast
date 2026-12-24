@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   arrayUnion,
   collection,
@@ -24,6 +24,7 @@ import {
   MessageSquare,
   Minus,
   Package,
+  PackageCheck,
   Plus,
   RotateCcw,
   ShieldCheck,
@@ -94,6 +95,11 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   const [chatOrder, setChatOrder] = useState<Order | null>(null);
   const [otpInputs, setOtpInputs] = useState<Record<string, string>>({});
   const [productPhotos, setProductPhotos] = useState<Record<string, string>>({});
+  const productPhotosRef = useRef<Record<string, string>>({});
+  const photoCacheLoadedRef = useRef(false);
+  const fetchedBaseIdsRef = useRef<Set<string>>(new Set());
+  const inFlightBaseIdsRef = useRef<Set<string>>(new Set());
+  const isMountedRef = useRef(true);
   const [riderReviews, setRiderReviews] = useState<RiderReview[]>([]);
   const [shopClosedOrder, setShopClosedOrder] = useState<Order | null>(null);
   const [shopClosedNote, setShopClosedNote] = useState('');
@@ -111,6 +117,10 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   const [returnReasonType, setReturnReasonType] = useState('পণ্য পছন্দ হয়নি');
   const [returnCustomNote, setReturnCustomNote] = useState('');
   const [returnBusy, setReturnBusy] = useState(false);
+
+  const [handoverOrder, setHandoverOrder] = useState<Order | null>(null);
+  const [handoverNote, setHandoverNote] = useState('');
+  const [handoverBusy, setHandoverBusy] = useState(false);
 
   // Registration form state
   const [fullName, setFullName] = useState('');
@@ -246,69 +256,131 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     };
   }, [authReady, user, isRiderRole]);
 
-  // Resolve live product photos from Firestore /products (cached in localStorage to avoid repeated getDoc reads)
   useEffect(() => {
-    const PHOTO_CACHE_KEY = 'superfast_rider_product_photos_v1';
-    let cachedMap: Record<string, string> = {};
-    try {
-      const raw = localStorage.getItem(PHOTO_CACHE_KEY);
-      if (raw) cachedMap = JSON.parse(raw) as Record<string, string>;
-    } catch {
-      cachedMap = {};
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  // Resolve live product & variant photos from Firestore /products (cached in localStorage to minimize getDoc reads)
+  useEffect(() => {
+    const PHOTO_CACHE_KEY = 'superfast_rider_product_photos_v2';
+    const MAX_CACHE_CHARS = 2_400_000;
+
+    const readPhotoCache = (): Record<string, string> => {
+      try {
+        const raw = localStorage.getItem(PHOTO_CACHE_KEY);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+      } catch {
+        return {};
+      }
+    };
+
+    const writePhotoCache = (map: Record<string, string>) => {
+      try {
+        const entries = Object.entries(map).filter(([, v]) => typeof v === 'string' && v.length > 0);
+        let encoded = JSON.stringify(Object.fromEntries(entries));
+        // Trim oldest entries first if total serialized cache exceeds budget
+        while (encoded.length > MAX_CACHE_CHARS && entries.length > 1) {
+          entries.shift();
+          encoded = JSON.stringify(Object.fromEntries(entries));
+        }
+        if (encoded.length <= MAX_CACHE_CHARS) {
+          localStorage.setItem(PHOTO_CACHE_KEY, encoded);
+        }
+      } catch {
+        // Ignore storage quota error
+      }
+    };
+
+    if (!photoCacheLoadedRef.current) {
+      photoCacheLoadedRef.current = true;
+      const initialCache = readPhotoCache();
+      if (Object.keys(initialCache).length > 0) {
+        productPhotosRef.current = { ...initialCache, ...productPhotosRef.current };
+        setProductPhotos((prev) => ({ ...initialCache, ...prev }));
+      }
     }
 
-    const allOrders = [...availableOrders, ...myOrders, ...(previewOrder ? [previewOrder] : [])];
-    const fromCache: Record<string, string> = {};
-    const missingIds = new Set<string>();
+    const allOrders = [
+      ...availableOrders,
+      ...myOrders,
+      ...(previewOrder ? [previewOrder] : []),
+      ...(doorstepReturnOrder ? [doorstepReturnOrder] : []),
+    ];
+
+    const missingBaseIds = new Set<string>();
     for (const ord of allOrders) {
       for (const it of ord.items) {
-        if (!it.imageUrl && it.productId && !productPhotos[it.productId]) {
-          if (cachedMap[it.productId]) {
-            fromCache[it.productId] = cachedMap[it.productId];
-          } else {
-            missingIds.add(it.productId);
-          }
+        if (it.imageUrl) continue;
+        const rawId = it.productId || '';
+        if (!rawId) continue;
+        const sepIdx = rawId.indexOf('__');
+        const baseProductId = sepIdx >= 0 ? rawId.slice(0, sepIdx) : rawId;
+        const variantId = it.variantId || (sepIdx >= 0 ? rawId.slice(sepIdx + 2) : '');
+        const variantKey = variantId ? `${baseProductId}__${variantId}` : '';
+
+        const known =
+          productPhotosRef.current[rawId] ||
+          (variantKey ? productPhotosRef.current[variantKey] : '') ||
+          productPhotosRef.current[baseProductId];
+
+        if (!known && baseProductId && !fetchedBaseIdsRef.current.has(baseProductId) && !inFlightBaseIdsRef.current.has(baseProductId)) {
+          missingBaseIds.add(baseProductId);
         }
       }
     }
-    if (Object.keys(fromCache).length > 0) {
-      setProductPhotos((prev) => ({ ...prev, ...fromCache }));
-    }
-    if (missingIds.size === 0) return;
-    let active = true;
+
+    if (missingBaseIds.size === 0) return;
+
+    missingBaseIds.forEach((id) => inFlightBaseIdsRef.current.add(id));
+
     const loadPhotos = async () => {
       const next: Record<string, string> = {};
       await Promise.all(
-        Array.from(missingIds).map(async (productId) => {
+        Array.from(missingBaseIds).map(async (baseProductId) => {
           try {
-            const pSnap = await getDoc(doc(db, 'products', productId));
+            const pSnap = await getDoc(doc(db, 'products', baseProductId));
+            fetchedBaseIdsRef.current.add(baseProductId);
             if (pSnap.exists()) {
               const p = pSnap.data() as Product;
-              if (p.imageUrl) next[productId] = p.imageUrl;
+              const baseImg = typeof p.imageUrl === 'string' ? p.imageUrl.trim() : '';
+              if (baseImg) {
+                next[baseProductId] = baseImg;
+              }
+              if (Array.isArray(p.variants)) {
+                for (const v of p.variants) {
+                  const vImg = typeof v.imageUrl === 'string' ? v.imageUrl.trim() : '';
+                  // Only store variant entry when distinct from base image to avoid duplicating large base64 strings
+                  if (v.variantId && vImg && vImg !== baseImg) {
+                    next[`${baseProductId}__${v.variantId}`] = vImg;
+                  }
+                }
+              }
             }
-          } catch {
-            // Leave empty if unavailable
+          } catch (err) {
+            console.warn('Product photo lookup:', baseProductId, err instanceof Error ? err.message : err);
+          } finally {
+            inFlightBaseIdsRef.current.delete(baseProductId);
           }
         })
       );
-      if (active && Object.keys(next).length > 0) {
-        setProductPhotos((prev) => ({ ...prev, ...next }));
-        try {
-          const merged = { ...cachedMap, ...next };
-          const encoded = JSON.stringify(merged);
-          if (encoded.length < 1_000_000) {
-            localStorage.setItem(PHOTO_CACHE_KEY, encoded);
-          }
-        } catch {
-          // Ignore storage quota error
+
+      if (Object.keys(next).length > 0) {
+        const merged = { ...productPhotosRef.current, ...next };
+        productPhotosRef.current = merged;
+        writePhotoCache(merged);
+        if (isMountedRef.current) {
+          setProductPhotos((prev) => ({ ...prev, ...next }));
         }
       }
     };
+
     void loadPhotos();
-    return () => {
-      active = false;
-    };
-  }, [availableOrders, myOrders, previewOrder, productPhotos]);
+  }, [availableOrders, myOrders, previewOrder, doorstepReturnOrder]);
 
   // Load isolated customer contact PII and house/road photos strictly for orders currently assigned to THIS rider.
   // Clears cached records immediately when an order is unassigned/reassigned away from this rider.
@@ -395,7 +467,18 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     return { avg: sum / riderReviews.length, count: riderReviews.length };
   }, [riderReviews]);
 
-  const getItemPhoto = (it: OrderItem): string => it.imageUrl || productPhotos[it.productId] || '';
+  const getItemPhoto = (it: OrderItem): string => {
+    if (it.imageUrl) return it.imageUrl;
+    const rawId = it.productId || '';
+    if (rawId && productPhotos[rawId]) return productPhotos[rawId];
+    const sepIdx = rawId.indexOf('__');
+    const baseProductId = sepIdx >= 0 ? rawId.slice(0, sepIdx) : rawId;
+    const variantId = it.variantId || (sepIdx >= 0 ? rawId.slice(sepIdx + 2) : '');
+    if (variantId && productPhotos[`${baseProductId}__${variantId}`]) {
+      return productPhotos[`${baseProductId}__${variantId}`];
+    }
+    return (baseProductId && productPhotos[baseProductId]) || '';
+  };
 
   const getItemUnitPrice = (it: OrderItem): number => {
     const discount = Math.min(100, Math.max(0, Number(it.discountPercent) || 0));
@@ -751,6 +834,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         returnedSubtotal,
         returnReason: reasonText,
         deliveryChargeOnlyReturn: true,
+        returnHandoverStatus: 'pending',
         updatedAt: serverTimestamp(),
       });
       notify(
@@ -765,6 +849,31 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       notify(err instanceof Error ? err.message : 'ফেরত তথ্য সংরক্ষণ করা যায়নি।', 'error');
     } finally {
       setReturnBusy(false);
+    }
+  };
+
+  const handleConfirmReturnHandover = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!handoverOrder) return;
+    setHandoverBusy(true);
+    try {
+      await updateDoc(doc(db, 'orders', handoverOrder.orderId), {
+        returnHandoverStatus: 'handed_over',
+        returnHandoverNote: handoverNote.trim().slice(0, 240),
+        returnHandoverAtMs: Date.now(),
+        updatedAt: serverTimestamp(),
+      });
+      notify(
+        `ফেরত পণ্য "${handoverOrder.shopName}" দোকানদারকে বুঝিয়ে দেওয়া সম্পন্ন হয়েছে।`,
+        'success'
+      );
+      setHandoverOrder(null);
+      setHandoverNote('');
+    } catch (err) {
+      console.error('Return handover error:', err);
+      notify(err instanceof Error ? err.message : 'ফেরত বুঝিয়ে দেওয়ার স্ট্যাটাস আপডেট করা যায়নি।', 'error');
+    } finally {
+      setHandoverBusy(false);
     }
   };
 
@@ -1098,11 +1207,9 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                           দোকানের ডিউ: {formatBDT(ord.subtotal)}
                         </span>
                       )}
-                      {ord.shopPaymentStatus === 'paid' && (
+                      {ord.shopPaymentStatus === 'paid' && ord.returnType !== 'full' && (
                         <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-emerald-100 border border-emerald-300 text-emerald-900">
-                          {ord.returnType === 'full'
-                            ? 'দোকানে ফেরত সম্পন্ন'
-                            : `দোকানের ডিউ: পেইড${ord.shopPaymentMethod ? ` (${formatShopPaymentMethod(ord.shopPaymentMethod, true)})` : ''}`}
+                          {`দোকানের ডিউ: পেইড${ord.shopPaymentMethod ? ` (${formatShopPaymentMethod(ord.shopPaymentMethod, true)})` : ''}`}
                         </span>
                       )}
                       {ord.returnType === 'partial' && (
@@ -1110,6 +1217,16 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                           আংশিক ফেরত
                         </span>
                       )}
+                      {(ord.returnType === 'partial' || ord.returnType === 'full') &&
+                        (ord.returnHandoverStatus === 'handed_over' ? (
+                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-emerald-100 border border-emerald-300 text-emerald-900">
+                            দোকানদারকে ফেরত সম্পন্ন
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-rose-100 border border-rose-300 text-rose-900">
+                            দোকানে ফেরত বাকি
+                          </span>
+                        ))}
                     </div>
                     <h3 className="text-base font-semibold text-slate-900">
                       {ord.shopName} → {contact?.customerName || 'Loading customer...'}
@@ -1356,6 +1473,21 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                       >
                         <Wallet className="w-3.5 h-3.5" />
                         দোকানের ডিউ পরিশোধ করুন ({formatBDT(ord.subtotal)})
+                      </button>
+                    )}
+                  {(ord.returnType === 'partial' || ord.returnType === 'full') &&
+                    (ord.returnedItems?.length || 0) > 0 &&
+                    ord.returnHandoverStatus !== 'handed_over' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHandoverOrder(ord);
+                          setHandoverNote('');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-rose-600 text-white rounded-lg hover:bg-rose-700 cursor-pointer"
+                      >
+                        <PackageCheck className="w-3.5 h-3.5" />
+                        ফেরত পণ্য দোকানদারকে বুঝিয়ে দিন
                       </button>
                     )}
                 </div>
@@ -1666,6 +1798,87 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         </div>
       )}
 
+      {/* RETURN HANDOVER TO SHOPKEEPER MODAL */}
+      {handoverOrder && (
+        <div className="fixed inset-0 z-[85] bg-slate-900/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => void handleConfirmReturnHandover(e)}
+            className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <PackageCheck className="w-4 h-4 text-rose-600" />
+                  ফেরত পণ্য দোকানদারকে বুঝিয়ে দিন
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {handoverOrder.shopName} · {handoverOrder.orderId}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHandoverOrder(null)}
+                className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-rose-50 border border-rose-200 rounded-lg p-3 space-y-2">
+              <p className="text-xs font-semibold text-rose-900">ফেরতযোগ্য পণ্যের তালিকা</p>
+              <div className="divide-y divide-rose-200/70 max-h-44 overflow-y-auto">
+                {(handoverOrder.returnedItems || []).map((ri) => (
+                  <div key={ri.productId} className="py-1.5 flex items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-slate-900 truncate">{ri.nameBn || ri.name}</span>
+                    <span className="font-mono font-bold text-rose-800 shrink-0">
+                      {ri.returnedQty} {ri.unit} ({formatBDT(ri.returnedAmount)})
+                    </span>
+                  </div>
+                ))}
+              </div>
+              {handoverOrder.returnedSubtotal !== undefined && handoverOrder.returnedSubtotal > 0 && (
+                <div className="pt-1.5 border-t border-rose-200 flex justify-between text-xs font-bold text-rose-950">
+                  <span>মোট ফেরত পণ্যের মূল্য</span>
+                  <span className="font-mono">{formatBDT(handoverOrder.returnedSubtotal)}</span>
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                নোট / কে গ্রহণ করেছেন (ঐচ্ছিক)
+              </label>
+              <input
+                type="text"
+                maxLength={200}
+                value={handoverNote}
+                onChange={(e) => setHandoverNote(e.target.value)}
+                placeholder="যেমন: দোকানদারকে সব ফেরত পণ্য বুঝিয়ে দেওয়া হয়েছে"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setHandoverOrder(null)}
+                className="px-4 py-2 text-xs font-medium border border-slate-300 rounded-lg cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="submit"
+                disabled={handoverBusy}
+                className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-semibold bg-rose-600 text-white rounded-lg hover:bg-rose-700 cursor-pointer disabled:opacity-60"
+              >
+                <Check className="w-4 h-4" />
+                {handoverBusy ? 'আপডেট হচ্ছে...' : 'বুঝিয়ে দিয়েছি (সাবমিট)'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* DOORSTEP RETURN MODAL (Delivery Charge Only — Partial or Full Return) */}
       {doorstepReturnOrder && (() => {
         const origSub =
@@ -1753,13 +1966,24 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                 {doorstepReturnOrder.items.map((it) => {
                   const orderedQty = Math.max(1, Number(it.quantity) || 1);
                   const retQty = returnQtyMap[it.productId] || 0;
+                  const itemPhoto = getItemPhoto(it);
+                  const itemName = lang === 'bn' ? it.nameBn || it.name : it.name;
                   return (
                     <div key={it.productId} className="p-3 flex items-center justify-between gap-3 text-xs">
-                      <div className="min-w-0">
-                        <p className="font-semibold text-slate-900 truncate">{it.nameBn || it.name}</p>
-                        <p className="text-[11px] text-slate-500 font-mono">
-                          অর্ডার: {orderedQty} {it.unit} · মোট: {formatBDT(getItemLineTotal(it))}
-                        </p>
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => itemPhoto && setZoomedPhoto({ label: itemName, src: itemPhoto })}
+                          className="w-10 h-10 rounded-lg overflow-hidden border border-slate-200 bg-slate-50 shrink-0 cursor-pointer"
+                        >
+                          <SafeImage src={itemPhoto} alt={itemName} className="w-full h-full object-cover" />
+                        </button>
+                        <div className="min-w-0">
+                          <p className="font-semibold text-slate-900 truncate">{itemName}</p>
+                          <p className="text-[11px] text-slate-500 font-mono">
+                            অর্ডার: {orderedQty} {it.unit} · মোট: {formatBDT(getItemLineTotal(it))}
+                          </p>
+                        </div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button

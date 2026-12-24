@@ -287,6 +287,9 @@ service cloud.firestore {
         (!('originalSubtotal' in data) || (data.originalSubtotal is number && data.originalSubtotal >= 0)) &&
         (!('returnReason' in data) || (data.returnReason is string && data.returnReason.size() <= 300)) &&
         (!('deliveryChargeOnlyReturn' in data) || data.deliveryChargeOnlyReturn is bool) &&
+        (!('returnHandoverStatus' in data) || data.returnHandoverStatus in ['pending', 'handed_over']) &&
+        (!('returnHandoverNote' in data) || (data.returnHandoverNote is string && data.returnHandoverNote.size() <= 240)) &&
+        (!('returnHandoverAtMs' in data) || (data.returnHandoverAtMs is number && data.returnHandoverAtMs > 0)) &&
         (!('pickedUpAtMs' in data) || (data.pickedUpAtMs is number && data.pickedUpAtMs > 0)) &&
         (!('deliveredAtMs' in data) || (data.deliveredAtMs is number && data.deliveredAtMs > 0)) &&
         (!('expiresAtMs' in data) || (data.expiresAtMs is number && data.expiresAtMs > 0)) &&
@@ -567,7 +570,7 @@ service cloud.firestore {
     }
 
     match /products/{productId} {
-      allow get: if isValidId(productId) && (existing().isActive == true || isAdmin());
+      allow get: if isValidId(productId) && (existing().isActive == true || isApprovedRider() || isAdmin());
       allow list: if existing().isActive == true || isAdmin();
       allow create, update: if isValidId(productId) && isAdmin() && isValidProduct(incoming());
       allow delete: if isValidId(productId) && isAdmin();
@@ -823,7 +826,8 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'status', 'paymentStatus', 'subtotal', 'finalAmount', 'originalSubtotal',
             'returnType', 'returnedItems', 'returnedSubtotal', 'returnReason',
-            'deliveryChargeOnlyReturn', 'shopPaymentStatus', 'deliveredAtMs', 'updatedAt'
+            'deliveryChargeOnlyReturn', 'returnHandoverStatus', 'shopPaymentStatus',
+            'deliveredAtMs', 'updatedAt'
           ])
         ) ||
         // Assigned rider settles shop due (marks shopPaymentStatus = 'paid' with payment method & optional note)
@@ -836,6 +840,16 @@ service cloud.firestore {
           incoming().shopPaidAmount is number && incoming().shopPaidAmount >= 0 &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'shopPaymentStatus', 'shopPaymentMethod', 'shopPaidAmount', 'shopPaidNote', 'shopPaidAtMs', 'updatedAt'
+          ])
+        ) ||
+        // Assigned rider confirms handing returned items back to the shopkeeper
+        (
+          existing().riderId == request.auth.uid &&
+          incoming().riderId == existing().riderId &&
+          existing().returnType in ['partial', 'full'] &&
+          incoming().returnHandoverStatus == 'handed_over' &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'returnHandoverStatus', 'returnHandoverNote', 'returnHandoverAtMs', 'updatedAt'
           ])
         )
       );

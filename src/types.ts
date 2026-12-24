@@ -319,6 +319,9 @@ export interface Order {
   returnedSubtotal?: number;
   returnReason?: string;
   deliveryChargeOnlyReturn?: boolean;
+  returnHandoverStatus?: 'pending' | 'handed_over';
+  returnHandoverNote?: string;
+  returnHandoverAtMs?: number;
   pickedUpAtMs?: number;
   deliveredAtMs?: number;
   status: OrderStatus;
