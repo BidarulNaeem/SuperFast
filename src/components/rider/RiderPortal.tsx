@@ -127,13 +127,40 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     return 'requests';
   };
   const [riderTab, setRiderTabState] = useState<'requests' | 'active' | 'history'>(getRiderTabFromUrl);
+  type OrderHistoryFilter = 'all' | 'ongoing' | 'completed' | 'cancelled' | 'returned';
+  const getHistoryFilterFromUrl = (): OrderHistoryFilter => {
+    if (typeof window === 'undefined') return 'all';
+    const f = new URLSearchParams(window.location.search).get('filter');
+    if (f === 'ongoing' || f === 'completed' || f === 'cancelled' || f === 'returned' || f === 'all') {
+      return f;
+    }
+    return 'all';
+  };
+  const [historyFilter, setHistoryFilterState] = useState<OrderHistoryFilter>(getHistoryFilterFromUrl);
+  const otpCacheRef = useRef<Record<string, string>>({});
+
   const setRiderTab = (next: 'requests' | 'active' | 'history') => {
     setRiderTabState(next);
     if (typeof window !== 'undefined') {
-      const target = next === 'requests' ? '/rider' : `/rider?tab=${next}`;
+      const target =
+        next === 'requests'
+          ? '/rider'
+          : next === 'history' && historyFilter !== 'all'
+            ? `/rider?tab=history&filter=${historyFilter}`
+            : `/rider?tab=${next}`;
       const current = `${window.location.pathname}${window.location.search}`;
       if (current !== target) {
         window.history.pushState(null, '', target);
+      }
+    }
+  };
+  const setHistoryFilter = (next: OrderHistoryFilter) => {
+    setHistoryFilterState(next);
+    if (typeof window !== 'undefined') {
+      const target = next === 'all' ? '/rider?tab=history' : `/rider?tab=history&filter=${next}`;
+      const current = `${window.location.pathname}${window.location.search}`;
+      if (current !== target) {
+        window.history.replaceState(null, '', target);
       }
     }
   };
@@ -141,6 +168,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     const onPopState = () => {
       if (window.location.pathname.startsWith('/rider')) {
         setRiderTabState(getRiderTabFromUrl());
+        setHistoryFilterState(getHistoryFilterFromUrl());
       }
     };
     window.addEventListener('popstate', onPopState);
@@ -545,6 +573,36 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     };
   }, [authReady, user, myOrders]);
 
+  // Silently cache the OTP secret in memory (NEVER rendered in UI) for 'On The Way' orders
+  // so delivery verification works reliably even on flaky mobile connections at the customer's door.
+  useEffect(() => {
+    if (!authReady || !user) {
+      otpCacheRef.current = {};
+      return;
+    }
+    const onTheWay = myOrders.filter((o) => o.status === 'On The Way');
+    if (onTheWay.length === 0) return;
+    let active = true;
+    for (const ord of onTheWay) {
+      if (otpCacheRef.current[ord.orderId]) continue;
+      void getDoc(doc(db, 'orders', ord.orderId, 'security', 'otp'))
+        .then((snap) => {
+          if (!active || !snap.exists()) return;
+          const secret = snap.data() as OrderOtpSecret;
+          const val = normalizeOtpDigits(String(secret.otp ?? ''));
+          if (val.length === 4) {
+            otpCacheRef.current[ord.orderId] = val;
+          }
+        })
+        .catch(() => {
+          // Will retry with token refresh when rider submits OTP
+        });
+    }
+    return () => {
+      active = false;
+    };
+  }, [authReady, user, myOrders]);
+
   const earnings = useMemo(() => {
     const delivered = myOrders.filter(
       (o) => o.status === 'Delivered' || (o.status === 'Returned' && o.paymentStatus === 'collected')
@@ -773,28 +831,66 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         notify('কাস্টমারের দেওয়া ৪ সংখ্যার সঠিক OTP লিখুন।', 'error');
         return;
       }
-      // Verify securely against live server OTP (fallback to cache if offline)
+      // Verify securely: getDoc (cache/network) -> token refresh + getDocFromServer -> memory cache fallback
+      let expected = '';
+      let lastErrCode = '';
+      const otpRef = doc(db, 'orders', order.orderId, 'security', 'otp');
       try {
-        const otpRef = doc(db, 'orders', order.orderId, 'security', 'otp');
-        let otpSnap;
-        try {
-          otpSnap = await getDocFromServer(otpRef);
-        } catch {
-          otpSnap = await getDoc(otpRef);
-        }
-        if (!otpSnap.exists()) {
+        const otpSnap = await getDoc(otpRef);
+        if (otpSnap.exists()) {
+          const secret = otpSnap.data() as OrderOtpSecret;
+          expected = normalizeOtpDigits(String(secret.otp ?? ''));
+          if (expected.length === 4) {
+            otpCacheRef.current[order.orderId] = expected;
+          }
+        } else {
           notify('এই অর্ডারের জন্য OTP পাওয়া যায়নি।', 'error');
           return;
         }
-        const secret = otpSnap.data() as OrderOtpSecret;
-        const expected = normalizeOtpDigits(String(secret.otp ?? ''));
-        if (!expected || entered !== expected) {
-          notify('OTP মেলেনি! কাস্টমারের কাছে থাকা ৪ সংখ্যার সঠিক OTP আবার যাচাই করুন।', 'error');
-          return;
+      } catch (firstErr) {
+        const code1 = (firstErr as { code?: string })?.code || '';
+        lastErrCode = code1 || (firstErr instanceof Error ? firstErr.message : 'unknown');
+        console.warn('OTP primary read failed, retrying with refreshed token:', lastErrCode);
+        try {
+          if (riderAuth.currentUser) {
+            await riderAuth.currentUser.getIdToken(true);
+          }
+          const serverSnap = await getDocFromServer(otpRef);
+          if (serverSnap.exists()) {
+            const secret = serverSnap.data() as OrderOtpSecret;
+            expected = normalizeOtpDigits(String(secret.otp ?? ''));
+            if (expected.length === 4) {
+              otpCacheRef.current[order.orderId] = expected;
+            }
+          } else {
+            notify('এই অর্ডারের জন্য OTP পাওয়া যায়নি।', 'error');
+            return;
+          }
+        } catch (retryErr) {
+          const code2 = (retryErr as { code?: string })?.code || '';
+          lastErrCode = code2 || lastErrCode;
+          console.error('OTP retry read failed:', lastErrCode, retryErr);
+          if (otpCacheRef.current[order.orderId]) {
+            expected = otpCacheRef.current[order.orderId];
+          }
         }
-      } catch (otpErr) {
-        console.error('OTP verification error:', otpErr);
-        notify('OTP যাচাই করা যায়নি। ইন্টারনেট সংযোগ দেখে আবার চেষ্টা করুন।', 'error');
+      }
+
+      if (!expected) {
+        if (lastErrCode.includes('permission-denied')) {
+          notify('OTP পড়ার অনুমতি পাওয়া যায়নি (permission-denied)। পেজ রিফ্রেশ করে আবার চেষ্টা করুন।', 'error');
+        } else if (lastErrCode.includes('resource-exhausted')) {
+          notify('ফায়ারবেস দৈনিক কোটা শেষ হয়ে গেছে (resource-exhausted)।', 'error');
+        } else if (lastErrCode.includes('unavailable')) {
+          notify('ইন্টারনেট সংযোগ বিচ্ছিন্ন রয়েছে (unavailable)। সংযোগ চালু করে আবার চেষ্টা করুন।', 'error');
+        } else {
+          notify(`OTP যাচাই করা যায়নি (${lastErrCode || 'network'})। আবার চেষ্টা করুন।`, 'error');
+        }
+        return;
+      }
+
+      if (entered !== expected) {
+        notify('OTP মেলেনি! কাস্টমারের কাছে থাকা ৪ সংখ্যার সঠিক OTP আবার যাচাই করুন।', 'error');
         return;
       }
     }
@@ -835,6 +931,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
           delete copy[order.orderId];
           return copy;
         });
+        delete otpCacheRef.current[order.orderId];
         // Best-effort sync of completed deliveries counter & contact to public profile
         const newCompletedCount = myOrders.filter((o) => o.status === 'Delivered').length + 1;
         await updateDoc(doc(db, 'publicRiders', user.uid), {
@@ -1261,9 +1358,29 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
           ((ord.returnType === 'partial' || ord.returnType === 'full') &&
             (ord.returnedItems?.length || 0) > 0 &&
             ord.returnHandoverStatus !== 'handed_over');
+        const isOrderReturned = (ord: Order) =>
+          ['Return Requested', 'Return Approved', 'Returned', 'Refund Processing', 'Refunded'].includes(ord.status) ||
+          ord.returnType === 'partial' ||
+          ord.returnType === 'full';
+        const isOrderOngoing = (ord: Order) =>
+          ['Accepted', 'Shopping / Preparing', 'Picked Up', 'On The Way'].includes(ord.status) ||
+          (ord.shopPaymentStatus === 'due' && ord.subtotal > 0 && ord.status === 'Delivered');
         const activeList = myOrders.filter(isOrderOpenForRider);
-        const historyList = myOrders.filter((o) => !isOrderOpenForRider(o));
-        const displayedOrders = riderTab === 'history' ? historyList : activeList;
+        const historyCounts = {
+          all: myOrders.length,
+          ongoing: myOrders.filter(isOrderOngoing).length,
+          completed: myOrders.filter((o) => o.status === 'Delivered').length,
+          cancelled: myOrders.filter((o) => o.status === 'Cancelled').length,
+          returned: myOrders.filter(isOrderReturned).length,
+        };
+        const filteredHistoryList = myOrders.filter((ord) => {
+          if (historyFilter === 'ongoing') return isOrderOngoing(ord);
+          if (historyFilter === 'completed') return ord.status === 'Delivered';
+          if (historyFilter === 'cancelled') return ord.status === 'Cancelled';
+          if (historyFilter === 'returned') return isOrderReturned(ord);
+          return true;
+        });
+        const displayedOrders = riderTab === 'history' ? filteredHistoryList : activeList;
         return (
           <>
             <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start w-fit max-w-full overflow-x-auto">
@@ -1271,7 +1388,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                 [
                   { id: 'requests', label: lang === 'bn' ? `নতুন রিকোয়েস্ট (${availableOrders.length})` : `Requests (${availableOrders.length})` },
                   { id: 'active', label: lang === 'bn' ? `চলমান ডেলিভারি (${activeList.length})` : `Active (${activeList.length})` },
-                  { id: 'history', label: lang === 'bn' ? `সম্পন্ন (${historyList.length})` : `History (${historyList.length})` },
+                  { id: 'history', label: lang === 'bn' ? `অর্ডার হিস্ট্রি (${myOrders.length})` : `History (${myOrders.length})` },
                 ] as const
               ).map((tab) => (
                 <button
@@ -1401,21 +1518,49 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
 
       {riderTab !== 'requests' && (
       <section className="space-y-4">
-        <h2 className="text-lg font-semibold text-slate-900">
-          {riderTab === 'history'
-            ? lang === 'bn'
-              ? 'সম্পন্ন ডেলিভারি ও ইতিহাস'
-              : 'Completed deliveries'
-            : lang === 'bn'
-              ? 'চলমান ডেলিভারি ও ডিউ'
-              : 'My active deliveries'}
-        </h2>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <h2 className="text-lg font-semibold text-slate-900">
+            {riderTab === 'history'
+              ? lang === 'bn'
+                ? 'অর্ডার হিস্ট্রি'
+                : 'Order History'
+              : lang === 'bn'
+                ? 'চলমান ডেলিভারি ও ডিউ'
+                : 'My active deliveries'}
+          </h2>
+          {riderTab === 'history' && (
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
+              {(
+                [
+                  { id: 'all', label: lang === 'bn' ? `সব (${historyCounts.all})` : `All (${historyCounts.all})` },
+                  { id: 'ongoing', label: lang === 'bn' ? `অন গোয়িং (${historyCounts.ongoing})` : `Ongoing (${historyCounts.ongoing})` },
+                  { id: 'completed', label: lang === 'bn' ? `সম্পন্ন (${historyCounts.completed})` : `Completed (${historyCounts.completed})` },
+                  { id: 'cancelled', label: lang === 'bn' ? `ক্যানসেল (${historyCounts.cancelled})` : `Cancelled (${historyCounts.cancelled})` },
+                  { id: 'returned', label: lang === 'bn' ? `রিটার্ন (${historyCounts.returned})` : `Returned (${historyCounts.returned})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setHistoryFilter(tab.id)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    historyFilter === tab.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
         {displayedOrders.length === 0 ? (
           <div className="border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
             {riderTab === 'history'
               ? lang === 'bn'
-                ? 'এখনো কোনো সম্পন্ন ডেলিভারি নেই।'
-                : 'No completed deliveries yet.'
+                ? 'এই তালিকায় কোনো অর্ডার নেই।'
+                : 'No orders in this category.'
               : 'Accept an incoming request to start delivering.'}
           </div>
         ) : (

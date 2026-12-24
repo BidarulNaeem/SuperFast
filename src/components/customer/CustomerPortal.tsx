@@ -156,6 +156,35 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const [placingOrder, setPlacingOrder] = useState(false);
 
   const [orders, setOrders] = useState<Order[]>([]);
+  type CustomerOrderFilter = 'all' | 'ongoing' | 'completed' | 'cancelled' | 'returned';
+  const getCustomerOrderFilterFromUrl = (): CustomerOrderFilter => {
+    if (typeof window === 'undefined') return 'all';
+    const f = new URLSearchParams(window.location.search).get('filter');
+    if (f === 'ongoing' || f === 'completed' || f === 'cancelled' || f === 'returned' || f === 'all') {
+      return f;
+    }
+    return 'all';
+  };
+  const [orderHistoryFilter, setOrderHistoryFilterState] = useState<CustomerOrderFilter>(
+    getCustomerOrderFilterFromUrl
+  );
+  const setOrderHistoryFilter = (next: CustomerOrderFilter) => {
+    setOrderHistoryFilterState(next);
+    if (typeof window !== 'undefined') {
+      const target = next === 'all' ? '/?tab=orders' : `/?tab=orders&filter=${next}`;
+      const current = `${window.location.pathname}${window.location.search}`;
+      if (current !== target) {
+        window.history.replaceState(null, '', target);
+      }
+    }
+  };
+  useEffect(() => {
+    const onPopState = () => {
+      setOrderHistoryFilterState(getCustomerOrderFilterFromUrl());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
   const [orderOtps, setOrderOtps] = useState<Record<string, string>>({});
   const [addresses, setAddresses] = useState<SavedAddress[]>([]);
   const [chatOrder, setChatOrder] = useState<Order | null>(null);
@@ -459,6 +488,36 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         (o) => !['Delivered', 'Cancelled', 'Returned', 'Refunded'].includes(o.status)
       ).length,
     [orders]
+  );
+
+  const isCustomerOrderReturned = (ord: Order) =>
+    ['Return Requested', 'Return Approved', 'Returned', 'Refund Processing', 'Refunded'].includes(ord.status) ||
+    ord.returnType === 'partial' ||
+    ord.returnType === 'full';
+  const isCustomerOrderOngoing = (ord: Order) =>
+    ['Pending', 'Confirmed', 'Accepted', 'Shopping / Preparing', 'Picked Up', 'On The Way'].includes(ord.status);
+
+  const orderFilterCounts = useMemo(
+    () => ({
+      all: orders.length,
+      ongoing: orders.filter(isCustomerOrderOngoing).length,
+      completed: orders.filter((o) => o.status === 'Delivered').length,
+      cancelled: orders.filter((o) => o.status === 'Cancelled').length,
+      returned: orders.filter(isCustomerOrderReturned).length,
+    }),
+    [orders]
+  );
+
+  const filteredCustomerOrders = useMemo(
+    () =>
+      orders.filter((ord) => {
+        if (orderHistoryFilter === 'ongoing') return isCustomerOrderOngoing(ord);
+        if (orderHistoryFilter === 'completed') return ord.status === 'Delivered';
+        if (orderHistoryFilter === 'cancelled') return ord.status === 'Cancelled';
+        if (orderHistoryFilter === 'returned') return isCustomerOrderReturned(ord);
+        return true;
+      }),
+    [orders, orderHistoryFilter]
   );
 
   // Filter strictly to Admin-activated shops assigned to the exact selected location
@@ -1858,7 +1917,35 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
             </div>
           ) : (
             <div className="space-y-4">
-              {orders.map((ord) => {
+              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto w-fit max-w-full">
+                {(
+                  [
+                    { id: 'all', label: lang === 'bn' ? `সব (${orderFilterCounts.all})` : `All (${orderFilterCounts.all})` },
+                    { id: 'ongoing', label: lang === 'bn' ? `অন গোয়িং (${orderFilterCounts.ongoing})` : `Ongoing (${orderFilterCounts.ongoing})` },
+                    { id: 'completed', label: lang === 'bn' ? `সম্পন্ন (${orderFilterCounts.completed})` : `Completed (${orderFilterCounts.completed})` },
+                    { id: 'cancelled', label: lang === 'bn' ? `ক্যানসেল (${orderFilterCounts.cancelled})` : `Cancelled (${orderFilterCounts.cancelled})` },
+                    { id: 'returned', label: lang === 'bn' ? `রিটার্ন (${orderFilterCounts.returned})` : `Returned (${orderFilterCounts.returned})` },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setOrderHistoryFilter(tab.id)}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      orderHistoryFilter === tab.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+              {filteredCustomerOrders.length === 0 ? (
+                <div className="border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
+                  {lang === 'bn' ? 'এই তালিকায় কোনো অর্ডার নেই।' : 'No orders in this category.'}
+                </div>
+              ) : filteredCustomerOrders.map((ord) => {
                 const chatUnlocked = Boolean(ord.riderId);
                 const riderReview = riderReviewsByOrder[ord.orderId];
                 const isWaitingForRider = ['Pending', 'Confirmed'].includes(ord.status) && !ord.riderId;
