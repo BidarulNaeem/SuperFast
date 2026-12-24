@@ -203,7 +203,7 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
       return;
     }
     if (!locationConfirmed) {
-      setFormError('আপনার স্থায়ী ডেলিভারি লোকেশন নিশ্চিতকরণ চেকবক্সে টিক দিন।');
+      setFormError('অনুগ্রহ করে বাজার নির্বাচন নিশ্চিতকরণ চেকবক্সে টিক দিন।');
       return;
     }
     if (!roadSidePhoto1 || !roadSidePhoto2) {
@@ -371,11 +371,13 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
                   ? 'ফোন নম্বর দিয়ে প্রবেশ করুন'
                   : 'Sign in with phone number'}
           </h1>
-          <p className="text-sm text-slate-600 mt-1 max-w-2xl">
-            {lang === 'bn'
-              ? 'কোনো পাসওয়ার্ড বা পিন লাগবে না—শুধু মোবাইল নম্বর দিলেই হবে। নিবন্ধনের সময় রাস্তার ২টি ছবি আপলোড করুন।'
-              : 'No password or PIN required—just enter your mobile number. Upload 2 road side photos to register.'}
-          </p>
+          {mode === 'register' && !isCompletingPendingUser && (
+            <p className="text-sm text-slate-600 mt-1 max-w-2xl">
+              {lang === 'bn'
+                ? 'নিবন্ধনের সময় রাস্তার ২টি ছবি আপলোড করুন।'
+                : 'Upload 2 road side photos to register.'}
+            </p>
+          )}
         </div>
 
         {!isCompletingPendingUser && (
@@ -512,17 +514,19 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
               />
             </div>
 
-            <p className="text-[11px] text-emerald-800">
-              পাসওয়ার্ড বা পিন লাগবে না—শুধু মোবাইল নম্বর দিলেই আপনার অ্যাকাউন্ট তৈরি ও লগইন হবে।
-            </p>
           </section>
 
-          {/* 2. Permanent Delivery Location */}
+          {/* 2. বাজার নির্বাচন করুন */}
           <section className="space-y-3">
-            <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2 border-b border-slate-100 pb-2">
-              <MapPin className="w-4 h-4 text-emerald-700" />
-              2. স্থায়ী ডেলিভারি লোকেশন (Permanent Delivery Location)
-            </h2>
+            <div className="border-b border-slate-100 pb-2">
+              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <MapPin className="w-4 h-4 text-emerald-700" />
+                বাজার নির্বাচন করুন
+              </h2>
+              <p className="text-xs text-slate-600 mt-1">
+                যে বাজার থেকে পণ্য কিনবেন সেই বাজার সিলেক্ট করুন।
+              </p>
+            </div>
 
             <SearchableLocationSelect
               lang={lang}
@@ -545,7 +549,7 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
                   className="mt-0.5"
                 />
                 <span>
-                  আমি <strong>{selectedLocationLabel}</strong>-কে আমার স্থায়ী ডেলিভারি লোকেশন হিসেবে নিশ্চিত করছি। এটি আমার অ্যাকাউন্টে সংরক্ষিত থাকবে এবং শুধুমাত্র অ্যাকাউন্ট সেটিংস থেকে পরিবর্তন করা যাবে।
+                  আমি <strong>{selectedLocationLabel}</strong> বাজার নির্বাচন করছি। এটি অ্যাকাউন্ট সেটিংস থেকে পরিবর্তন করা যাবে।
                 </span>
               </label>
             )}
@@ -555,11 +559,8 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
           <section className="space-y-3">
             <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2 border-b border-slate-100 pb-2">
               <Lock className="w-4 h-4 text-emerald-700" />
-              3. ডেলিভারির জন্য বাধ্যতামূলক রাস্তার ২টি গোপন ছবি (Mandatory Road Side Photos)
+              3. ডেলিভারির জন্য বাধ্যতামূলক রাস্তার ২টি ছবি (Mandatory Road Side Photos)
             </h2>
-            <p className="text-xs text-slate-600">
-              ছবিগুলো গোপনে সংরক্ষিত থাকবে। শুধুমাত্র আপনি, Super Admin, এবং আপনার অর্ডারে নির্ধারিত রাইডার এই ছবিগুলো দেখতে পারবেন।
-            </p>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <PrivatePhotoUpload

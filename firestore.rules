@@ -830,11 +830,12 @@ service cloud.firestore {
             'deliveredAtMs', 'updatedAt'
           ])
         ) ||
-        // Assigned rider settles shop due (marks shopPaymentStatus = 'paid' with payment method & optional note)
+        // Assigned rider settles shop due ONLY after customer receives order/payment or full return
         (
           existing().riderId == request.auth.uid &&
           incoming().riderId == existing().riderId &&
-          existing().status in ['Picked Up', 'On The Way', 'Delivered', 'Returned'] &&
+          existing().status in ['Delivered', 'Returned'] &&
+          (existing().paymentMethod != 'cod' || existing().paymentStatus == 'collected') &&
           incoming().shopPaymentStatus == 'paid' &&
           incoming().shopPaymentMethod in ['cash', 'bkash', 'nagad', 'rocket', 'bank'] &&
           incoming().shopPaidAmount is number && incoming().shopPaidAmount >= 0 &&

@@ -4,7 +4,9 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
+  getDocsFromServer,
   limit,
   onSnapshot,
   query,
@@ -74,6 +76,17 @@ interface RiderPortalProps {
   focusOrderId?: string | null;
   onClearFocusOrder?: () => void;
 }
+
+/** Converts Bengali (০-৯) and Arabic-Indic (٠-٩) numerals to ASCII 0-9 and strips non-digits. */
+const normalizeOtpDigits = (value: string): string => {
+  const converted = String(value ?? '').replace(/[\u09E6-\u09EF\u0660-\u0669]/g, (ch) => {
+    const code = ch.charCodeAt(0);
+    if (code >= 0x09e6 && code <= 0x09ef) return String(code - 0x09e6);
+    if (code >= 0x0660 && code <= 0x0669) return String(code - 0x0660);
+    return ch;
+  });
+  return converted.replace(/\D/g, '');
+};
 
 export const RiderPortal: React.FC<RiderPortalProps> = ({
   lang,
@@ -186,38 +199,71 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     if (!rider) return [];
     const set = new Set<string>([rider.locationId, ...(rider.assignedLocationIds || [])].filter(Boolean));
     return Array.from(set).slice(0, 10);
-  }, [rider]);
+  }, [rider?.locationId, rider?.assignedLocationIds]);
+
+  const riderId = rider?.riderId || '';
+  const riderApproved = rider?.approvalStatus === 'approved';
+  const authLocsKey = authorizedLocationIds.join(',');
+
+  const patchOrderLocally = (orderId: string, patch: Partial<Order>) => {
+    setMyOrders((prev) =>
+      prev.map((o) => (o.orderId === orderId ? { ...o, ...patch } : o))
+    );
+    setAvailableOrders((prev) =>
+      patch.status && !['Pending', 'Confirmed'].includes(patch.status)
+        ? prev.filter((o) => o.orderId !== orderId)
+        : prev.map((o) => (o.orderId === orderId ? { ...o, ...patch } : o))
+    );
+    setPreviewOrder((prev) =>
+      prev && prev.orderId === orderId ? { ...prev, ...patch } : prev
+    );
+  };
 
   // Real-time available order requests strictly inside rider's Admin-assigned active locations
   useEffect(() => {
-    if (!authReady || !user || !rider || rider.approvalStatus !== 'approved' || authorizedLocationIds.length === 0) {
+    if (!authReady || !user || !riderId || !riderApproved || !authLocsKey) {
       setAvailableOrders([]);
       return;
     }
+    const locs = authLocsKey.split(',').filter(Boolean).slice(0, 10);
     const q = query(
       collection(db, 'orders'),
-      where('locationId', 'in', authorizedLocationIds),
+      where('locationId', 'in', locs),
       where('status', 'in', ['Pending', 'Confirmed']),
-      limit(15)
+      limit(50)
     );
+    const applyAvailable = (docs: Array<{ data: () => unknown }>) => {
+      const now = Date.now();
+      const list = docs
+        .map((d) => d.data() as Order)
+        .filter(
+          (o) =>
+            !o.riderId &&
+            !(o.ignoredByRiderIds || []).includes(user.uid) &&
+            (!o.expiresAtMs || o.expiresAtMs > now)
+        );
+      setAvailableOrders(list);
+    };
     const unsub = onSnapshot(
       q,
-      (snap) => {
-        const now = Date.now();
-        const list = snap.docs
-          .map((d) => d.data() as Order)
-          .filter(
-            (o) =>
-              !o.riderId &&
-              !(o.ignoredByRiderIds || []).includes(user.uid) &&
-              (!o.expiresAtMs || o.expiresAtMs > now)
-          );
-        setAvailableOrders(list);
-      },
+      (snap) => applyAvailable(snap.docs),
       (err) => console.warn('Available rider orders listener:', err.message)
     );
-    return unsub;
-  }, [authReady, user, rider, authorizedLocationIds]);
+    let hiddenAt = 0;
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAt = Date.now();
+      } else if (document.visibilityState === 'visible' && hiddenAt > 0 && Date.now() - hiddenAt > 8_000) {
+        hiddenAt = 0;
+        void getDocsFromServer(q).then((snap) => applyAvailable(snap.docs)).catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      unsub();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [authReady, user, riderId, riderApproved, authLocsKey]);
 
   // Focus an incoming order directly when clicking a notification
   useEffect(() => {
@@ -230,21 +276,40 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   }, [focusOrderId, availableOrders, onClearFocusOrder]);
 
   useEffect(() => {
-    if (!authReady || !user || !rider) return;
-    const q = query(collection(db, 'orders'), where('riderId', '==', user.uid), limit(25));
+    if (!authReady || !user || !riderId) return;
+    const q = query(collection(db, 'orders'), where('riderId', '==', user.uid), limit(80));
+    const applyMyOrders = (docs: Array<{ data: () => unknown }>) => {
+      const list = docs.map((d) => d.data() as Order);
+      list.sort((a, b) => b.orderId.localeCompare(a.orderId));
+      setMyOrders(list);
+    };
     const unsub = onSnapshot(
       q,
-      (snap) => {
-        const list = snap.docs.map((d) => d.data() as Order);
-        list.sort((a, b) => b.orderId.localeCompare(a.orderId));
-        setMyOrders(list);
-      },
+      (snap) => applyMyOrders(snap.docs),
       (err) => {
         console.warn('Assigned rider orders listener:', err.message);
       }
     );
-    return unsub;
-  }, [authReady, user, rider]);
+    let hiddenAt = 0;
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAt = Date.now();
+      } else if (document.visibilityState === 'visible' && hiddenAt > 0 && Date.now() - hiddenAt > 8_000) {
+        hiddenAt = 0;
+        void getDocsFromServer(q).then((snap) => applyMyOrders(snap.docs)).catch(() => {});
+      }
+    };
+    const onOnline = () => {
+      void getDocsFromServer(q).then((snap) => applyMyOrders(snap.docs)).catch(() => {});
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', onOnline);
+    return () => {
+      unsub();
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [authReady, user, riderId]);
 
   // Cached one-time rider reviews fetch (15 min TTL) to avoid continuous listener reads
   useEffect(() => {
@@ -614,6 +679,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         ignoredByRiderIds: arrayUnion(user.uid),
         updatedAt: serverTimestamp(),
       });
+      setAvailableOrders((prev) => prev.filter((o) => o.orderId !== order.orderId));
       setPreviewOrder(null);
       notify(`Order ${order.orderId} ignored. Other eligible riders can still accept it.`, 'info');
     } catch (err) {
@@ -677,7 +743,23 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         createdAt: serverTimestamp(),
       }).catch(() => {});
 
+      // Update local state immediately so rider sees the accepted order live without refreshing
+      const acceptedOrder: Order = {
+        ...order,
+        riderId: user.uid,
+        riderName: rider.fullName,
+        riderPhone: rider.phone,
+        riderVehicle: rider.vehicleType,
+        status: 'Accepted',
+      };
+      setAvailableOrders((prev) => prev.filter((o) => o.orderId !== order.orderId));
+      setMyOrders((prev) => {
+        const next = [acceptedOrder, ...prev.filter((o) => o.orderId !== order.orderId)];
+        next.sort((a, b) => b.orderId.localeCompare(a.orderId));
+        return next;
+      });
       setPreviewOrder(null);
+      setRiderTab('active');
       notify(`Accepted ${order.orderId}. Customer contact and chat are now unlocked.`, 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to accept order.', 'error');
@@ -686,37 +768,48 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
 
   const advanceStatus = async (order: Order, nextStatus: 'Picked Up' | 'On The Way' | 'Delivered') => {
     if (nextStatus === 'Delivered') {
-      const entered = (otpInputs[order.orderId] || '').trim();
+      const entered = normalizeOtpDigits(otpInputs[order.orderId] || '');
       if (entered.length !== 4) {
-        notify('Enter the 4-digit OTP provided by the customer.', 'error');
+        notify('কাস্টমারের দেওয়া ৪ সংখ্যার সঠিক OTP লিখুন।', 'error');
         return;
       }
-      // Verify securely against isolated /orders/{orderId}/security/otp without displaying OTP on screen
+      // Verify securely against live server OTP (fallback to cache if offline)
       try {
-        const otpSnap = await getDoc(doc(db, 'orders', order.orderId, 'security', 'otp'));
+        const otpRef = doc(db, 'orders', order.orderId, 'security', 'otp');
+        let otpSnap;
+        try {
+          otpSnap = await getDocFromServer(otpRef);
+        } catch {
+          otpSnap = await getDoc(otpRef);
+        }
         if (!otpSnap.exists()) {
-          notify('OTP record not found for this order.', 'error');
+          notify('এই অর্ডারের জন্য OTP পাওয়া যায়নি।', 'error');
           return;
         }
         const secret = otpSnap.data() as OrderOtpSecret;
-        if (entered !== secret.otp) {
-          notify('Incorrect delivery OTP. Ask the customer to confirm their 4-digit OTP.', 'error');
+        const expected = normalizeOtpDigits(String(secret.otp ?? ''));
+        if (!expected || entered !== expected) {
+          notify('OTP মেলেনি! কাস্টমারের কাছে থাকা ৪ সংখ্যার সঠিক OTP আবার যাচাই করুন।', 'error');
           return;
         }
-      } catch {
-        notify('Unable to verify delivery OTP.', 'error');
+      } catch (otpErr) {
+        console.error('OTP verification error:', otpErr);
+        notify('OTP যাচাই করা যায়নি। ইন্টারনেট সংযোগ দেখে আবার চেষ্টা করুন।', 'error');
         return;
       }
     }
 
+    const nowMs = Date.now();
     try {
       if (nextStatus === 'Delivered' && user) {
+        const nextPaymentStatus = order.paymentMethod === 'cod' ? 'collected' : order.paymentStatus;
+        const nextShopPaymentStatus = order.shopPaymentStatus || (order.subtotal > 0 ? 'due' : 'paid');
         const batch = writeBatch(db);
         batch.update(doc(db, 'orders', order.orderId), {
           status: 'Delivered',
-          paymentStatus: order.paymentMethod === 'cod' ? 'collected' : order.paymentStatus,
-          shopPaymentStatus: order.shopPaymentStatus || (order.subtotal > 0 ? 'due' : 'paid'),
-          deliveredAtMs: Date.now(),
+          paymentStatus: nextPaymentStatus,
+          shopPaymentStatus: nextShopPaymentStatus,
+          deliveredAtMs: nowMs,
           updatedAt: serverTimestamp(),
         });
         batch.set(doc(db, 'riderDeliveryHistory', order.orderId), {
@@ -728,9 +821,20 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
           totalWeightKg: Math.max(0, Number(order.totalWeightKg) || 0),
           finalAmount: Math.max(0, Number(order.finalAmount) || 0),
           deliveredAt: serverTimestamp(),
-          deliveredAtMs: Date.now(),
+          deliveredAtMs: nowMs,
         });
         await batch.commit();
+        patchOrderLocally(order.orderId, {
+          status: 'Delivered',
+          paymentStatus: nextPaymentStatus,
+          shopPaymentStatus: nextShopPaymentStatus,
+          deliveredAtMs: nowMs,
+        });
+        setOtpInputs((p) => {
+          const copy = { ...p };
+          delete copy[order.orderId];
+          return copy;
+        });
         // Best-effort sync of completed deliveries counter & contact to public profile
         const newCompletedCount = myOrders.filter((o) => o.status === 'Delivered').length + 1;
         await updateDoc(doc(db, 'publicRiders', user.uid), {
@@ -740,17 +844,25 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
           updatedAt: serverTimestamp(),
         }).catch(() => {});
       } else if (nextStatus === 'Picked Up') {
+        const nextShopPaymentStatus = order.shopPaymentStatus || 'due';
+        const pickedUpAtMs = order.pickedUpAtMs || nowMs;
         await updateDoc(doc(db, 'orders', order.orderId), {
           status: 'Picked Up',
-          shopPaymentStatus: order.shopPaymentStatus || 'due',
-          pickedUpAtMs: order.pickedUpAtMs || Date.now(),
+          shopPaymentStatus: nextShopPaymentStatus,
+          pickedUpAtMs,
           updatedAt: serverTimestamp(),
+        });
+        patchOrderLocally(order.orderId, {
+          status: 'Picked Up',
+          shopPaymentStatus: nextShopPaymentStatus,
+          pickedUpAtMs,
         });
       } else {
         await updateDoc(doc(db, 'orders', order.orderId), {
           status: nextStatus,
           updatedAt: serverTimestamp(),
         });
+        patchOrderLocally(order.orderId, { status: nextStatus });
       }
       notify(
         nextStatus === 'Picked Up'
@@ -776,16 +888,35 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   const handleConfirmShopPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!settleOrder) return;
+    if (
+      !['Delivered', 'Returned'].includes(settleOrder.status) ||
+      (settleOrder.paymentMethod === 'cod' && settleOrder.paymentStatus !== 'collected')
+    ) {
+      notify(
+        'কাস্টমারের পণ্য ডেলিভারি ও টাকা গ্রহণ সম্পন্ন হওয়ার পর দোকানদারকে টাকা পরিশোধ করা যাবে।',
+        'error'
+      );
+      return;
+    }
     setSettleBusy(true);
     try {
       const paidAmount = Math.max(0, Number(settleOrder.subtotal) || 0);
+      const shopPaidNote = settleNote.trim().slice(0, 240);
+      const shopPaidAtMs = Date.now();
       await updateDoc(doc(db, 'orders', settleOrder.orderId), {
         shopPaymentStatus: 'paid',
         shopPaymentMethod: settleMethod,
         shopPaidAmount: paidAmount,
-        shopPaidNote: settleNote.trim().slice(0, 240),
-        shopPaidAtMs: Date.now(),
+        shopPaidNote,
+        shopPaidAtMs,
         updatedAt: serverTimestamp(),
+      });
+      patchOrderLocally(settleOrder.orderId, {
+        shopPaymentStatus: 'paid',
+        shopPaymentMethod: settleMethod,
+        shopPaidAmount: paidAmount,
+        shopPaidNote,
+        shopPaidAtMs,
       });
       notify(
         `দোকানের ডিউ পেইড হিসেবে আপডেট হয়েছে (${formatShopPaymentMethod(settleMethod, true)} · ${formatBDT(paidAmount)})।`,
@@ -869,7 +1000,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
 
     setReturnBusy(true);
     try {
-      await updateDoc(doc(db, 'orders', ord.orderId), {
+      const retPayload: Partial<Order> = {
         status: isFullReturn ? 'Returned' : 'On The Way',
         ...(isFullReturn ? { paymentStatus: 'collected', shopPaymentStatus: 'paid', deliveredAtMs: Date.now() } : {}),
         originalSubtotal,
@@ -881,8 +1012,12 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         returnReason: reasonText,
         deliveryChargeOnlyReturn: true,
         returnHandoverStatus: 'pending',
+      };
+      await updateDoc(doc(db, 'orders', ord.orderId), {
+        ...retPayload,
         updatedAt: serverTimestamp(),
       });
+      patchOrderLocally(ord.orderId, retPayload);
       notify(
         isFullReturn
           ? `সব পণ্য ফেরত সম্পন্ন! শুধু ডেলিভারি চার্জ ${formatBDT(nextFinalAmount)} আদায়যোগ্য এবং মেমো আপডেট হয়েছে।`
@@ -903,11 +1038,18 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     if (!handoverOrder) return;
     setHandoverBusy(true);
     try {
+      const returnHandoverNote = handoverNote.trim().slice(0, 240);
+      const returnHandoverAtMs = Date.now();
       await updateDoc(doc(db, 'orders', handoverOrder.orderId), {
         returnHandoverStatus: 'handed_over',
-        returnHandoverNote: handoverNote.trim().slice(0, 240),
-        returnHandoverAtMs: Date.now(),
+        returnHandoverNote,
+        returnHandoverAtMs,
         updatedAt: serverTimestamp(),
+      });
+      patchOrderLocally(handoverOrder.orderId, {
+        returnHandoverStatus: 'handed_over',
+        returnHandoverNote,
+        returnHandoverAtMs,
       });
       notify(
         `ফেরত পণ্য "${handoverOrder.shopName}" দোকানদারকে বুঝিয়ে দেওয়া সম্পন্ন হয়েছে।`,
@@ -957,6 +1099,10 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         createdAt: serverTimestamp(),
       });
       await batch.commit();
+      patchOrderLocally(order.orderId, {
+        status: 'Cancelled',
+        cancelReason,
+      });
       setShopClosedOrder(null);
       setShopClosedNote('');
       notify(
@@ -1540,9 +1686,16 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                     <div className="flex items-center gap-2">
                       <input
                         type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
                         maxLength={4}
                         value={otpInputs[ord.orderId] || ''}
-                        onChange={(e) => setOtpInputs((p) => ({ ...p, [ord.orderId]: e.target.value }))}
+                        onChange={(e) =>
+                          setOtpInputs((p) => ({
+                            ...p,
+                            [ord.orderId]: normalizeOtpDigits(e.target.value).slice(0, 4),
+                          }))
+                        }
                         placeholder="কাস্টমার OTP (৪ সংখ্যা)"
                         className="w-40 px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
                       />
@@ -1557,7 +1710,8 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                   )}
                   {ord.shopPaymentStatus === 'due' &&
                     ord.subtotal > 0 &&
-                    ['Picked Up', 'On The Way', 'Delivered', 'Returned'].includes(ord.status) && (
+                    ['Delivered', 'Returned'].includes(ord.status) &&
+                    (ord.paymentMethod !== 'cod' || ord.paymentStatus === 'collected') && (
                       <button
                         type="button"
                         onClick={() => {

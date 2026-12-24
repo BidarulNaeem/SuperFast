@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  getDocsFromServer,
   limit,
   onSnapshot,
   query,
@@ -606,18 +607,37 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     const q = query(
       collection(db, 'orders'),
       where('customerId', '==', user.uid),
-      limit(25)
+      limit(60)
     );
+    const applyOrders = (docs: Array<{ data: () => unknown }>) => {
+      const list = docs.map((d) => d.data() as Order);
+      list.sort((a, b) => b.orderId.localeCompare(a.orderId));
+      setOrders(list);
+    };
     const unsub = onSnapshot(
       q,
-      (snap) => {
-        const list = snap.docs.map((d) => d.data() as Order);
-        list.sort((a, b) => b.orderId.localeCompare(a.orderId));
-        setOrders(list);
-      },
+      (snap) => applyOrders(snap.docs),
       (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
     );
-    return unsub;
+    let hiddenAt = 0;
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAt = Date.now();
+      } else if (document.visibilityState === 'visible' && hiddenAt > 0 && Date.now() - hiddenAt > 8_000) {
+        hiddenAt = 0;
+        void getDocsFromServer(q).then((snap) => applyOrders(snap.docs)).catch(() => {});
+      }
+    };
+    const onOnline = () => {
+      void getDocsFromServer(q).then((snap) => applyOrders(snap.docs)).catch(() => {});
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', onOnline);
+    return () => {
+      unsub();
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
+    };
   }, [authReady, user]);
 
   // Fetch isolated OTP strictly for the owning customer's orders
