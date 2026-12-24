@@ -226,10 +226,10 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     };
   }, [authReady, user]);
 
-  // Cached one-time shop reviews fetch (10 min TTL) to save daily Firestore read quota
+  // Cached one-time shop reviews fetch (30 min TTL) to save daily Firestore read quota
   useEffect(() => {
     const CACHE_KEY = 'superfast_shop_reviews_cache_v1';
-    const TTL_MS = 10 * 60 * 1000;
+    const TTL_MS = 30 * 60 * 1000;
     try {
       const raw = localStorage.getItem(CACHE_KEY);
       if (raw) {

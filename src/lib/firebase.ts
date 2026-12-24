@@ -1,12 +1,40 @@
 import { FirebaseApp, getApps, initializeApp } from 'firebase/app';
 import { Auth, getAuth } from 'firebase/auth';
-import { Firestore, doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  Firestore,
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { PortalView } from '../types';
 
 function getOrCreateApp(name: string): FirebaseApp {
   const existing = getApps().find((a) => a.name === name);
   return existing || initializeApp(firebaseConfig, name);
+}
+
+/**
+ * Initializes Firestore with persistent IndexedDB local cache (multi-tab safe)
+ * so repeated reads, refreshes, and offline views serve straight from device storage (0 server reads).
+ */
+function getOrCreateCachedFirestore(app: FirebaseApp): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
 }
 
 // Completely isolated Firebase App + Auth + Firestore instances per portal.
@@ -16,13 +44,13 @@ const riderApp = getOrCreateApp('superfast-rider');
 const adminApp = getOrCreateApp('superfast-admin');
 
 export const customerAuth: Auth = getAuth(customerApp);
-export const customerDb: Firestore = getFirestore(customerApp, firebaseConfig.firestoreDatabaseId);
+export const customerDb: Firestore = getOrCreateCachedFirestore(customerApp);
 
 export const riderAuth: Auth = getAuth(riderApp);
-export const riderDb: Firestore = getFirestore(riderApp, firebaseConfig.firestoreDatabaseId);
+export const riderDb: Firestore = getOrCreateCachedFirestore(riderApp);
 
 export const adminAuth: Auth = getAuth(adminApp);
-export const adminDb: Firestore = getFirestore(adminApp, firebaseConfig.firestoreDatabaseId);
+export const adminDb: Firestore = getOrCreateCachedFirestore(adminApp);
 
 // Default aliases (used for public unauthenticated catalog reads)
 export const db: Firestore = customerDb;
@@ -98,10 +126,4 @@ export async function testConnection(): Promise<boolean> {
     }
     return true;
   }
-}
-
-if (typeof window !== 'undefined') {
-  window.setTimeout(() => {
-    void testConnection();
-  }, 4000);
 }

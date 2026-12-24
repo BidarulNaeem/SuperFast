@@ -4,6 +4,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -128,7 +129,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       collection(db, 'orders'),
       where('locationId', 'in', authorizedLocationIds),
       where('status', 'in', ['Pending', 'Confirmed']),
-      limit(25)
+      limit(15)
     );
     const unsub = onSnapshot(
       q,
@@ -161,7 +162,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
 
   useEffect(() => {
     if (!authReady || !user || !rider) return;
-    const q = query(collection(db, 'orders'), where('riderId', '==', user.uid), limit(40));
+    const q = query(collection(db, 'orders'), where('riderId', '==', user.uid), limit(25));
     const unsub = onSnapshot(
       q,
       (snap) => {
@@ -176,35 +177,76 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     return unsub;
   }, [authReady, user, rider]);
 
-  // Live reviews listener for this rider's own customer ratings
+  // Cached one-time rider reviews fetch (15 min TTL) to avoid continuous listener reads
   useEffect(() => {
     if (!authReady || !user || !isRiderRole) {
       setRiderReviews([]);
       return;
     }
+    const cacheKey = `superfast_rider_reviews_${user.uid}`;
+    const TTL_MS = 15 * 60 * 1000;
+    try {
+      const raw = localStorage.getItem(cacheKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { ts: number; items: RiderReview[] };
+        if (Array.isArray(parsed.items)) {
+          setRiderReviews(parsed.items);
+          if (Date.now() - Number(parsed.ts || 0) < TTL_MS) return;
+        }
+      }
+    } catch {
+      // Ignore cache error
+    }
+    let active = true;
     const q = query(
       collection(db, 'riderReviews'),
       where('riderId', '==', user.uid),
-      limit(100)
+      limit(40)
     );
-    const unsub = onSnapshot(
-      q,
-      (snap) => setRiderReviews(snap.docs.map((d) => d.data() as RiderReview)),
-      (err) => console.warn('Rider reviews listener:', err.message)
-    );
-    return unsub;
+    void getDocs(q)
+      .then((snap) => {
+        if (!active) return;
+        const list = snap.docs.map((d) => d.data() as RiderReview);
+        setRiderReviews(list);
+        try {
+          localStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), items: list }));
+        } catch {
+          // Ignore quota error
+        }
+      })
+      .catch((err) => console.warn('Rider reviews fetch:', err instanceof Error ? err.message : err));
+    return () => {
+      active = false;
+    };
   }, [authReady, user, isRiderRole]);
 
-  // Resolve live product photos from Firestore /products (handles uploaded base64 images stripped from order docs)
+  // Resolve live product photos from Firestore /products (cached in localStorage to avoid repeated getDoc reads)
   useEffect(() => {
+    const PHOTO_CACHE_KEY = 'superfast_rider_product_photos_v1';
+    let cachedMap: Record<string, string> = {};
+    try {
+      const raw = localStorage.getItem(PHOTO_CACHE_KEY);
+      if (raw) cachedMap = JSON.parse(raw) as Record<string, string>;
+    } catch {
+      cachedMap = {};
+    }
+
     const allOrders = [...availableOrders, ...myOrders, ...(previewOrder ? [previewOrder] : [])];
+    const fromCache: Record<string, string> = {};
     const missingIds = new Set<string>();
     for (const ord of allOrders) {
       for (const it of ord.items) {
         if (!it.imageUrl && it.productId && !productPhotos[it.productId]) {
-          missingIds.add(it.productId);
+          if (cachedMap[it.productId]) {
+            fromCache[it.productId] = cachedMap[it.productId];
+          } else {
+            missingIds.add(it.productId);
+          }
         }
       }
+    }
+    if (Object.keys(fromCache).length > 0) {
+      setProductPhotos((prev) => ({ ...prev, ...fromCache }));
     }
     if (missingIds.size === 0) return;
     let active = true;
@@ -225,6 +267,15 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       );
       if (active && Object.keys(next).length > 0) {
         setProductPhotos((prev) => ({ ...prev, ...next }));
+        try {
+          const merged = { ...cachedMap, ...next };
+          const encoded = JSON.stringify(merged);
+          if (encoded.length < 1_000_000) {
+            localStorage.setItem(PHOTO_CACHE_KEY, encoded);
+          }
+        } catch {
+          // Ignore storage quota error
+        }
       }
     };
     void loadPhotos();

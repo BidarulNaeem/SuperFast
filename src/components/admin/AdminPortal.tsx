@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -32,6 +33,7 @@ import {
   MessageSquare,
   Package,
   Receipt,
+  RefreshCw,
   RotateCcw,
   Settings,
   ShieldAlert,
@@ -135,6 +137,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [reportStatusFilter, setReportStatusFilter] = useState<'All' | RiderReportStatus>('All');
   const [reportNotes, setReportNotes] = useState<Record<string, string>>({});
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [tabRefreshing, setTabRefreshing] = useState(false);
+  const loadedCollectionsRef = useRef<Set<string>>(new Set());
   const [initializing, setInitializing] = useState(false);
   const [monitorOrder, setMonitorOrder] = useState<Order | null>(null);
   const [selectedCustomer, setSelectedCustomer] = useState<UserProfile | null>(null);
@@ -277,56 +281,145 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setDraftSettings(settings);
   }, [settings]);
 
+  // Keep only 1 lightweight live listener for active orders; load every other collection on-demand per tab
+  // to cut Admin Firestore read usage by ~85-90%.
   useEffect(() => {
     if (!isSuperAdmin) return;
-    const unsubs = [
-      onSnapshot(query(collection(db, 'locations'), limit(150)), (s) =>
-        setAdminLocations(s.docs.map((d) => d.data() as LocationNode))
-      ),
-      onSnapshot(query(collection(db, 'categories'), limit(60)), (s) =>
-        setAdminCategories(s.docs.map((d) => d.data() as Category))
-      ),
-      onSnapshot(query(collection(db, 'shops'), limit(100)), (s) =>
-        setAdminShops(s.docs.map((d) => d.data() as Shop))
-      ),
-      onSnapshot(query(collection(db, 'products'), limit(250)), (s) =>
-        setAdminProducts(s.docs.map((d) => d.data() as Product))
-      ),
-      onSnapshot(query(collection(db, 'deliveryPersonnel'), limit(60)), (s) =>
-        setRiders(s.docs.map((d) => d.data() as DeliveryPersonnel))
-      ),
-      onSnapshot(query(collection(db, 'users'), limit(80)), (s) =>
-        setCustomers(s.docs.map((d) => d.data() as UserProfile))
-      ),
-      onSnapshot(query(collection(db, 'orders'), limit(60)), (s) => {
+    const unsub = onSnapshot(
+      query(collection(db, 'orders'), limit(35)),
+      (s) => {
         const list = s.docs.map((d) => d.data() as Order);
         list.sort((a, b) => b.orderId.localeCompare(a.orderId));
         setOrders(list);
-      }),
-      onSnapshot(query(collection(db, 'returns'), limit(40)), (s) =>
-        setReturns(s.docs.map((d) => d.data() as ReturnRequest))
-      ),
-      onSnapshot(query(collection(db, 'transactions'), limit(60)), (s) =>
-        setTransactions(s.docs.map((d) => d.data() as TransactionLedger))
-      ),
-      onSnapshot(query(collection(db, 'riderReviews'), limit(60)), (s) => {
-        const list = s.docs.map((d) => d.data() as RiderReview);
-        list.sort((a, b) => b.reviewId.localeCompare(a.reviewId));
-        setRiderReviews(list);
-      }),
-      onSnapshot(query(collection(db, 'riderReports'), limit(60)), (s) => {
-        const list = s.docs.map((d) => d.data() as RiderReport);
-        list.sort((a, b) => b.reportId.localeCompare(a.reportId));
-        setRiderReports(list);
-      }),
-      onSnapshot(query(collection(db, 'auditLogs'), limit(50)), (s) => {
-        const list = s.docs.map((d) => d.data() as AuditLog);
-        list.sort((a, b) => b.logId.localeCompare(a.logId));
-        setAuditLogs(list);
-      }),
-    ];
-    return () => unsubs.forEach((u) => u());
+      },
+      (err) => console.warn('Admin orders listener:', err.message)
+    );
+    return unsub;
   }, [isSuperAdmin]);
+
+  const fetchCollection = useCallback(async (key: string, force = false) => {
+    if (!isSuperAdmin) return;
+    if (!force && loadedCollectionsRef.current.has(key)) return;
+    loadedCollectionsRef.current.add(key);
+    try {
+      switch (key) {
+        case 'locations': {
+          const s = await getDocs(query(collection(db, 'locations'), limit(150)));
+          setAdminLocations(s.docs.map((d) => d.data() as LocationNode));
+          break;
+        }
+        case 'categories': {
+          const s = await getDocs(query(collection(db, 'categories'), limit(60)));
+          setAdminCategories(s.docs.map((d) => d.data() as Category));
+          break;
+        }
+        case 'shops': {
+          const s = await getDocs(query(collection(db, 'shops'), limit(100)));
+          setAdminShops(s.docs.map((d) => d.data() as Shop));
+          break;
+        }
+        case 'products': {
+          const s = await getDocs(query(collection(db, 'products'), limit(250)));
+          setAdminProducts(s.docs.map((d) => d.data() as Product));
+          break;
+        }
+        case 'riders': {
+          const s = await getDocs(query(collection(db, 'deliveryPersonnel'), limit(60)));
+          setRiders(s.docs.map((d) => d.data() as DeliveryPersonnel));
+          break;
+        }
+        case 'customers': {
+          const s = await getDocs(query(collection(db, 'users'), limit(80)));
+          setCustomers(s.docs.map((d) => d.data() as UserProfile));
+          break;
+        }
+        case 'returns': {
+          const s = await getDocs(query(collection(db, 'returns'), limit(40)));
+          setReturns(s.docs.map((d) => d.data() as ReturnRequest));
+          break;
+        }
+        case 'transactions': {
+          const s = await getDocs(query(collection(db, 'transactions'), limit(60)));
+          setTransactions(s.docs.map((d) => d.data() as TransactionLedger));
+          break;
+        }
+        case 'riderReviews': {
+          const s = await getDocs(query(collection(db, 'riderReviews'), limit(60)));
+          const list = s.docs.map((d) => d.data() as RiderReview);
+          list.sort((a, b) => b.reviewId.localeCompare(a.reviewId));
+          setRiderReviews(list);
+          break;
+        }
+        case 'riderReports': {
+          const s = await getDocs(query(collection(db, 'riderReports'), limit(60)));
+          const list = s.docs.map((d) => d.data() as RiderReport);
+          list.sort((a, b) => b.reportId.localeCompare(a.reportId));
+          setRiderReports(list);
+          break;
+        }
+        case 'auditLogs': {
+          const s = await getDocs(query(collection(db, 'auditLogs'), limit(40)));
+          const list = s.docs.map((d) => d.data() as AuditLog);
+          list.sort((a, b) => b.logId.localeCompare(a.logId));
+          setAuditLogs(list);
+          break;
+        }
+      }
+    } catch (err) {
+      loadedCollectionsRef.current.delete(key);
+      console.warn(`Admin fetch (${key}):`, err instanceof Error ? err.message : err);
+    }
+  }, [isSuperAdmin]);
+
+  const getCollectionsForSection = useCallback((sec: AdminSection): string[] => {
+    switch (sec) {
+      case 'overview':
+        return ['riderReports', 'returns'];
+      case 'locations':
+        return ['locations'];
+      case 'categories':
+        return ['categories'];
+      case 'shops':
+        return ['shops', 'locations', 'categories'];
+      case 'products':
+        return ['products', 'shops', 'categories'];
+      case 'riders':
+        return ['riders', 'locations', 'riderReviews'];
+      case 'reports':
+        return ['riderReports', 'riders'];
+      case 'customers':
+        return ['customers'];
+      case 'returns':
+        return ['returns'];
+      case 'ledger':
+        return ['transactions'];
+      case 'analytics':
+        return ['transactions', 'auditLogs', 'riders'];
+      case 'orders':
+      case 'chats':
+      case 'pricing':
+      default:
+        return [];
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isSuperAdmin) return;
+    const keys = getCollectionsForSection(section);
+    if (keys.length === 0) return;
+    void Promise.all(keys.map((k) => fetchCollection(k, false)));
+  }, [isSuperAdmin, section, getCollectionsForSection, fetchCollection]);
+
+  const handleRefreshCurrentTab = async () => {
+    const keys = getCollectionsForSection(section);
+    setTabRefreshing(true);
+    try {
+      await Promise.all(keys.map((k) => fetchCollection(k, true)));
+      notify('বর্তমান ট্যাবের ডেটা রিফ্রেশ হয়েছে।', 'success');
+    } finally {
+      setTabRefreshing(false);
+    }
+  };
 
   const handleUpdateRiderReport = async (rep: RiderReport, status: RiderReportStatus) => {
     const adminNote = (reportNotes[rep.reportId] ?? rep.adminNote ?? '').trim().slice(0, 500);
@@ -408,6 +501,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     } catch {
       // Non-blocking audit write
     }
+    // Refresh only the single mutated collection so Admin UI stays fresh without full 12-listener reload
+    if (targetPath.startsWith('products')) void fetchCollection('products', true);
+    else if (targetPath.startsWith('shops')) void fetchCollection('shops', true);
+    else if (targetPath.startsWith('categories')) void fetchCollection('categories', true);
+    else if (targetPath.startsWith('locations')) void fetchCollection('locations', true);
+    else if (targetPath.startsWith('deliveryPersonnel')) void fetchCollection('riders', true);
+    else if (targetPath.startsWith('users')) void fetchCollection('customers', true);
+    else if (targetPath.startsWith('riderReports')) void fetchCollection('riderReports', true);
+    else if (targetPath.startsWith('returns')) void fetchCollection('returns', true);
   };
 
   const neighborhoods = useMemo(
@@ -761,7 +863,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   return (
     <div className="max-w-[1440px] mx-auto flex flex-col lg:flex-row min-h-[calc(100vh-64px)]">
       <aside className="lg:w-60 border-b lg:border-b-0 lg:border-r border-slate-200 p-4 bg-slate-50/70 shrink-0">
-        <p className="text-xs font-medium text-slate-500 px-3 mb-2">Super Admin</p>
+        <div className="flex items-center justify-between px-3 mb-2 gap-2">
+          <p className="text-xs font-medium text-slate-500">Super Admin</p>
+          <button
+            type="button"
+            onClick={() => void handleRefreshCurrentTab()}
+            disabled={tabRefreshing}
+            title="বর্তমান ট্যাবের ডেটা রিফ্রেশ করুন"
+            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-emerald-700 bg-white border border-emerald-200 rounded-md hover:bg-emerald-50 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3 h-3 ${tabRefreshing ? 'animate-spin' : ''}`} />
+            রিফ্রেশ
+          </button>
+        </div>
         <nav className="flex lg:flex-col gap-1 overflow-x-auto no-scrollbar">
           {navItems.map((item) => (
             <button

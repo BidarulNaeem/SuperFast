@@ -1018,7 +1018,13 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                               void updateDoc(doc(db, 'categories', c.categoryId), {
                                 isActive: !c.isActive,
                                 updatedAt: serverTimestamp(),
-                              })
+                              }).then(() =>
+                                void onAudit(
+                                  'toggle_category',
+                                  `categories/${c.categoryId}`,
+                                  `${c.name} isActive=${!c.isActive}`
+                                )
+                              )
                             }
                             className="px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-50 rounded-md cursor-pointer"
                           >
@@ -1221,7 +1227,13 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                             isActive: nextActive,
                             isAvailable: nextActive,
                             updatedAt: serverTimestamp(),
-                          });
+                          }).then(() =>
+                            void onAudit(
+                              'toggle_shop',
+                              `shops/${s.shopId}`,
+                              `${s.name} isActive=${nextActive}`
+                            )
+                          );
                         }}
                         className="text-xs font-medium text-emerald-700 hover:underline cursor-pointer"
                       >
@@ -1895,7 +1907,13 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                                 void updateDoc(doc(db, 'products', p.productId), {
                                   isActive: !p.isActive,
                                   updatedAt: serverTimestamp(),
-                                })
+                                }).then(() =>
+                                  void onAudit(
+                                    'toggle_product',
+                                    `products/${p.productId}`,
+                                    `${p.name} isActive=${!p.isActive}`
+                                  )
+                                )
                               }
                               className="text-xs font-medium text-emerald-700 hover:underline cursor-pointer"
                             >

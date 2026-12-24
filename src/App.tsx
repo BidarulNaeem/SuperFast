@@ -61,7 +61,7 @@ const STORAGE_LOCATION_KEY = 'superfast_selected_location_chain';
 const STORAGE_CATALOG_META_KEY = 'superfast_catalog_meta_v1';
 const STORAGE_CATALOG_ITEMS_KEY = 'superfast_catalog_items_v1';
 const STORAGE_CATALOG_TS_KEY = 'superfast_catalog_fetched_at_v1';
-const CATALOG_CACHE_TTL_MS = 10 * 60 * 1000;
+const CATALOG_CACHE_TTL_MS = 30 * 60 * 1000;
 const MAX_ITEMS_CACHE_BYTES = 1_800_000;
 
 function readCatalogCacheTimestamp(): number {
