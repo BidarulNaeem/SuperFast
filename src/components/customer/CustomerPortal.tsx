@@ -1158,8 +1158,8 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
               isRead: false,
               createdAt: serverTimestamp(),
             });
-          } catch {
-            // Non-blocking notification fan-out
+          } catch (notifErr) {
+            console.warn('Order request notification fan-out failed:', r.riderId, notifErr);
           }
         }
       }

@@ -6,8 +6,7 @@ import {
   getDocFromServer,
   getFirestore,
   initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
+  memoryLocalCache,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { PortalView } from '../types';
@@ -18,17 +17,18 @@ function getOrCreateApp(name: string): FirebaseApp {
 }
 
 /**
- * Initializes Firestore with persistent IndexedDB local cache (multi-tab safe)
- * so repeated reads, refreshes, and offline views serve straight from device storage (0 server reads).
+ * Initializes Firestore with in-memory cache and auto-detected long polling so
+ * all three isolated portal apps maintain reliable real-time connections on
+ * mobile browsers, WebViews, and carrier proxies without IndexedDB tab-lock stalls.
+ * Catalog data (shops, products, hero slides, branding) stays cached separately in IndexedDB.
  */
 function getOrCreateCachedFirestore(app: FirebaseApp): Firestore {
   try {
     return initializeFirestore(
       app,
       {
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
+        localCache: memoryLocalCache(),
+        experimentalAutoDetectLongPolling: true,
       },
       firebaseConfig.firestoreDatabaseId
     );

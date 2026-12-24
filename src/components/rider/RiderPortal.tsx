@@ -28,6 +28,7 @@ import {
   Package,
   PackageCheck,
   Plus,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Star,
@@ -102,6 +103,8 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   const [rider, setRider] = useState<DeliveryPersonnel | null>(null);
   const [availableOrders, setAvailableOrders] = useState<Order[]>([]);
   const [myOrders, setMyOrders] = useState<Order[]>([]);
+  const [ordersSyncError, setOrdersSyncError] = useState<string>('');
+  const [refreshingOrders, setRefreshingOrders] = useState(false);
   const [privateContacts, setPrivateContacts] = useState<Record<string, OrderPrivateContact>>({});
   const [deliveryPhotos, setDeliveryPhotos] = useState<Record<string, OrderDeliveryPhotos>>({});
   const [zoomedPhoto, setZoomedPhoto] = useState<{ label: string; src: string } | null>(null);
@@ -229,7 +232,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     return Array.from(set).slice(0, 10);
   }, [rider?.locationId, rider?.assignedLocationIds]);
 
-  const riderId = rider?.riderId || '';
+  const riderId = rider?.riderId || rider?.uid || '';
   const riderApproved = rider?.approvalStatus === 'approved';
   const authLocsKey = authorizedLocationIds.join(',');
 
@@ -247,51 +250,107 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     );
   };
 
-  // Real-time available order requests strictly inside rider's Admin-assigned active locations
+  // Real-time available order requests per Admin-assigned active location
+  // (avoids Firestore double-'in' disjunction rule issues and tolerates client clock skew)
   useEffect(() => {
     if (!authReady || !user || !riderId || !riderApproved || !authLocsKey) {
       setAvailableOrders([]);
       return;
     }
     const locs = authLocsKey.split(',').filter(Boolean).slice(0, 10);
-    const q = query(
-      collection(db, 'orders'),
-      where('locationId', 'in', locs),
-      where('status', 'in', ['Pending', 'Confirmed']),
-      limit(50)
-    );
-    const applyAvailable = (docs: Array<{ data: () => unknown }>) => {
+    const byLoc = new Map<string, Order[]>();
+    const CLOCK_SKEW_GRACE_MS = 60 * 60 * 1000;
+
+    const rebuildAvailable = () => {
       const now = Date.now();
-      const list = docs
-        .map((d) => d.data() as Order)
-        .filter(
-          (o) =>
+      const merged = new Map<string, Order>();
+      byLoc.forEach((ordersForLoc) => {
+        for (const o of ordersForLoc) {
+          if (
             !o.riderId &&
             !(o.ignoredByRiderIds || []).includes(user.uid) &&
-            (!o.expiresAtMs || o.expiresAtMs > now)
-        );
+            (!o.expiresAtMs || o.expiresAtMs + CLOCK_SKEW_GRACE_MS > now)
+          ) {
+            merged.set(o.orderId, o);
+          }
+        }
+      });
+      const list = Array.from(merged.values());
+      list.sort((a, b) => b.orderId.localeCompare(a.orderId));
       setAvailableOrders(list);
     };
-    const unsub = onSnapshot(
-      q,
-      (snap) => applyAvailable(snap.docs),
-      (err) => console.warn('Available rider orders listener:', err.message)
+
+    const queries = locs.map((locId) => ({
+      locId,
+      q: query(
+        collection(db, 'orders'),
+        where('locationId', '==', locId),
+        where('status', 'in', ['Pending', 'Confirmed']),
+        limit(30)
+      ),
+    }));
+
+    const unsubs = queries.map(({ locId, q }) =>
+      onSnapshot(
+        q,
+        (snap) => {
+          byLoc.set(
+            locId,
+            snap.docs.map((d) => d.data() as Order)
+          );
+          setOrdersSyncError('');
+          rebuildAvailable();
+        },
+        (err) => {
+          const code = (err as { code?: string })?.code || '';
+          console.warn(`Available rider orders listener (${locId}):`, code, err.message);
+          setOrdersSyncError(
+            lang === 'bn'
+              ? `নতুন অর্ডার লোড করা যায়নি (${code || err.message})। রিফ্রেশ বাটনে চাপুন।`
+              : `Could not sync incoming orders (${code || err.message}). Tap refresh.`
+          );
+        }
+      )
     );
+
+    const forceFetchAvailable = () => {
+      void Promise.all(
+        queries.map(async ({ locId, q }) => {
+          try {
+            const snap = await getDocsFromServer(q);
+            byLoc.set(
+              locId,
+              snap.docs.map((d) => d.data() as Order)
+            );
+            setOrdersSyncError('');
+          } catch (err) {
+            const code = (err as { code?: string })?.code || '';
+            console.warn(`Available rider orders refresh (${locId}):`, code);
+          }
+        })
+      ).then(() => rebuildAvailable());
+    };
+
     let hiddenAt = 0;
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') {
         hiddenAt = Date.now();
       } else if (document.visibilityState === 'visible' && hiddenAt > 0 && Date.now() - hiddenAt > 8_000) {
         hiddenAt = 0;
-        void getDocsFromServer(q).then((snap) => applyAvailable(snap.docs)).catch(() => {});
+        forceFetchAvailable();
       }
     };
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      unsub();
-      document.removeEventListener('visibilitychange', onVisibility);
+    const onOnline = () => {
+      forceFetchAvailable();
     };
-  }, [authReady, user, riderId, riderApproved, authLocsKey]);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', onOnline);
+    return () => {
+      unsubs.forEach((u) => u());
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [authReady, user, riderId, riderApproved, authLocsKey, lang]);
 
   // Focus an incoming order directly when clicking a notification
   useEffect(() => {
@@ -313,9 +372,18 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     };
     const unsub = onSnapshot(
       q,
-      (snap) => applyMyOrders(snap.docs),
+      (snap) => {
+        setOrdersSyncError('');
+        applyMyOrders(snap.docs);
+      },
       (err) => {
-        console.warn('Assigned rider orders listener:', err.message);
+        const code = (err as { code?: string })?.code || '';
+        console.warn('Assigned rider orders listener:', code, err.message);
+        setOrdersSyncError(
+          lang === 'bn'
+            ? `চলমান অর্ডার সিঙ্ক করা যায়নি (${code || err.message})। রিফ্রেশ বাটনে চাপুন।`
+            : `Could not sync assigned orders (${code || err.message}). Tap refresh.`
+        );
       }
     );
     let hiddenAt = 0;
@@ -337,7 +405,79 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('online', onOnline);
     };
-  }, [authReady, user, riderId]);
+  }, [authReady, user, riderId, lang]);
+
+  const handleManualRefreshOrders = async () => {
+    if (!user || !riderId || refreshingOrders) return;
+    setRefreshingOrders(true);
+    try {
+      let nextError = '';
+      const now = Date.now();
+      const CLOCK_SKEW_GRACE_MS = 60 * 60 * 1000;
+
+      if (riderApproved && authLocsKey) {
+        const locs = authLocsKey.split(',').filter(Boolean).slice(0, 10);
+        const merged = new Map<string, Order>();
+        await Promise.all(
+          locs.map(async (locId) => {
+            try {
+              const q = query(
+                collection(db, 'orders'),
+                where('locationId', '==', locId),
+                where('status', 'in', ['Pending', 'Confirmed']),
+                limit(30)
+              );
+              const snap = await getDocsFromServer(q);
+              for (const d of snap.docs) {
+                const o = d.data() as Order;
+                if (
+                  !o.riderId &&
+                  !(o.ignoredByRiderIds || []).includes(user.uid) &&
+                  (!o.expiresAtMs || o.expiresAtMs + CLOCK_SKEW_GRACE_MS > now)
+                ) {
+                  merged.set(o.orderId, o);
+                }
+              }
+            } catch (err) {
+              const code = (err as { code?: string })?.code || '';
+              nextError =
+                lang === 'bn'
+                  ? `নতুন অর্ডার লোড করা যায়নি (${code || 'error'})।`
+                  : `Could not load incoming orders (${code || 'error'}).`;
+            }
+          })
+        );
+        const availList = Array.from(merged.values());
+        availList.sort((a, b) => b.orderId.localeCompare(a.orderId));
+        setAvailableOrders(availList);
+      }
+
+      try {
+        const myQ = query(collection(db, 'orders'), where('riderId', '==', user.uid), limit(80));
+        const mySnap = await getDocsFromServer(myQ);
+        const myList = mySnap.docs.map((d) => d.data() as Order);
+        myList.sort((a, b) => b.orderId.localeCompare(a.orderId));
+        setMyOrders(myList);
+      } catch (err) {
+        const code = (err as { code?: string })?.code || '';
+        nextError =
+          nextError ||
+          (lang === 'bn'
+            ? `চলমান অর্ডার লোড করা যায়নি (${code || 'error'})।`
+            : `Could not load assigned orders (${code || 'error'}).`);
+      }
+
+      setOrdersSyncError(nextError);
+      if (!nextError) {
+        notify(
+          lang === 'bn' ? 'অর্ডারের তালিকা রিফ্রেশ হয়েছে।' : 'Order list refreshed.',
+          'success'
+        );
+      }
+    } finally {
+      setRefreshingOrders(false);
+    }
+  };
 
   // Cached one-time rider reviews fetch (15 min TTL) to avoid continuous listener reads
   useEffect(() => {
@@ -1406,11 +1546,42 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
               ))}
             </div>
 
+            {ordersSyncError && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-amber-700" />
+                  <span className="font-medium break-words">{ordersSyncError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleManualRefreshOrders()}
+                  disabled={refreshingOrders}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-700 text-white text-xs font-semibold hover:bg-amber-800 disabled:opacity-60 cursor-pointer shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${refreshingOrders ? 'animate-spin' : ''}`} />
+                  {lang === 'bn' ? 'রিফ্রেশ' : 'Refresh'}
+                </button>
+              </div>
+            )}
+
       {riderTab === 'requests' && (
       <section className="space-y-3">
-        <h2 className="text-lg font-semibold text-slate-900">
-          Incoming order requests ({availableOrders.length})
-        </h2>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-lg font-semibold text-slate-900">
+            {lang === 'bn'
+              ? `নতুন অর্ডার রিকোয়েস্ট (${availableOrders.length})`
+              : `Incoming order requests (${availableOrders.length})`}
+          </h2>
+          <button
+            type="button"
+            onClick={() => void handleManualRefreshOrders()}
+            disabled={refreshingOrders}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-50 disabled:opacity-60 cursor-pointer shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshingOrders ? 'animate-spin' : ''}`} />
+            {lang === 'bn' ? 'রিফ্রেশ' : 'Refresh'}
+          </button>
+        </div>
         {availableOrders.length === 0 ? (
           <div className="border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
             No unassigned orders in your assigned locations right now.
@@ -1519,15 +1690,26 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       {riderTab !== 'requests' && (
       <section className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <h2 className="text-lg font-semibold text-slate-900">
-            {riderTab === 'history'
-              ? lang === 'bn'
-                ? 'অর্ডার হিস্ট্রি'
-                : 'Order History'
-              : lang === 'bn'
-                ? 'চলমান ডেলিভারি ও ডিউ'
-                : 'My active deliveries'}
-          </h2>
+          <div className="flex items-center gap-2">
+            <h2 className="text-lg font-semibold text-slate-900">
+              {riderTab === 'history'
+                ? lang === 'bn'
+                  ? 'অর্ডার হিস্ট্রি'
+                  : 'Order History'
+                : lang === 'bn'
+                  ? 'চলমান ডেলিভারি ও ডিউ'
+                  : 'My active deliveries'}
+            </h2>
+            <button
+              type="button"
+              onClick={() => void handleManualRefreshOrders()}
+              disabled={refreshingOrders}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-50 disabled:opacity-60 cursor-pointer shrink-0"
+            >
+              <RefreshCw className={`w-3 h-3 ${refreshingOrders ? 'animate-spin' : ''}`} />
+              {lang === 'bn' ? 'রিফ্রেশ' : 'Refresh'}
+            </button>
+          </div>
           {riderTab === 'history' && (
             <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
               {(
