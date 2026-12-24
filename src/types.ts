@@ -261,6 +261,20 @@ export interface OrderItem {
   imageUrl: string;
 }
 
+export type ShopPaymentStatus = 'due' | 'paid';
+export type ShopPaymentMethod = 'cash' | 'bkash' | 'nagad' | 'rocket' | 'bank';
+
+export interface ReturnedOrderItemSummary {
+  productId: string;
+  name: string;
+  nameBn?: string;
+  returnedQty: number;
+  orderedQty: number;
+  unit: string;
+  unitPrice: number;
+  returnedAmount: number;
+}
+
 /**
  * Main order document — contains NO deliveryOtp, NO customerPhone, and NO full street address
  * so unassigned riders or riders who ignore an order never receive private customer PII or OTP.
@@ -287,6 +301,7 @@ export interface Order {
   items: OrderItem[];
   totalWeightKg: number;
   subtotal: number;
+  originalSubtotal?: number;
   deliveryCharge: number;
   riderAllocation: number;
   platformFee: number;
@@ -294,6 +309,18 @@ export interface Order {
   finalAmount: number;
   paymentMethod: PaymentMethod;
   paymentStatus: PaymentStatus;
+  shopPaymentStatus?: ShopPaymentStatus;
+  shopPaymentMethod?: ShopPaymentMethod;
+  shopPaidAmount?: number;
+  shopPaidNote?: string;
+  shopPaidAtMs?: number;
+  returnType?: 'none' | 'partial' | 'full';
+  returnedItems?: ReturnedOrderItemSummary[];
+  returnedSubtotal?: number;
+  returnReason?: string;
+  deliveryChargeOnlyReturn?: boolean;
+  pickedUpAtMs?: number;
+  deliveredAtMs?: number;
   status: OrderStatus;
   cancelReason?: string;
   expiresAtMs?: number;

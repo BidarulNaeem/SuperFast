@@ -276,6 +276,19 @@ service cloud.firestore {
         data.totalWeightKg is number && data.totalWeightKg > 0 &&
         data.paymentMethod in ['cod', 'bkash', 'nagad'] &&
         data.paymentStatus in ['pending', 'collected', 'refunded', 'awaiting_gateway'] &&
+        (!('shopPaymentStatus' in data) || data.shopPaymentStatus in ['due', 'paid']) &&
+        (!('shopPaymentMethod' in data) || data.shopPaymentMethod in ['cash', 'bkash', 'nagad', 'rocket', 'bank']) &&
+        (!('shopPaidAmount' in data) || (data.shopPaidAmount is number && data.shopPaidAmount >= 0)) &&
+        (!('shopPaidNote' in data) || (data.shopPaidNote is string && data.shopPaidNote.size() <= 240)) &&
+        (!('shopPaidAtMs' in data) || (data.shopPaidAtMs is number && data.shopPaidAtMs > 0)) &&
+        (!('returnType' in data) || data.returnType in ['none', 'partial', 'full']) &&
+        (!('returnedItems' in data) || (data.returnedItems is list && data.returnedItems.size() <= 100)) &&
+        (!('returnedSubtotal' in data) || (data.returnedSubtotal is number && data.returnedSubtotal >= 0)) &&
+        (!('originalSubtotal' in data) || (data.originalSubtotal is number && data.originalSubtotal >= 0)) &&
+        (!('returnReason' in data) || (data.returnReason is string && data.returnReason.size() <= 300)) &&
+        (!('deliveryChargeOnlyReturn' in data) || data.deliveryChargeOnlyReturn is bool) &&
+        (!('pickedUpAtMs' in data) || (data.pickedUpAtMs is number && data.pickedUpAtMs > 0)) &&
+        (!('deliveredAtMs' in data) || (data.deliveredAtMs is number && data.deliveredAtMs > 0)) &&
         (!('expiresAtMs' in data) || (data.expiresAtMs is number && data.expiresAtMs > 0)) &&
         (!('timeoutMinutes' in data) || (data.timeoutMinutes is number && data.timeoutMinutes >= 1 && data.timeoutMinutes <= 120)) &&
         data.status in [
@@ -784,7 +797,7 @@ service cloud.firestore {
           incoming().cancelReason.size() <= 300 &&
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cancelReason', 'updatedAt'])
         ) ||
-        // Currently assigned rider delivery status progression (COD-only collection on Delivered)
+        // Currently assigned rider delivery status progression (sets Shop Due on pickup; COD collected on Delivered)
         (
           existing().riderId == request.auth.uid &&
           incoming().riderId == existing().riderId &&
@@ -794,7 +807,36 @@ service cloud.firestore {
             incoming().paymentStatus == existing().paymentStatus ||
             (incoming().status == 'Delivered' && existing().paymentMethod == 'cod' && incoming().paymentStatus == 'collected')
           ) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'paymentStatus', 'shopPaymentStatus', 'pickedUpAtMs', 'deliveredAtMs', 'updatedAt'
+          ])
+        ) ||
+        // Assigned rider doorstep partial or full return (customer pays delivery charge for returned items)
+        (
+          existing().riderId == request.auth.uid &&
+          incoming().riderId == existing().riderId &&
+          existing().status in ['Shopping / Preparing', 'Picked Up', 'On The Way'] &&
+          incoming().status in ['On The Way', 'Returned', 'Delivered'] &&
+          incoming().subtotal >= 0 &&
+          incoming().deliveryCharge == existing().deliveryCharge &&
+          incoming().finalAmount >= existing().deliveryCharge &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'paymentStatus', 'subtotal', 'finalAmount', 'originalSubtotal',
+            'returnType', 'returnedItems', 'returnedSubtotal', 'returnReason',
+            'deliveryChargeOnlyReturn', 'shopPaymentStatus', 'deliveredAtMs', 'updatedAt'
+          ])
+        ) ||
+        // Assigned rider settles shop due (marks shopPaymentStatus = 'paid' with payment method & optional note)
+        (
+          existing().riderId == request.auth.uid &&
+          incoming().riderId == existing().riderId &&
+          existing().status in ['Picked Up', 'On The Way', 'Delivered', 'Returned'] &&
+          incoming().shopPaymentStatus == 'paid' &&
+          incoming().shopPaymentMethod in ['cash', 'bkash', 'nagad', 'rocket', 'bank'] &&
+          incoming().shopPaidAmount is number && incoming().shopPaidAmount >= 0 &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'shopPaymentStatus', 'shopPaymentMethod', 'shopPaidAmount', 'shopPaidNote', 'shopPaidAtMs', 'updatedAt'
+          ])
         )
       );
       allow delete: if isValidId(orderId) && isAdmin();

@@ -25,6 +25,7 @@ import {
 import {
   BarChart3,
   Eye,
+  FileText,
   Flag,
   Image as ImageIcon,
   KeyRound,
@@ -56,6 +57,7 @@ import {
   HeroSlide,
   LocationNode,
   Order,
+  OrderPrivateContact,
   PlatformSettings,
   PortalBranding,
   Product,
@@ -79,6 +81,8 @@ import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../Toast';
 import { OrderChatModal } from '../OrderChatModal';
 import { OrderCountdown } from '../OrderCountdown';
+import { OrderMemoModal } from '../OrderMemoModal';
+import { formatShopPaymentMethod, isMemoAvailableForOrder } from '../../lib/memoExport';
 import { LocationManagementSection } from './LocationManagementSection';
 import { CatalogManagementSection } from './CatalogManagementSection';
 import { HeroBannerManagementSection } from './HeroBannerManagementSection';
@@ -156,6 +160,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   onBrandingUpdatedRef.current = onBrandingUpdated;
   const [initializing, setInitializing] = useState(false);
   const [monitorOrder, setMonitorOrder] = useState<Order | null>(null);
+  const [memoState, setMemoState] = useState<{
+    orderId: string;
+    contact: OrderPrivateContact | null;
+  } | null>(null);
   const [selectedCustomer, setSelectedCustomer] = useState<UserProfile | null>(null);
   const [selectedCustomerPhotos, setSelectedCustomerPhotos] = useState<{
     house?: string;
@@ -241,6 +249,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       );
     } catch {
       setSelectedCustomerPhotos({ loading: false });
+    }
+  };
+
+  const handleOpenMemo = async (o: Order) => {
+    setMemoState({ orderId: o.orderId, contact: null });
+    try {
+      const snap = await getDoc(doc(db, 'orders', o.orderId, 'private', 'contact'));
+      if (snap.exists()) {
+        setMemoState({ orderId: o.orderId, contact: snap.data() as OrderPrivateContact });
+      }
+    } catch {
+      // Non-blocking private contact load
     }
   };
 
@@ -1514,9 +1534,30 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           <p className="text-xs text-slate-500">{o.locationLabel || o.locationId}</p>
                         </td>
                         <td className="px-4 py-3 text-xs font-medium space-y-1">
-                          <p className={o.status === 'Cancelled' ? 'text-red-700' : 'text-slate-900'}>
-                            {o.status}
+                          <p className={o.status === 'Cancelled' || o.status === 'Returned' ? 'text-red-700' : 'text-slate-900'}>
+                            {o.status === 'Delivered'
+                              ? 'কাস্টমার ডেলিভার্ড'
+                              : o.status === 'Returned'
+                                ? 'সম্পূর্ণ ফেরত'
+                                : o.status}
                           </p>
+                          {o.shopPaymentStatus === 'due' && o.subtotal > 0 && (
+                            <span className="inline-block px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-bold">
+                              দোকানের ডিউ: {formatBDT(o.subtotal)}
+                            </span>
+                          )}
+                          {o.shopPaymentStatus === 'paid' && (
+                            <span className="inline-block px-1.5 py-0.5 rounded bg-emerald-100 border border-emerald-300 text-emerald-900 text-[10px] font-semibold">
+                              {o.returnType === 'full'
+                                ? 'দোকানে ফেরত'
+                                : `পেইড${o.shopPaymentMethod ? ` (${formatShopPaymentMethod(o.shopPaymentMethod, true)})` : ''}`}
+                            </span>
+                          )}
+                          {o.returnType === 'partial' && (
+                            <span className="inline-block px-1.5 py-0.5 rounded bg-orange-50 border border-orange-200 text-orange-800 text-[10px] font-semibold">
+                              আংশিক ফেরত
+                            </span>
+                          )}
                           {['Pending', 'Confirmed'].includes(o.status) && !o.riderId && o.expiresAtMs && (
                             <OrderCountdown expiresAtMs={o.expiresAtMs} lang="bn" compact />
                           )}
@@ -1530,7 +1571,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         <td className="px-4 py-3">
                           <select
                             value={o.riderId || ''}
-                            disabled={['Delivered', 'Cancelled', 'Refunded'].includes(o.status)}
+                            disabled={['Delivered', 'Cancelled', 'Refunded', 'Returned'].includes(o.status)}
                             onChange={(e) => void handleReassignOrderRider(o, e.target.value)}
                             className="px-2 py-1 text-xs border border-slate-300 rounded-md bg-white disabled:bg-slate-50 disabled:text-slate-500 max-w-[190px]"
                           >
@@ -1543,6 +1584,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           </select>
                         </td>
                         <td className="px-4 py-3 text-right space-x-3 whitespace-nowrap">
+                          {isMemoAvailableForOrder(o) && (
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenMemo(o)}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
+                            >
+                              <FileText className="w-3.5 h-3.5" />
+                              মেমো
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => void handleOpenOrderPhotos(o)}
@@ -2004,6 +2055,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           </div>
         </div>
       )}
+
+      {memoState && (() => {
+        const liveOrd = orders.find((o) => o.orderId === memoState.orderId);
+        if (!liveOrd) return null;
+        return (
+          <OrderMemoModal
+            order={liveOrd}
+            contact={memoState.contact}
+            viewer="admin"
+            onClose={() => setMemoState(null)}
+          />
+        );
+      })()}
 
       {monitorOrder && (
         <OrderChatModal

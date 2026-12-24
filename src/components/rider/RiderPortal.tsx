@@ -19,12 +19,17 @@ import {
   AlertTriangle,
   Bike,
   Check,
+  FileText,
   Lock,
   MessageSquare,
+  Minus,
   Package,
+  Plus,
+  RotateCcw,
   ShieldCheck,
   Star,
   Store,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -37,8 +42,10 @@ import {
   OrderOtpSecret,
   OrderPrivateContact,
   Product,
+  ReturnedOrderItemSummary,
   RiderReview,
   SelectedLocationChain,
+  ShopPaymentMethod,
   VehicleType,
 } from '../../types';
 import { COPY, formatBDT, formatKg } from '../../lib/i18n';
@@ -50,8 +57,14 @@ import { useToast } from '../Toast';
 import { SafeImage } from '../SafeImage';
 import { OrderCountdown } from '../OrderCountdown';
 import { OrderChatModal } from '../OrderChatModal';
+import { OrderMemoModal } from '../OrderMemoModal';
 import { SearchableLocationSelect } from '../SearchableLocationSelect';
 import { EmailPasswordSignInCard } from '../auth/EmailPasswordSignInCard';
+import {
+  formatShopPaymentMethod,
+  isMemoAvailableForOrder,
+  SHOP_PAYMENT_METHODS,
+} from '../../lib/memoExport';
 
 interface RiderPortalProps {
   lang: AppLang;
@@ -85,6 +98,19 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   const [shopClosedOrder, setShopClosedOrder] = useState<Order | null>(null);
   const [shopClosedNote, setShopClosedNote] = useState('');
   const [shopClosedBusy, setShopClosedBusy] = useState(false);
+
+  // Live Memo, Shop Due Settlement, and Doorstep Delivery-Charge-Only Return states
+  const [memoOrderId, setMemoOrderId] = useState<string | null>(null);
+  const [settleOrder, setSettleOrder] = useState<Order | null>(null);
+  const [settleMethod, setSettleMethod] = useState<ShopPaymentMethod>('cash');
+  const [settleNote, setSettleNote] = useState('');
+  const [settleBusy, setSettleBusy] = useState(false);
+
+  const [doorstepReturnOrder, setDoorstepReturnOrder] = useState<Order | null>(null);
+  const [returnQtyMap, setReturnQtyMap] = useState<Record<string, number>>({});
+  const [returnReasonType, setReturnReasonType] = useState('পণ্য পছন্দ হয়নি');
+  const [returnCustomNote, setReturnCustomNote] = useState('');
+  const [returnBusy, setReturnBusy] = useState(false);
 
   // Registration form state
   const [fullName, setFullName] = useState('');
@@ -350,7 +376,9 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   }, [authReady, user, myOrders]);
 
   const earnings = useMemo(() => {
-    const delivered = myOrders.filter((o) => o.status === 'Delivered');
+    const delivered = myOrders.filter(
+      (o) => o.status === 'Delivered' || (o.status === 'Returned' && o.paymentStatus === 'collected')
+    );
     const pending = myOrders.filter((o) =>
       ['Accepted', 'Shopping / Preparing', 'Picked Up', 'On The Way'].includes(o.status)
     );
@@ -558,6 +586,8 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         batch.update(doc(db, 'orders', order.orderId), {
           status: 'Delivered',
           paymentStatus: order.paymentMethod === 'cod' ? 'collected' : order.paymentStatus,
+          shopPaymentStatus: order.shopPaymentStatus || (order.subtotal > 0 ? 'due' : 'paid'),
+          deliveredAtMs: Date.now(),
           updatedAt: serverTimestamp(),
         });
         batch.set(doc(db, 'riderDeliveryHistory', order.orderId), {
@@ -580,13 +610,27 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
           completedDeliveries: Math.max(newCompletedCount, (rider?.completedDeliveries || 0) + 1),
           updatedAt: serverTimestamp(),
         }).catch(() => {});
+      } else if (nextStatus === 'Picked Up') {
+        await updateDoc(doc(db, 'orders', order.orderId), {
+          status: 'Picked Up',
+          shopPaymentStatus: order.shopPaymentStatus || 'due',
+          pickedUpAtMs: order.pickedUpAtMs || Date.now(),
+          updatedAt: serverTimestamp(),
+        });
       } else {
         await updateDoc(doc(db, 'orders', order.orderId), {
           status: nextStatus,
           updatedAt: serverTimestamp(),
         });
       }
-      notify(`Order ${order.orderId} marked as ${nextStatus}.`, 'success');
+      notify(
+        nextStatus === 'Picked Up'
+          ? 'পণ্য পিকআপ সম্পন্ন! স্ট্যাটাস "দোকানের ডিউ" হয়েছে এবং লাইভ মেমো তৈরি হয়েছে।'
+          : nextStatus === 'Delivered'
+            ? 'কাস্টমার ডেলিভার্ড সম্পন্ন! মেমো আপডেট হয়েছে — এখন দোকানদারের ডিউ পরিশোধ করে পেইড করুন।'
+            : `অর্ডার ${order.orderId} এখন ${nextStatus}.`,
+        'success'
+      );
     } catch (err) {
       console.error('Advance status error:', err);
       notify(
@@ -597,6 +641,130 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
             : 'Unable to update order status.',
         'error'
       );
+    }
+  };
+
+  const handleConfirmShopPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!settleOrder) return;
+    setSettleBusy(true);
+    try {
+      const paidAmount = Math.max(0, Number(settleOrder.subtotal) || 0);
+      await updateDoc(doc(db, 'orders', settleOrder.orderId), {
+        shopPaymentStatus: 'paid',
+        shopPaymentMethod: settleMethod,
+        shopPaidAmount: paidAmount,
+        shopPaidNote: settleNote.trim().slice(0, 240),
+        shopPaidAtMs: Date.now(),
+        updatedAt: serverTimestamp(),
+      });
+      notify(
+        `দোকানের ডিউ পেইড হিসেবে আপডেট হয়েছে (${formatShopPaymentMethod(settleMethod, true)} · ${formatBDT(paidAmount)})।`,
+        'success'
+      );
+      setSettleOrder(null);
+      setSettleNote('');
+    } catch (err) {
+      console.error('Shop settlement error:', err);
+      notify(err instanceof Error ? err.message : 'দোকানের পেমেন্ট আপডেট করা যায়নি।', 'error');
+    } finally {
+      setSettleBusy(false);
+    }
+  };
+
+  const openDoorstepReturn = (order: Order) => {
+    const initial: Record<string, number> = {};
+    order.items.forEach((it) => {
+      const prevRet = (order.returnedItems || []).find((r) => r.productId === it.productId);
+      initial[it.productId] = prevRet ? prevRet.returnedQty : 0;
+    });
+    setReturnQtyMap(initial);
+    setReturnReasonType('পণ্য পছন্দ হয়নি');
+    setReturnCustomNote('');
+    setDoorstepReturnOrder(order);
+  };
+
+  const handleSubmitDoorstepReturn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!doorstepReturnOrder) return;
+    const ord = doorstepReturnOrder;
+    const originalSubtotal =
+      ord.originalSubtotal !== undefined
+        ? Number(ord.originalSubtotal)
+        : ord.items.reduce((sum, it) => sum + getItemLineTotal(it), 0);
+
+    const returnedList: ReturnedOrderItemSummary[] = [];
+    let returnedSubtotal = 0;
+    let totalOrderedUnits = 0;
+    let totalReturnedUnits = 0;
+
+    ord.items.forEach((it) => {
+      const orderedQty = Math.max(1, Number(it.quantity) || 1);
+      totalOrderedUnits += orderedQty;
+      const retQty = Math.max(0, Math.min(orderedQty, Number(returnQtyMap[it.productId]) || 0));
+      totalReturnedUnits += retQty;
+      if (retQty > 0) {
+        const lineTotal = getItemLineTotal(it);
+        const unitEffective = Math.round((lineTotal / orderedQty) * 100) / 100;
+        const retAmount =
+          retQty === orderedQty ? lineTotal : Math.round(unitEffective * retQty * 100) / 100;
+        returnedSubtotal += retAmount;
+        returnedList.push({
+          productId: it.productId,
+          name: it.name,
+          nameBn: it.nameBn,
+          returnedQty: retQty,
+          orderedQty,
+          unit: it.unit,
+          unitPrice: unitEffective,
+          returnedAmount: retAmount,
+        });
+      }
+    });
+
+    if (returnedList.length === 0) {
+      notify('কমপক্ষে একটি ফেরতযোগ্য পণ্য ও পরিমাণ নির্বাচন করুন।', 'error');
+      return;
+    }
+
+    returnedSubtotal = Math.round(returnedSubtotal * 100) / 100;
+    const isFullReturn = totalReturnedUnits >= totalOrderedUnits;
+    const keptSubtotal = isFullReturn ? 0 : Math.max(0, Math.round((originalSubtotal - returnedSubtotal) * 100) / 100);
+    const nextFinalAmount = isFullReturn
+      ? Math.max(0, Number(ord.deliveryCharge) || 0)
+      : Math.max(
+          Number(ord.deliveryCharge) || 0,
+          Math.round((keptSubtotal + (Number(ord.deliveryCharge) || 0) + (Number(ord.platformFee) || 0) + (Number(ord.statutoryTax) || 0)) * 100) / 100
+        );
+    const reasonText = [returnReasonType, returnCustomNote.trim()].filter(Boolean).join(' — ').slice(0, 300);
+
+    setReturnBusy(true);
+    try {
+      await updateDoc(doc(db, 'orders', ord.orderId), {
+        status: isFullReturn ? 'Returned' : 'On The Way',
+        ...(isFullReturn ? { paymentStatus: 'collected', shopPaymentStatus: 'paid', deliveredAtMs: Date.now() } : {}),
+        originalSubtotal,
+        subtotal: keptSubtotal,
+        finalAmount: nextFinalAmount,
+        returnType: isFullReturn ? 'full' : 'partial',
+        returnedItems: returnedList,
+        returnedSubtotal,
+        returnReason: reasonText,
+        deliveryChargeOnlyReturn: true,
+        updatedAt: serverTimestamp(),
+      });
+      notify(
+        isFullReturn
+          ? `সব পণ্য ফেরত সম্পন্ন! শুধু ডেলিভারি চার্জ ${formatBDT(nextFinalAmount)} আদায়যোগ্য এবং মেমো আপডেট হয়েছে।`
+          : `আংশিক ফেরত সংরক্ষিত হয়েছে! এখন কাস্টমারের ৪ সংখ্যার OTP দিয়ে ডেলিভারি সম্পন্ন করুন।`,
+        'success'
+      );
+      setDoorstepReturnOrder(null);
+    } catch (err) {
+      console.error('Doorstep return error:', err);
+      notify(err instanceof Error ? err.message : 'ফেরত তথ্য সংরক্ষণ করা যায়নি।', 'error');
+    } finally {
+      setReturnBusy(false);
     }
   };
 
@@ -908,7 +1076,41 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
               <div key={ord.orderId} className="border border-slate-200 rounded-xl p-5 bg-white space-y-4">
                 <div className="flex flex-wrap justify-between gap-2 pb-3 border-b border-slate-100">
                   <div>
-                    <p className="text-xs font-mono text-slate-500">{ord.orderId} · {ord.status}</p>
+                    <div className="flex flex-wrap items-center gap-2 mb-1">
+                      <p className="text-xs font-mono text-slate-500">{ord.orderId}</p>
+                      <span
+                        className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${
+                          ord.status === 'Delivered'
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            : ord.status === 'Returned'
+                              ? 'bg-red-50 border-red-200 text-red-800'
+                              : 'bg-slate-100 border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        {ord.status === 'Delivered'
+                          ? 'কাস্টমার ডেলিভার্ড'
+                          : ord.status === 'Returned'
+                            ? 'সম্পূর্ণ ফেরত'
+                            : ord.status}
+                      </span>
+                      {ord.shopPaymentStatus === 'due' && ord.subtotal > 0 && (
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900">
+                          দোকানের ডিউ: {formatBDT(ord.subtotal)}
+                        </span>
+                      )}
+                      {ord.shopPaymentStatus === 'paid' && (
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-emerald-100 border border-emerald-300 text-emerald-900">
+                          {ord.returnType === 'full'
+                            ? 'দোকানে ফেরত সম্পন্ন'
+                            : `দোকানের ডিউ: পেইড${ord.shopPaymentMethod ? ` (${formatShopPaymentMethod(ord.shopPaymentMethod, true)})` : ''}`}
+                        </span>
+                      )}
+                      {ord.returnType === 'partial' && (
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-orange-50 border border-orange-200 text-orange-800">
+                          আংশিক ফেরত
+                        </span>
+                      )}
+                    </div>
                     <h3 className="text-base font-semibold text-slate-900">
                       {ord.shopName} → {contact?.customerName || 'Loading customer...'}
                     </h3>
@@ -1069,6 +1271,17 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                     {active ? 'Chat customer' : 'View chat history'}
                   </button>
 
+                  {isMemoAvailableForOrder(ord) && (
+                    <button
+                      type="button"
+                      onClick={() => setMemoOrderId(ord.orderId)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold border border-emerald-300 bg-emerald-50 text-emerald-800 rounded-lg hover:bg-emerald-100 cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      মেমো / প্রিন্ট
+                    </button>
+                  )}
+
                   {active && ['Accepted', 'Shopping / Preparing'].includes(ord.status) && (
                     <>
                       <button
@@ -1076,7 +1289,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                         onClick={() => void advanceStatus(ord, 'Picked Up')}
                         className="px-4 py-2 text-xs font-semibold bg-slate-900 text-white rounded-lg cursor-pointer"
                       >
-                        Confirm Pickup
+                        Confirm Pickup (দোকানের ডিউ)
                       </button>
                       <button
                         type="button"
@@ -1097,7 +1310,17 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                       onClick={() => void advanceStatus(ord, 'On The Way')}
                       className="px-4 py-2 text-xs font-semibold bg-slate-900 text-white rounded-lg cursor-pointer"
                     >
-                      Start Delivery
+                      ডেলিভারি শুরু করুন
+                    </button>
+                  )}
+                  {active && ['Picked Up', 'On The Way'].includes(ord.status) && (
+                    <button
+                      type="button"
+                      onClick={() => openDoorstepReturn(ord)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border border-orange-300 bg-orange-50 text-orange-800 rounded-lg hover:bg-orange-100 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      পণ্য ফেরত (ডেলিভারি চার্জ)
                     </button>
                   )}
                   {active && ord.status === 'On The Way' && (
@@ -1107,18 +1330,34 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                         maxLength={4}
                         value={otpInputs[ord.orderId] || ''}
                         onChange={(e) => setOtpInputs((p) => ({ ...p, [ord.orderId]: e.target.value }))}
-                        placeholder="4-digit customer OTP"
-                        className="w-36 px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                        placeholder="কাস্টমার OTP (৪ সংখ্যা)"
+                        className="w-40 px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
                       />
                       <button
                         type="button"
                         onClick={() => void advanceStatus(ord, 'Delivered')}
                         className="px-4 py-2 text-xs font-semibold bg-emerald-700 text-white rounded-lg cursor-pointer"
                       >
-                        Complete Delivery
+                        কাস্টমার ডেলিভার্ড
                       </button>
                     </div>
                   )}
+                  {ord.shopPaymentStatus === 'due' &&
+                    ord.subtotal > 0 &&
+                    ['Picked Up', 'On The Way', 'Delivered', 'Returned'].includes(ord.status) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSettleOrder(ord);
+                          setSettleMethod('cash');
+                          setSettleNote('');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-amber-600 text-white rounded-lg hover:bg-amber-700 cursor-pointer"
+                      >
+                        <Wallet className="w-3.5 h-3.5" />
+                        দোকানের ডিউ পরিশোধ করুন ({formatBDT(ord.subtotal)})
+                      </button>
+                    )}
                 </div>
               </div>
             );
@@ -1336,6 +1575,313 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
           </div>
         </div>
       )}
+
+      {/* SHOP DUE SETTLEMENT MODAL */}
+      {settleOrder && (
+        <div className="fixed inset-0 z-[85] bg-slate-900/55 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmShopPayment}
+            className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Wallet className="w-4 h-4 text-amber-600" />
+                  দোকানদারকে টাকা পরিশোধ করুন
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {settleOrder.shopName} · {settleOrder.orderId}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSettleOrder(null)}
+                className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-amber-50 border border-amber-200 rounded-lg p-3.5 text-center">
+              <p className="text-xs text-amber-800">দোকানের ডিউ পরিমাণ</p>
+              <p className="text-2xl font-bold font-mono text-amber-950 tabular-nums mt-0.5">
+                {formatBDT(settleOrder.subtotal)}
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-slate-700">
+                কোন মেথডে পরিশোধ করেছেন?
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                {SHOP_PAYMENT_METHODS.map((pm) => (
+                  <button
+                    key={pm.id}
+                    type="button"
+                    onClick={() => setSettleMethod(pm.id)}
+                    className={`px-3 py-2 text-xs font-semibold rounded-lg border text-left cursor-pointer transition-colors ${
+                      settleMethod === pm.id
+                        ? 'bg-emerald-700 text-white border-emerald-700'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    {pm.labelBn}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                ট্রানজেকশন আইডি / নোট (ঐচ্ছিক)
+              </label>
+              <input
+                type="text"
+                maxLength={200}
+                value={settleNote}
+                onChange={(e) => setSettleNote(e.target.value)}
+                placeholder="যেমন: TrxID বা দোকানদারকে নগদ দেওয়া হয়েছে"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setSettleOrder(null)}
+                className="px-4 py-2 text-xs font-medium border border-slate-300 rounded-lg cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="submit"
+                disabled={settleBusy}
+                className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 cursor-pointer disabled:opacity-60"
+              >
+                <Check className="w-4 h-4" />
+                {settleBusy ? 'আপডেট হচ্ছে...' : 'পেইড হিসেবে সাবমিট করুন'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* DOORSTEP RETURN MODAL (Delivery Charge Only — Partial or Full Return) */}
+      {doorstepReturnOrder && (() => {
+        const origSub =
+          doorstepReturnOrder.originalSubtotal !== undefined
+            ? Number(doorstepReturnOrder.originalSubtotal)
+            : doorstepReturnOrder.items.reduce((sum, it) => sum + getItemLineTotal(it), 0);
+        let retSub = 0;
+        let totalOrdQty = 0;
+        let totalRetQty = 0;
+        doorstepReturnOrder.items.forEach((it) => {
+          const oQty = Math.max(1, Number(it.quantity) || 1);
+          totalOrdQty += oQty;
+          const rQty = Math.max(0, Math.min(oQty, Number(returnQtyMap[it.productId]) || 0));
+          totalRetQty += rQty;
+          if (rQty > 0) {
+            const lt = getItemLineTotal(it);
+            retSub += rQty === oQty ? lt : Math.round((lt / oQty) * rQty * 100) / 100;
+          }
+        });
+        retSub = Math.round(retSub * 100) / 100;
+        const isFull = totalRetQty >= totalOrdQty && totalOrdQty > 0;
+        const keptSub = isFull ? 0 : Math.max(0, Math.round((origSub - retSub) * 100) / 100);
+        const payable = isFull
+          ? doorstepReturnOrder.deliveryCharge
+          : keptSub + doorstepReturnOrder.deliveryCharge + (doorstepReturnOrder.platformFee || 0) + (doorstepReturnOrder.statutoryTax || 0);
+
+        return (
+          <div className="fixed inset-0 z-[85] bg-slate-900/55 flex items-center justify-center p-4 overflow-y-auto">
+            <form
+              onSubmit={handleSubmitDoorstepReturn}
+              className="bg-white border border-slate-200 rounded-xl w-full max-w-lg p-6 space-y-4 my-8 shadow-xl"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                    <RotateCcw className="w-4 h-4 text-orange-600" />
+                    পণ্য ফেরত (শুধু ডেলিভারি চার্জ পরিশোধ)
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {doorstepReturnOrder.shopName} · {doorstepReturnOrder.orderId}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDoorstepReturnOrder(null)}
+                  className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-slate-700">কোন কোন পণ্য ও কয়টি ফেরত?</p>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const all: Record<string, number> = {};
+                      doorstepReturnOrder.items.forEach((it) => {
+                        all[it.productId] = Math.max(1, Number(it.quantity) || 1);
+                      });
+                      setReturnQtyMap(all);
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-semibold bg-red-50 border border-red-200 text-red-700 rounded-md hover:bg-red-100 cursor-pointer"
+                  >
+                    সব পণ্য ফেরত
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const none: Record<string, number> = {};
+                      doorstepReturnOrder.items.forEach((it) => {
+                        none[it.productId] = 0;
+                      });
+                      setReturnQtyMap(none);
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-medium border border-slate-300 text-slate-700 rounded-md hover:bg-slate-50 cursor-pointer"
+                  >
+                    রিসেট
+                  </button>
+                </div>
+              </div>
+
+              <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg max-h-56 overflow-y-auto">
+                {doorstepReturnOrder.items.map((it) => {
+                  const orderedQty = Math.max(1, Number(it.quantity) || 1);
+                  const retQty = returnQtyMap[it.productId] || 0;
+                  return (
+                    <div key={it.productId} className="p-3 flex items-center justify-between gap-3 text-xs">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-slate-900 truncate">{it.nameBn || it.name}</p>
+                        <p className="text-[11px] text-slate-500 font-mono">
+                          অর্ডার: {orderedQty} {it.unit} · মোট: {formatBDT(getItemLineTotal(it))}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReturnQtyMap((p) => ({
+                              ...p,
+                              [it.productId]: Math.max(0, (p[it.productId] || 0) - 1),
+                            }))
+                          }
+                          className="w-7 h-7 border border-slate-300 rounded flex items-center justify-center hover:bg-slate-50 cursor-pointer"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="w-7 text-center font-mono font-bold text-slate-900">
+                          {retQty}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReturnQtyMap((p) => ({
+                              ...p,
+                              [it.productId]: Math.min(orderedQty, (p[it.productId] || 0) + 1),
+                            }))
+                          }
+                          className="w-7 h-7 border border-slate-300 rounded flex items-center justify-center hover:bg-slate-50 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">ফেরতের কারণ</label>
+                  <select
+                    value={returnReasonType}
+                    onChange={(e) => setReturnReasonType(e.target.value)}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="পণ্য পছন্দ হয়নি">পণ্য পছন্দ হয়নি</option>
+                    <option value="প্যাকেট ক্ষতিগ্রস্ত">প্যাকেট ক্ষতিগ্রস্ত</option>
+                    <option value="ভুল পণ্য">ভুল পণ্য</option>
+                    <option value="অন্যান্য">অন্যান্য</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">নোট (ঐচ্ছিক)</label>
+                  <input
+                    type="text"
+                    maxLength={150}
+                    value={returnCustomNote}
+                    onChange={(e) => setReturnCustomNote(e.target.value)}
+                    placeholder="সংক্ষিপ্ত বিবরণ"
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div className="bg-orange-50 border border-orange-200 rounded-lg p-3.5 space-y-1 text-xs">
+                <div className="flex justify-between text-slate-700">
+                  <span>মূল পণ্যের দাম</span>
+                  <span className="font-mono">{formatBDT(origSub)}</span>
+                </div>
+                <div className="flex justify-between text-red-700 font-semibold">
+                  <span>ফেরত পণ্যের দাম (বাদ)</span>
+                  <span className="font-mono">- {formatBDT(retSub)}</span>
+                </div>
+                <div className="flex justify-between text-slate-800">
+                  <span>কাস্টমার রাখছেন</span>
+                  <span className="font-mono font-semibold">{formatBDT(keptSub)}</span>
+                </div>
+                <div className="flex justify-between text-slate-800">
+                  <span>ডেলিভারি চার্জ (পরিশোধযোগ্য)</span>
+                  <span className="font-mono font-semibold">{formatBDT(doorstepReturnOrder.deliveryCharge)}</span>
+                </div>
+                <div className="flex justify-between text-sm font-bold text-slate-900 pt-1.5 border-t border-orange-300">
+                  <span>{isFull ? 'আদায়যোগ্য (শুধু ডেলিভারি চার্জ)' : 'নতুন সর্বমোট আদায়যোগ্য'}</span>
+                  <span className="font-mono">{formatBDT(payable)}</span>
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDoorstepReturnOrder(null)}
+                  className="px-4 py-2 text-xs font-medium border border-slate-300 rounded-lg cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="submit"
+                  disabled={returnBusy || totalRetQty === 0}
+                  className="px-5 py-2 text-xs font-semibold bg-orange-600 text-white rounded-lg hover:bg-orange-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {returnBusy
+                    ? 'সংরক্ষণ হচ্ছে...'
+                    : isFull
+                      ? `সব ফেরত নিশ্চিত (${formatBDT(payable)} আদায়)`
+                      : 'আংশিক ফেরত সংরক্ষণ করুন'}
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
+
+      {memoOrderId && (() => {
+        const liveOrd = myOrders.find((o) => o.orderId === memoOrderId);
+        if (!liveOrd) return null;
+        return (
+          <OrderMemoModal
+            order={liveOrd}
+            contact={privateContacts[liveOrd.orderId]}
+            viewer="rider"
+            onClose={() => setMemoOrderId(null)}
+          />
+        );
+      })()}
 
       {chatOrder && (
         <OrderChatModal order={chatOrder} senderRole="rider" onClose={() => setChatOrder(null)} />

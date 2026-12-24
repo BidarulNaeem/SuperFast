@@ -18,6 +18,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Clock,
+  FileText,
   Flag,
   LayoutGrid,
   List,
@@ -81,6 +82,8 @@ import { ProductDetailModal } from './ProductDetailModal';
 import { RiderReviewModal } from './RiderReviewModal';
 import { RiderProfileModal } from './RiderProfileModal';
 import { HeroBannerSlider } from './HeroBannerSlider';
+import { OrderMemoModal } from '../OrderMemoModal';
+import { isMemoAvailableForOrder } from '../../lib/memoExport';
 import {
   calculateAmountPurchase,
   formatMeasureQuantity,
@@ -153,6 +156,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const [orderOtps, setOrderOtps] = useState<Record<string, string>>({});
   const [addresses, setAddresses] = useState<SavedAddress[]>([]);
   const [chatOrder, setChatOrder] = useState<Order | null>(null);
+  const [memoOrderId, setMemoOrderId] = useState<string | null>(null);
   const [returnOrder, setReturnOrder] = useState<Order | null>(null);
   const [returnFault, setReturnFault] = useState<FaultType>('voluntary');
   const [returnReason, setReturnReason] = useState('');
@@ -1697,9 +1701,22 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                         <h3 className="text-base font-semibold text-slate-900">{ord.shopName}</h3>
                       </div>
                       <div className="flex flex-wrap sm:flex-col items-start sm:items-end gap-1.5">
-                        <p className={`text-sm font-semibold ${ord.status === 'Cancelled' ? 'text-red-700' : 'text-emerald-800'}`}>
-                          {ord.status}
+                        <p className={`text-sm font-semibold ${ord.status === 'Cancelled' || ord.status === 'Returned' ? 'text-red-700' : 'text-emerald-800'}`}>
+                          {ord.status === 'Delivered'
+                            ? lang === 'bn'
+                              ? 'কাস্টমার ডেলিভার্ড'
+                              : 'Delivered'
+                            : ord.status === 'Returned'
+                              ? lang === 'bn'
+                                ? 'সম্পূর্ণ ফেরত (শুধু ডেলিভারি চার্জ)'
+                                : 'Returned (Delivery charge only)'
+                              : ord.status}
                         </p>
+                        {ord.returnType === 'partial' && (
+                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-orange-50 border border-orange-200 text-orange-800">
+                            {lang === 'bn' ? 'আংশিক ফেরতসহ' : 'Partial return'}
+                          </span>
+                        )}
                         {isWaitingForRider && ord.expiresAtMs && (
                           <OrderCountdown
                             expiresAtMs={ord.expiresAtMs}
@@ -1834,6 +1851,16 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                         >
                           <Flag className="w-3.5 h-3.5" />
                           {lang === 'bn' ? 'রিপোর্ট' : 'Report'}
+                        </button>
+                      )}
+                      {isMemoAvailableForOrder(ord) && (
+                        <button
+                          type="button"
+                          onClick={() => setMemoOrderId(ord.orderId)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border border-emerald-300 bg-emerald-50 text-emerald-800 rounded-lg hover:bg-emerald-100 cursor-pointer"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          {lang === 'bn' ? 'মেমো / ডাউনলোড' : 'Memo / Print'}
                         </button>
                       )}
                       {chatUnlocked && (
@@ -2316,9 +2343,9 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                       for (const it of returnOrder.items) all[it.productId] = it.quantity;
                       setReturnQuantities(all);
                     }}
-                    className="px-2 py-1 text-[11px] font-medium border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                    className="px-2.5 py-1 text-[11px] font-semibold bg-red-50 border border-red-200 text-red-700 rounded-md hover:bg-red-100 cursor-pointer"
                   >
-                    Full order
+                    {lang === 'bn' ? 'সব পণ্য ফেরত' : 'Full order'}
                   </button>
                   <button
                     type="button"
@@ -2584,6 +2611,29 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           onConfirm={addCustomAmountToCart}
         />
       )}
+      {memoOrderId && (() => {
+        const liveOrd = orders.find((o) => o.orderId === memoOrderId);
+        if (!liveOrd) return null;
+        return (
+          <OrderMemoModal
+            order={liveOrd}
+            contact={
+              profile
+                ? {
+                    orderId: liveOrd.orderId,
+                    customerId: liveOrd.customerId,
+                    customerName: profile.displayName || '',
+                    customerPhone: profile.phone || '',
+                    deliveryAddress: profile.residentialAddress || liveOrd.locationLabel || '',
+                    deliveryInstructions: '',
+                  }
+                : null
+            }
+            viewer="customer"
+            onClose={() => setMemoOrderId(null)}
+          />
+        );
+      })()}
     </div>
   );
 };
