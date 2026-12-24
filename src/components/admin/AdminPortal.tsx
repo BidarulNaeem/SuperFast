@@ -72,6 +72,7 @@ import {
 import { formatBDT } from '../../lib/i18n';
 import { formatCustomerContact, isSyntheticPhoneEmail } from '../../lib/photos';
 import { adminDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { queueBufferedWrite, registerPortalDb } from '../../lib/syncQueue';
 import {
   BOGURA_MATIDALI_DRAFT_LOCATIONS,
   DEFAULT_CATEGORIES_TEMPLATE,
@@ -549,20 +550,26 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   const recordAudit = async (action: string, targetPath: string, details: string) => {
     if (!user) return;
+    registerPortalDb('admin', db);
     const logId = `LOG-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-    try {
-      await setDoc(doc(db, 'auditLogs', logId), {
+    queueBufferedWrite({
+      portal: 'admin',
+      db,
+      path: `auditLogs/${logId}`,
+      mode: 'set',
+      payload: {
         logId,
         actorId: user.uid,
         actorEmail: user.email || '',
         action: action.slice(0, 120),
         targetPath: targetPath.slice(0, 200),
         details: details.slice(0, 400),
-        createdAt: serverTimestamp(),
-      });
-    } catch {
-      // Non-blocking audit write
-    }
+      },
+      includeCreatedAt: true,
+    });
+    // Skip immediate forced re-reads for high-frequency toggle audits that flush after 10 seconds
+    const isQueuedToggle = action.startsWith('toggle_') || action === 'hero_slide_visibility' || action === 'hero_slide_reorder' || action === 'activate_location' || action === 'deactivate_location' || action === 'update_pricing';
+    if (isQueuedToggle) return;
     // Refresh only the single mutated collection so Admin UI stays fresh without full 12-listener reload
     if (targetPath.startsWith('products')) void fetchCollection('products', true);
     else if (targetPath.startsWith('shops')) void fetchCollection('shops', true);
@@ -714,22 +721,25 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      await setDoc(doc(db, 'platformSettings', 'global'), {
+    const cleanTimeout = Math.max(1, Math.min(120, Number(draftSettings.orderTimeoutMinutes) || 10));
+    queueBufferedWrite({
+      portal: 'admin',
+      db,
+      path: 'platformSettings/global',
+      mode: 'set',
+      payload: {
         ...draftSettings,
-        orderTimeoutMinutes: Math.max(1, Math.min(120, Number(draftSettings.orderTimeoutMinutes) || 10)),
+        orderTimeoutMinutes: cleanTimeout,
         settingsId: 'global',
-        updatedAt: serverTimestamp(),
-      });
-      await recordAudit(
-        'update_pricing',
-        'platformSettings/global',
-        `Tax=${draftSettings.statutoryTaxPercent}%, timeout=${Math.max(1, Math.min(120, Number(draftSettings.orderTimeoutMinutes) || 10))}m`
-      );
-      notify('Platform delivery pricing, timeout, and tax settings saved.', 'success');
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, 'platformSettings/global');
-    }
+      },
+      includeUpdatedAt: true,
+    });
+    await recordAudit(
+      'update_pricing',
+      'platformSettings/global',
+      `Tax=${draftSettings.statutoryTaxPercent}%, timeout=${cleanTimeout}m`
+    );
+    notify('সেটিংস ফোনের স্টোরেজে জমা হয়েছে — ১০ সেকেন্ডের মধ্যে ফায়ারবেসে সিঙ্ক হবে।', 'success');
   };
 
   const handleToggleRiderLocation = async (r: DeliveryPersonnel, locationId: string) => {

@@ -52,6 +52,7 @@ import {
 import { COPY, formatBDT, formatKg } from '../../lib/i18n';
 import { formatMeasureQuantity, formatProductPackLabel } from '../../lib/units';
 import { riderAuth, riderDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { queueBufferedWrite, registerPortalDb } from '../../lib/syncQueue';
 import { getLocationLabel } from '../../lib/locations';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../Toast';
@@ -135,6 +136,10 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   const [presentAddress, setPresentAddress] = useState('');
   const [emergencyContact, setEmergencyContact] = useState('');
   const [nidLastFour, setNidLastFour] = useState('');
+
+  useEffect(() => {
+    registerPortalDb('rider', db);
+  }, []);
 
   useEffect(() => {
     if (!authReady || !isRiderRole || !user) {
@@ -540,25 +545,38 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     }
   };
 
-  const toggleOnline = async () => {
+  const toggleOnline = () => {
     if (!user || !rider) return;
-    try {
-      await updateDoc(doc(db, 'deliveryPersonnel', user.uid), {
-        isOnline: !rider.isOnline,
-        updatedAt: serverTimestamp(),
-      });
-      // Sync online state & public contact summary to dispatch record if approved
-      if (rider.approvalStatus === 'approved') {
-        await updateDoc(doc(db, 'publicRiders', user.uid), {
-          isOnline: !rider.isOnline,
+    const nextOnline = !rider.isOnline;
+    setRider((prev) => (prev ? { ...prev, isOnline: nextOnline } : prev));
+    queueBufferedWrite({
+      portal: 'rider',
+      db,
+      path: `deliveryPersonnel/${user.uid}`,
+      mode: 'update',
+      payload: { isOnline: nextOnline },
+      includeUpdatedAt: true,
+    });
+    if (rider.approvalStatus === 'approved') {
+      queueBufferedWrite({
+        portal: 'rider',
+        db,
+        path: `publicRiders/${user.uid}`,
+        mode: 'update',
+        payload: {
+          isOnline: nextOnline,
           phone: (rider.phone || '').slice(0, 30),
           vehicleType: rider.vehicleType,
-          updatedAt: serverTimestamp(),
-        }).catch(() => {});
-      }
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `deliveryPersonnel/${user.uid}`);
+        },
+        includeUpdatedAt: true,
+      });
     }
+    notify(
+      nextOnline
+        ? 'আপনি অনলাইন হয়েছেন (১০ সেকেন্ডে সিঙ্ক হবে)।'
+        : 'আপনি অফলাইন হয়েছেন (১০ সেকেন্ডে সিঙ্ক হবে)।',
+      'info'
+    );
   };
 
   const handleIgnoreOrder = async (order: Order) => {

@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { doc, updateDoc, writeBatch } from 'firebase/firestore';
 import {
   Bell,
   BellRing,
@@ -10,7 +9,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { handleFirestoreError, OperationType } from '../lib/firebase';
+import { queueBufferedWrite, SyncPortal } from '../lib/syncQueue';
 import {
   getSystemNotificationPermission,
   isSoundEnabled,
@@ -28,6 +27,7 @@ interface NotificationsDrawerProps {
   open: boolean;
   onClose: () => void;
   lang: AppLang;
+  portal?: SyncPortal;
   items: AppNotification[];
   onSelectOrderNotification?: (orderId: string, type: AppNotification['type']) => void;
 }
@@ -36,6 +36,7 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
   open,
   onClose,
   lang,
+  portal = 'customer',
   items,
   onSelectOrderNotification,
 }) => {
@@ -46,31 +47,38 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
     getSystemNotificationPermission()
   );
   const [markingAll, setMarkingAll] = useState(false);
+  const [queuedReadIds, setQueuedReadIds] = useState<Record<string, true>>({});
 
-  const unreadItems = items.filter((n) => !n.isRead);
+  const unreadItems = items.filter((n) => !n.isRead && !queuedReadIds[n.notificationId]);
 
-  const markRead = async (n: AppNotification) => {
-    try {
-      await updateDoc(doc(db, 'notifications', n.notificationId), { isRead: true });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `notifications/${n.notificationId}`);
-    }
+  const markRead = (n: AppNotification) => {
+    if (n.isRead || queuedReadIds[n.notificationId]) return;
+    setQueuedReadIds((prev) => ({ ...prev, [n.notificationId]: true }));
+    queueBufferedWrite({
+      portal,
+      db,
+      path: `notifications/${n.notificationId}`,
+      mode: 'update',
+      payload: { isRead: true },
+    });
   };
 
-  const markAllRead = async () => {
+  const markAllRead = () => {
     if (!user || unreadItems.length === 0 || markingAll) return;
     setMarkingAll(true);
-    try {
-      const batch = writeBatch(db);
-      for (const n of unreadItems.slice(0, 40)) {
-        batch.update(doc(db, 'notifications', n.notificationId), { isRead: true });
-      }
-      await batch.commit();
-    } catch (err) {
-      console.warn('Mark all read warning:', err);
-    } finally {
-      setMarkingAll(false);
+    const nextMap: Record<string, true> = {};
+    for (const n of unreadItems.slice(0, 40)) {
+      nextMap[n.notificationId] = true;
+      queueBufferedWrite({
+        portal,
+        db,
+        path: `notifications/${n.notificationId}`,
+        mode: 'update',
+        payload: { isRead: true },
+      });
     }
+    setQueuedReadIds((prev) => ({ ...prev, ...nextMap }));
+    setMarkingAll(false);
   };
 
   const toggleSound = () => {

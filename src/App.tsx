@@ -28,6 +28,7 @@ import {
 } from './types';
 import { COPY } from './lib/i18n';
 import { customerDb as db } from './lib/firebase';
+import { registerPortalDb } from './lib/syncQueue';
 import { getLocationLabel, resolveLocationChain } from './lib/locations';
 import { DEFAULT_PLATFORM_SETTINGS } from './lib/pricing';
 import { getProductVariants, resolveProductForVariant } from './lib/units';
@@ -249,6 +250,10 @@ function SuperFastShell() {
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  useEffect(() => {
+    registerPortalDb('customer', db);
   }, []);
 
   const customerAuthState = usePortalAuth('customer');
@@ -817,6 +822,7 @@ function SuperFastShell() {
           open={notifOpen}
           onClose={() => setNotifOpen(false)}
           lang={lang}
+          portal={portal}
           items={notifications}
           onSelectOrderNotification={handleSelectOrderNotification}
         />

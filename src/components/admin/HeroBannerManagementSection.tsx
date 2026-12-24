@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { Category, HeroSlide, Shop } from '../../types';
 import { adminDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { queueBufferedWrite } from '../../lib/syncQueue';
 import { compressCatalogImage } from '../../lib/photos';
 import { useToast } from '../Toast';
 import { SafeImage } from '../SafeImage';
@@ -179,21 +180,26 @@ export const HeroBannerManagementSection: React.FC<HeroBannerManagementSectionPr
   };
 
   const handleToggleActive = async (slide: HeroSlide) => {
-    try {
-      const nextActive = !slide.isActive;
-      await updateDoc(doc(db, 'heroSlides', slide.slideId), {
-        isActive: nextActive,
-        updatedAt: serverTimestamp(),
-      });
-      await onAudit(
-        'hero_slide_visibility',
-        `heroSlides/${slide.slideId}`,
-        `Set isActive=${nextActive}`
-      );
-      notify(nextActive ? 'স্লাইড চালু করা হয়েছে।' : 'স্লাইড লুকানো হয়েছে।', 'success');
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `heroSlides/${slide.slideId}`);
-    }
+    const nextActive = !slide.isActive;
+    queueBufferedWrite({
+      portal: 'admin',
+      db,
+      path: `heroSlides/${slide.slideId}`,
+      mode: 'update',
+      payload: { isActive: nextActive },
+      includeUpdatedAt: true,
+    });
+    await onAudit(
+      'hero_slide_visibility',
+      `heroSlides/${slide.slideId}`,
+      `Set isActive=${nextActive}`
+    );
+    notify(
+      nextActive
+        ? 'স্লাইড চালু (১০ সেকেন্ডে সিঙ্ক হবে)।'
+        : 'স্লাইড লুকানো (১০ সেকেন্ডে সিঙ্ক হবে)।',
+      'success'
+    );
   };
 
   const handleDelete = async (slide: HeroSlide) => {
@@ -213,26 +219,28 @@ export const HeroBannerManagementSection: React.FC<HeroBannerManagementSectionPr
     if (swapIndex < 0 || swapIndex >= sortedSlides.length) return;
     const current = sortedSlides[index];
     const target = sortedSlides[swapIndex];
-    try {
-      await Promise.all([
-        updateDoc(doc(db, 'heroSlides', current.slideId), {
-          sortOrder: swapIndex + 1,
-          updatedAt: serverTimestamp(),
-        }),
-        updateDoc(doc(db, 'heroSlides', target.slideId), {
-          sortOrder: index + 1,
-          updatedAt: serverTimestamp(),
-        }),
-      ]);
-      await onAudit(
-        'hero_slide_reorder',
-        `heroSlides/${current.slideId}`,
-        `Swapped order with ${target.slideId}`
-      );
-      notify('স্লাইডের ক্রম আপডেট হয়েছে।', 'success');
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `heroSlides/${current.slideId}`);
-    }
+    queueBufferedWrite({
+      portal: 'admin',
+      db,
+      path: `heroSlides/${current.slideId}`,
+      mode: 'update',
+      payload: { sortOrder: swapIndex + 1 },
+      includeUpdatedAt: true,
+    });
+    queueBufferedWrite({
+      portal: 'admin',
+      db,
+      path: `heroSlides/${target.slideId}`,
+      mode: 'update',
+      payload: { sortOrder: index + 1 },
+      includeUpdatedAt: true,
+    });
+    await onAudit(
+      'hero_slide_reorder',
+      `heroSlides/${current.slideId}`,
+      `Swapped order with ${target.slideId}`
+    );
+    notify('স্লাইডের ক্রম ফোনে জমা হয়েছে (১০ সেকেন্ডে সিঙ্ক হবে)।', 'success');
   };
 
   return (

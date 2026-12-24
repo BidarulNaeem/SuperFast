@@ -9,6 +9,7 @@ import {
   Shop,
 } from '../../types';
 import { adminDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { queueBufferedWrite } from '../../lib/syncQueue';
 import {
   LOCATION_TYPE_LABELS,
   PARENT_TYPE_BY_CHILD,
@@ -249,20 +250,23 @@ export const LocationManagementSection: React.FC<LocationManagementSectionProps>
         );
       }
     }
-    try {
-      await updateDoc(doc(db, 'locations', node.locationId), {
-        isActive: nextActive,
-        updatedAt: serverTimestamp(),
-      });
-      await onAudit(
-        nextActive ? 'activate_location' : 'deactivate_location',
-        `locations/${node.locationId}`,
-        `${node.name} set isActive=${nextActive}`
-      );
-      notify(`${node.name} is now ${nextActive ? 'ACTIVE' : 'INACTIVE'}.`, 'success');
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `locations/${node.locationId}`);
-    }
+    queueBufferedWrite({
+      portal: 'admin',
+      db,
+      path: `locations/${node.locationId}`,
+      mode: 'update',
+      payload: { isActive: nextActive },
+      includeUpdatedAt: true,
+    });
+    await onAudit(
+      nextActive ? 'activate_location' : 'deactivate_location',
+      `locations/${node.locationId}`,
+      `${node.name} set isActive=${nextActive}`
+    );
+    notify(
+      `${node.name} → ${nextActive ? 'ACTIVE' : 'INACTIVE'} (১০ সেকেন্ডে সিঙ্ক হবে)।`,
+      'success'
+    );
   };
 
   const handleSafeDelete = async (node: LocationNode) => {
