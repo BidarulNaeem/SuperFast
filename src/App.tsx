@@ -16,6 +16,7 @@ import {
   AppNotification,
   CartItem,
   Category,
+  HeroSlide,
   LocationNode,
   PlatformSettings,
   PortalView,
@@ -60,6 +61,7 @@ const AdminPortal = lazy(() =>
 const STORAGE_LOCATION_KEY = 'superfast_selected_location_chain';
 const STORAGE_CATALOG_META_KEY = 'superfast_catalog_meta_v1';
 const STORAGE_CATALOG_ITEMS_KEY = 'superfast_catalog_items_v1';
+const STORAGE_HERO_SLIDES_KEY = 'superfast_hero_slides_v1';
 const STORAGE_CATALOG_TS_KEY = 'superfast_catalog_fetched_at_v1';
 const CATALOG_CACHE_TTL_MS = 30 * 60 * 1000;
 const MAX_ITEMS_CACHE_BYTES = 1_800_000;
@@ -144,6 +146,30 @@ function writeCachedItems(items: CachedItems): void {
   }
 }
 
+function readCachedHeroSlides(): HeroSlide[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_HERO_SLIDES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as HeroSlide[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedHeroSlides(slides: HeroSlide[]): void {
+  try {
+    const encoded = JSON.stringify(slides);
+    if (encoded.length <= MAX_ITEMS_CACHE_BYTES) {
+      localStorage.setItem(STORAGE_HERO_SLIDES_KEY, encoded);
+    } else {
+      localStorage.removeItem(STORAGE_HERO_SLIDES_KEY);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 function isValidChainShape(raw: unknown): raw is SelectedLocationChain {
   if (!raw || typeof raw !== 'object') return false;
   const c = raw as Partial<SelectedLocationChain>;
@@ -214,6 +240,7 @@ function SuperFastShell() {
   const [categories, setCategories] = useState<Category[]>(() => cachedMeta?.categories ?? []);
   const [shops, setShops] = useState<Shop[]>(() => cachedItems?.shops ?? []);
   const [products, setProducts] = useState<Product[]>(() => cachedItems?.products ?? []);
+  const [heroSlides, setHeroSlides] = useState<HeroSlide[]>(() => readCachedHeroSlides());
   const [publicRiders, setPublicRiders] = useState<PublicRiderDispatch[]>(
     () => cachedMeta?.publicRiders ?? []
   );
@@ -282,14 +309,28 @@ function SuperFastShell() {
     const itemsPromise = Promise.all([
       getDocs(query(collection(db, 'shops'), where('isActive', '==', true), limit(80))),
       getDocs(query(collection(db, 'products'), where('isActive', '==', true), limit(150))),
+      getDocs(query(collection(db, 'heroSlides'), where('isActive', '==', true), limit(12))).catch(
+        () => null
+      ),
     ])
-      .then(([shopSnap, prodSnap]) => {
+      .then(([shopSnap, prodSnap, slideSnap]) => {
         if (isCancelled()) return;
         const nextShops = shopSnap.docs.map((d) => d.data() as Shop);
         const nextProducts = prodSnap.docs.map((d) => d.data() as Product);
         setShops(nextShops);
         setProducts(nextProducts);
         writeCachedItems({ shops: nextShops, products: nextProducts });
+        if (slideSnap) {
+          const nextSlides = slideSnap.docs
+            .map((d) => d.data() as HeroSlide)
+            .sort(
+              (a, b) =>
+                (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0) ||
+                a.slideId.localeCompare(b.slideId)
+            );
+          setHeroSlides(nextSlides);
+          writeCachedHeroSlides(nextSlides);
+        }
       })
       .catch((err) => {
         console.warn('Firestore catalog items fetch error:', err);
@@ -628,6 +669,7 @@ function SuperFastShell() {
                   selectedLocation={selectedLocation}
                   shops={shops}
                   products={products}
+                  heroSlides={heroSlides}
                   publicRiders={publicRiders}
                   settings={settings}
                   onChangeLocation={(chain) => persistSelectedLocation(chain)}

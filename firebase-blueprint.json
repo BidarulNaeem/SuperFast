@@ -78,6 +78,24 @@
       },
       "required": ["categoryId", "name", "isActive"]
     },
+    "HeroSlide": {
+      "title": "HeroSlide",
+      "description": "Admin-managed homepage promotional slider banner with uploaded photo, title, description, button label, and target shop category.",
+      "type": "object",
+      "properties": {
+        "slideId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 400 },
+        "buttonLabel": { "type": "string", "maxLength": 60 },
+        "targetCategory": { "type": "string", "maxLength": 80 },
+        "imageUrl": { "type": "string", "maxLength": 300000 },
+        "sortOrder": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slideId", "title", "description", "buttonLabel", "targetCategory", "imageUrl", "sortOrder", "isActive"]
+    },
     "Shop": {
       "title": "Shop",
       "description": "Centrally Admin-managed storefront assigned to an exact leaf Neighborhood/Mohalla location.",
@@ -310,6 +328,7 @@
     "/phoneRegistry/{phoneHash}": { "schema": { "$ref": "#/entities/PhoneRegistry" }, "description": "SHA-256 phone uniqueness registry (no list/enumeration)." },
     "/locations/{locationId}": { "schema": { "$ref": "#/entities/LocationNode" }, "description": "Unified 6-level hierarchical manual locations." },
     "/categories/{categoryId}": { "schema": { "$ref": "#/entities/Category" }, "description": "Admin-managed product/shop categories." },
+    "/heroSlides/{slideId}": { "schema": { "$ref": "#/entities/HeroSlide" }, "description": "Admin-managed customer portal hero slider banners." },
     "/shops/{shopId}": { "schema": { "$ref": "#/entities/Shop" }, "description": "Admin-managed local shops assigned to manual locations (Bengali name, owner name, phone, uploaded photo)." },
     "/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Admin-managed product catalog with uploaded photo support." },
     "/shopReviews/{reviewId}": { "schema": "ShopReview", "description": "Customer ratings (1-5 stars) and comments for shops." },

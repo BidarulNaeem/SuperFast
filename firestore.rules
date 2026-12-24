@@ -124,6 +124,17 @@ service cloud.firestore {
         data.isActive is bool;
     }
 
+    function isValidHeroSlide(data) {
+      return data.slideId is string && data.slideId.size() >= 1 && data.slideId.size() <= 128 &&
+        data.title is string && data.title.size() <= 140 &&
+        data.description is string && data.description.size() <= 400 &&
+        data.buttonLabel is string && data.buttonLabel.size() <= 60 &&
+        data.targetCategory is string && data.targetCategory.size() >= 1 && data.targetCategory.size() <= 80 &&
+        isSafeImageUrl(data.imageUrl) && data.imageUrl.size() >= 1 &&
+        data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
+        data.isActive is bool;
+    }
+
     function isValidShop(data) {
       return data.shopId is string && data.shopId.size() <= 128 &&
         data.districtId is string && data.districtId.size() <= 64 &&
@@ -506,6 +517,16 @@ service cloud.firestore {
       allow list: if existing().isActive == true || isAdmin();
       allow create, update: if isValidId(categoryId) && isAdmin() && isValidCategory(incoming());
       allow delete: if isValidId(categoryId) && isAdmin();
+    }
+
+    // ─── /heroSlides (Admin-managed homepage promotional slider banners) ──
+    match /heroSlides/{slideId} {
+      allow get: if isValidId(slideId) && (existing().isActive == true || isAdmin());
+      allow list: if existing().isActive == true || isAdmin();
+      allow create, update: if isValidId(slideId) && isAdmin() &&
+        isValidHeroSlide(incoming()) &&
+        incoming().slideId == slideId;
+      allow delete: if isValidId(slideId) && isAdmin();
     }
 
     // ─── /shops & /products (Exclusively Super Admin managed) ─────────────

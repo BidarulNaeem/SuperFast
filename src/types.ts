@@ -111,6 +111,19 @@ export interface Category {
   updatedAt?: unknown;
 }
 
+export interface HeroSlide {
+  slideId: string;
+  title: string;
+  description: string;
+  buttonLabel: string;
+  targetCategory: string; // 'All' or exact shop category name
+  imageUrl: string;
+  sortOrder: number;
+  isActive: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface Shop {
   shopId: string;
   managedByAdminId: string;

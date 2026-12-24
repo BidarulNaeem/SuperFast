@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
   doc,
@@ -42,6 +42,7 @@ import {
   Category,
   CustomerPrivatePhoto,
   FaultType,
+  HeroSlide,
   LocationNode,
   Order,
   OrderOtpSecret,
@@ -66,7 +67,6 @@ import {
 } from '../../lib/pricing';
 import { generateDeliveryOtp } from '../../lib/geo';
 import { getLocationLabel, resolveLocationChain } from '../../lib/locations';
-import { GENERATED_IMAGES } from '../../lib/seedData';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../Toast';
 import { SafeImage } from '../SafeImage';
@@ -80,6 +80,7 @@ import { CustomAmountModal } from './CustomAmountModal';
 import { ProductDetailModal } from './ProductDetailModal';
 import { RiderReviewModal } from './RiderReviewModal';
 import { RiderProfileModal } from './RiderProfileModal';
+import { HeroBannerSlider } from './HeroBannerSlider';
 import {
   calculateAmountPurchase,
   formatMeasureQuantity,
@@ -97,6 +98,7 @@ interface CustomerPortalProps {
   selectedLocation: SelectedLocationChain;
   shops: Shop[];
   products: Product[];
+  heroSlides?: HeroSlide[];
   publicRiders: PublicRiderDispatch[];
   settings: PlatformSettings;
   onChangeLocation: (chain: SelectedLocationChain) => void;
@@ -116,6 +118,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   selectedLocation,
   shops,
   products,
+  heroSlides = [],
   publicRiders,
   settings,
   onChangeLocation,
@@ -179,6 +182,16 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const [customAmountProduct, setCustomAmountProduct] = useState<Product | null>(null);
   const [detailProduct, setDetailProduct] = useState<Product | null>(null);
   const [closedShopNoticeCat, setClosedShopNoticeCat] = useState<string | null>(null);
+  const shopsSectionRef = useRef<HTMLElement | null>(null);
+
+  const handleHeroCategoryClick = (targetCategory: string) => {
+    setClosedShopNoticeCat(null);
+    setShopSearchTerm('');
+    setShopCategoryFilter(targetCategory || 'All');
+    window.requestAnimationFrame(() => {
+      shopsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
 
   const leafLocationId = selectedLocation.neighborhoodId;
   const locationLabel = useMemo(
@@ -1203,35 +1216,47 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
           {!selectedShop && (
             <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-              <div className="lg:col-span-8 rounded-xl overflow-hidden border border-slate-200 relative min-h-[210px]">
-                <SafeImage
-                  src={GENERATED_IMAGES.heroGrocery}
-                  alt="Fresh local essentials delivered fast"
-                  className="w-full h-full object-cover"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-slate-950/40 to-transparent flex flex-col justify-end p-5 sm:p-7">
-                  <p className="text-xs font-medium text-emerald-300 mb-1">{locationLabel}</p>
-                  <h1 className="font-display text-2xl sm:text-3xl font-bold text-white leading-tight max-w-xl">
-                    {lang === 'bn'
-                      ? 'ক্যাটাগরি অনুযায়ী আপনার এলাকার বিশ্বস্ত দোকান বেছে নিন'
-                      : 'Choose a verified local shop by category'}
-                  </h1>
-                  <p className="text-xs sm:text-sm text-slate-200 mt-1.5 max-w-lg">
-                    {lang === 'bn'
-                      ? 'পছন্দের দোকানে ক্লিক করে সেই দোকানের সাজানো পণ্য দেখুন ও অর্ডার করুন।'
-                      : 'Click any shop card below to browse its organized product catalog and place an order.'}
-                  </p>
+              {heroSlides.length > 0 && (
+                <div className="lg:col-span-8">
+                  <HeroBannerSlider
+                    slides={heroSlides}
+                    locationLabel={locationLabel}
+                    lang={lang}
+                    onSelectCategory={handleHeroCategoryClick}
+                  />
                 </div>
-              </div>
+              )}
 
-              <div className="lg:col-span-4 border border-slate-200 rounded-xl p-5 bg-slate-50 flex flex-col justify-between">
+              <div
+                className={`${
+                  heroSlides.length > 0 ? 'lg:col-span-4' : 'lg:col-span-12'
+                } border border-slate-200 rounded-xl p-5 bg-slate-50 flex flex-col justify-between`}
+              >
                 <div>
-                  <h2 className="text-sm font-bold text-slate-900 mb-2.5">
-                    {lang === 'bn' ? 'ওজন-ভিত্তিক ডেলিভারি চার্জ' : 'Delivery fee schedule'}
-                  </h2>
-                  <div className="divide-y divide-slate-200 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                    <h2 className="text-sm font-bold text-slate-900">
+                      {lang === 'bn' ? 'ওজন-ভিত্তিক ডেলিভারি চার্জ' : 'Delivery fee schedule'}
+                    </h2>
+                    {heroSlides.length === 0 && (
+                      <p className="text-[11px] font-medium text-emerald-700">{locationLabel}</p>
+                    )}
+                  </div>
+                  <div
+                    className={
+                      heroSlides.length > 0
+                        ? 'divide-y divide-slate-200 text-xs'
+                        : 'grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs'
+                    }
+                  >
                     {settings.weightTiers.map((tier) => (
-                      <div key={tier.id} className="py-2 flex items-center justify-between">
+                      <div
+                        key={tier.id}
+                        className={
+                          heroSlides.length > 0
+                            ? 'py-2 flex items-center justify-between'
+                            : 'px-3 py-2.5 bg-white border border-slate-200 rounded-lg flex items-center justify-between gap-2'
+                        }
+                      >
                         <span className="text-slate-700">{tier.label}</span>
                         <span className="font-mono font-semibold text-slate-900 tabular-nums">
                           {formatBDT(tier.customerCharge)}
@@ -1461,7 +1486,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
               <ShopReviewsSection shop={selectedShop} lang={lang} />
             </>
           ) : (
-            <section className="space-y-6">
+            <section ref={shopsSectionRef} className="space-y-6 scroll-mt-20">
               {/* Shop Search + Category Filter Toolbar */}
               <div className="bg-slate-50/80 border border-slate-200 rounded-xl p-4 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">

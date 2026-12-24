@@ -26,6 +26,7 @@ import {
   BarChart3,
   Eye,
   Flag,
+  Image as ImageIcon,
   KeyRound,
   LayoutDashboard,
   Lock,
@@ -51,6 +52,7 @@ import {
   Category,
   CustomerPrivatePhoto,
   DeliveryPersonnel,
+  HeroSlide,
   LocationNode,
   Order,
   PlatformSettings,
@@ -77,6 +79,7 @@ import { OrderChatModal } from '../OrderChatModal';
 import { OrderCountdown } from '../OrderCountdown';
 import { LocationManagementSection } from './LocationManagementSection';
 import { CatalogManagementSection } from './CatalogManagementSection';
+import { HeroBannerManagementSection } from './HeroBannerManagementSection';
 import { EmailPasswordSignInCard } from '../auth/EmailPasswordSignInCard';
 
 type AdminSection =
@@ -85,6 +88,7 @@ type AdminSection =
   | 'shops'
   | 'products'
   | 'categories'
+  | 'banners'
   | 'riders'
   | 'reports'
   | 'customers'
@@ -126,6 +130,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [adminCategories, setAdminCategories] = useState<Category[]>(categories);
   const [adminShops, setAdminShops] = useState<Shop[]>(shops);
   const [adminProducts, setAdminProducts] = useState<Product[]>(products);
+  const [heroSlides, setHeroSlides] = useState<HeroSlide[]>([]);
 
   const [riders, setRiders] = useState<DeliveryPersonnel[]>([]);
   const [customers, setCustomers] = useState<UserProfile[]>([]);
@@ -323,6 +328,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           setAdminProducts(s.docs.map((d) => d.data() as Product));
           break;
         }
+        case 'heroSlides': {
+          const s = await getDocs(query(collection(db, 'heroSlides'), limit(25)));
+          const list = s.docs.map((d) => d.data() as HeroSlide);
+          list.sort(
+            (a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0) || a.slideId.localeCompare(b.slideId)
+          );
+          setHeroSlides(list);
+          break;
+        }
         case 'riders': {
           const s = await getDocs(query(collection(db, 'deliveryPersonnel'), limit(60)));
           setRiders(s.docs.map((d) => d.data() as DeliveryPersonnel));
@@ -379,6 +393,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         return ['locations'];
       case 'categories':
         return ['categories'];
+      case 'banners':
+        return ['heroSlides', 'categories', 'shops'];
       case 'shops':
         return ['shops', 'locations', 'categories'];
       case 'products':
@@ -505,6 +521,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     if (targetPath.startsWith('products')) void fetchCollection('products', true);
     else if (targetPath.startsWith('shops')) void fetchCollection('shops', true);
     else if (targetPath.startsWith('categories')) void fetchCollection('categories', true);
+    else if (targetPath.startsWith('heroSlides')) void fetchCollection('heroSlides', true);
     else if (targetPath.startsWith('locations')) void fetchCollection('locations', true);
     else if (targetPath.startsWith('deliveryPersonnel')) void fetchCollection('riders', true);
     else if (targetPath.startsWith('users')) void fetchCollection('customers', true);
@@ -842,6 +859,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     { id: 'shops', label: 'Shops', icon: <Store className="w-4 h-4" /> },
     { id: 'products', label: 'Products', icon: <Package className="w-4 h-4" /> },
     { id: 'categories', label: 'Categories', icon: <Tag className="w-4 h-4" /> },
+    { id: 'banners', label: 'Banners / Slider', icon: <ImageIcon className="w-4 h-4" /> },
     { id: 'riders', label: 'Delivery Riders', icon: <Truck className="w-4 h-4" /> },
     {
       id: 'reports',
@@ -989,6 +1007,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               setProductShopFilter(shopId);
               setSection('products');
             }}
+          />
+        )}
+
+        {section === 'banners' && (
+          <HeroBannerManagementSection
+            slides={heroSlides}
+            categories={adminCategories}
+            shops={adminShops}
+            onAudit={recordAudit}
           />
         )}
 
