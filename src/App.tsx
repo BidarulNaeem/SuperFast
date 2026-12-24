@@ -58,6 +58,11 @@ const AdminPortal = lazy(() =>
     default: m.AdminPortal,
   }))
 );
+const StandaloneMemoPage = lazy(() =>
+  import('./components/StandaloneMemoPage').then((m) => ({
+    default: m.StandaloneMemoPage,
+  }))
+);
 
 const STORAGE_LOCATION_KEY = 'superfast_selected_location_chain';
 const STORAGE_CATALOG_META_KEY = 'superfast_catalog_meta_v1';
@@ -821,6 +826,26 @@ function SuperFastShell() {
 }
 
 export default function App() {
+  const isStandaloneMemo =
+    typeof window !== 'undefined' &&
+    window.location.pathname.replace(/\/+$/, '').toLowerCase() === '/memo';
+
+  if (isStandaloneMemo) {
+    return (
+      <ErrorBoundary>
+        <Suspense
+          fallback={
+            <div className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-600 text-sm">
+              মেমো লোড হচ্ছে...
+            </div>
+          }
+        >
+          <StandaloneMemoPage />
+        </Suspense>
+      </ErrorBoundary>
+    );
+  }
+
   return (
     <ErrorBoundary>
       <AuthProvider>

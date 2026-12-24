@@ -443,14 +443,24 @@ export function getChromeOpenIntentUrl(): string | null {
   }
 }
 
+async function waitForFonts(): Promise<void> {
+  if (typeof document === 'undefined' || !document.fonts?.ready) return;
+  try {
+    await Promise.race([
+      document.fonts.ready,
+      new Promise<void>((resolve) => window.setTimeout(resolve, 600)),
+    ]);
+  } catch {
+    // Proceed with fallback system font
+  }
+}
+
 export async function renderMemoPngDataUrl(
   order: Order,
   contact: OrderPrivateContact | null | undefined,
   options: MemoRenderOptions
 ): Promise<string> {
-  if (typeof document !== 'undefined' && document.fonts?.ready) {
-    await document.fonts.ready;
-  }
+  await waitForFonts();
   const canvas = renderMemoToCanvas(order, contact, options);
   return canvas.toDataURL('image/png');
 }
@@ -488,9 +498,7 @@ export async function downloadMemoPng(
   contact: OrderPrivateContact | null | undefined,
   options: MemoRenderOptions
 ): Promise<void> {
-  if (typeof document !== 'undefined' && document.fonts?.ready) {
-    await document.fonts.ready;
-  }
+  await waitForFonts();
   const canvas = renderMemoToCanvas(order, contact, options);
   const blob = await canvasToBlob(canvas, 'image/png');
   const filename = `SuperFast-Memo-${order.orderId}.png`;
@@ -529,7 +537,7 @@ function buildPdfBlobFromJpeg(jpegBytes: Uint8Array, imgW: number, imgH: number)
     cursor += b.length;
   };
 
-  pushStr('%PDF-1.4\n%\xFF\xFF\xFF\xFF\n');
+  pushBytes(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, 0x25, 0xff, 0xff, 0xff, 0xff, 0x0a]));
 
   // Obj 1: Catalog
   offsets.push(cursor);
@@ -579,9 +587,7 @@ export async function generateMemoPdfBlob(
   contact: OrderPrivateContact | null | undefined,
   options: MemoRenderOptions
 ): Promise<Blob> {
-  if (typeof document !== 'undefined' && document.fonts?.ready) {
-    await document.fonts.ready;
-  }
+  await waitForFonts();
   const canvas = renderMemoToCanvas(order, contact, options);
   const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
   const base64 = dataUrl.split(',')[1] || '';
@@ -831,9 +837,7 @@ export async function renderThermalReceiptDataUrl(
   paperWidthMm: 58 | 80,
   options: MemoRenderOptions
 ): Promise<string> {
-  if (typeof document !== 'undefined' && document.fonts?.ready) {
-    await document.fonts.ready;
-  }
+  await waitForFonts();
   return renderThermalReceiptCanvas(order, contact, paperWidthMm, options).toDataURL('image/png');
 }
 
@@ -874,9 +878,7 @@ export async function shareMemoFile(
     const blob = await generateMemoPdfBlob(order, contact, options);
     file = new File([blob], `SuperFast-Memo-${order.orderId}.pdf`, { type: 'application/pdf' });
   } else {
-    if (typeof document !== 'undefined' && document.fonts?.ready) {
-      await document.fonts.ready;
-    }
+    await waitForFonts();
     const canvas =
       kind === 'thermal_png'
         ? renderThermalReceiptCanvas(order, contact, paperWidthMm, options)
@@ -1052,6 +1054,286 @@ export function printThermalReceipt(
   window.addEventListener('afterprint', cleanup);
   window.setTimeout(() => {
     window.print();
-    window.setTimeout(cleanup, 1500);
-  }, 60);
+    // Allow slow mobile/desktop print previews plenty of time before fallback cleanup
+    window.setTimeout(cleanup, 60000);
+  }, 80);
+}
+
+// ─── Stateless shareable Memo payload (zero-login /memo & /api/memo-file) ───
+export interface CompactMemoPayload {
+  o: string; // orderId
+  dt: number; // timestamp ms
+  st: string; // status label
+  rawSt: Order['status'];
+  ps: Order['paymentStatus'];
+  pm: Order['paymentMethod'];
+  sn: string; // shopName
+  sa?: string; // shopAddress
+  ll?: string; // locationLabel
+  rn?: string; // riderName
+  rp?: string; // riderPhone
+  cn?: string; // customerName
+  cp?: string; // customerPhone
+  ca?: string; // deliveryAddress
+  it: Array<{
+    id: string;
+    n: string;
+    q: number;
+    u: string;
+    ml?: string;
+    p: number;
+    d?: number;
+    w: number;
+    cu?: number;
+    rq?: number;
+  }>;
+  os?: number; // originalSubtotal
+  rs?: number; // returnedSubtotal
+  sb: number; // subtotal
+  dc: number; // deliveryCharge
+  tw: number; // totalWeightKg
+  pf?: number; // platformFee
+  tx?: number; // statutoryTax
+  fa: number; // finalAmount
+  rr?: string; // returnReason
+  sd?: {
+    s: 'due' | 'paid';
+    m?: ShopPaymentMethod;
+    a?: number;
+  };
+  vw: 'customer' | 'rider' | 'admin';
+  pw: 58 | 80;
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function base64UrlToBytes(input: string): Uint8Array {
+  const clean = input.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = clean + '='.repeat((4 - (clean.length % 4)) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+export function encodeMemoPayload(
+  order: Order,
+  contact: OrderPrivateContact | null | undefined,
+  options: MemoRenderOptions,
+  paperWidthMm: 58 | 80 = 80
+): string {
+  const returnedMap = new Map<string, number>();
+  (order.returnedItems || []).forEach((r) => {
+    returnedMap.set(r.productId, (returnedMap.get(r.productId) || 0) + r.returnedQty);
+  });
+  const includeShopDue =
+    options.viewer !== 'customer' &&
+    options.includeShopDue === true &&
+    Boolean(order.shopPaymentStatus);
+
+  const payload: CompactMemoPayload = {
+    o: order.orderId,
+    dt: order.deliveredAtMs || order.pickedUpAtMs || Date.now(),
+    st: getOrderLiveStatusSummary(order).labelBn,
+    rawSt: order.status,
+    ps: order.paymentStatus,
+    pm: order.paymentMethod,
+    sn: order.shopName,
+    ...(order.shopAddress ? { sa: order.shopAddress } : {}),
+    ...(order.locationLabel ? { ll: order.locationLabel } : {}),
+    ...(order.riderName ? { rn: order.riderName } : {}),
+    ...(order.riderPhone ? { rp: order.riderPhone } : {}),
+    ...(contact?.customerName ? { cn: contact.customerName } : {}),
+    ...(contact?.customerPhone ? { cp: contact.customerPhone } : {}),
+    ...(contact?.deliveryAddress ? { ca: contact.deliveryAddress } : {}),
+    it: order.items.slice(0, 60).map((item) => {
+      const rq = returnedMap.get(item.productId) || 0;
+      return {
+        id: item.productId,
+        n: (item.nameBn || item.name).slice(0, 100),
+        q: item.quantity,
+        u: item.unit,
+        ...(item.measureLabel ? { ml: item.measureLabel } : {}),
+        p: item.price,
+        ...(item.discountPercent ? { d: item.discountPercent } : {}),
+        w: item.weightKg,
+        ...(item.customAmount && item.customAmount > 0 ? { cu: item.customAmount } : {}),
+        ...(rq > 0 ? { rq } : {}),
+      };
+    }),
+    ...(order.originalSubtotal && order.originalSubtotal > order.subtotal
+      ? { os: order.originalSubtotal }
+      : {}),
+    ...(order.returnedSubtotal && order.returnedSubtotal > 0 ? { rs: order.returnedSubtotal } : {}),
+    sb: order.subtotal,
+    dc: order.deliveryCharge,
+    tw: order.totalWeightKg,
+    ...(order.platformFee > 0 ? { pf: order.platformFee } : {}),
+    ...(order.statutoryTax > 0 ? { tx: order.statutoryTax } : {}),
+    fa: order.finalAmount,
+    ...(order.returnReason ? { rr: order.returnReason.slice(0, 180) } : {}),
+    ...(includeShopDue && order.shopPaymentStatus
+      ? {
+          sd: {
+            s: order.shopPaymentStatus,
+            ...(order.shopPaymentMethod ? { m: order.shopPaymentMethod } : {}),
+            ...(order.shopPaidAmount !== undefined ? { a: order.shopPaidAmount } : {}),
+          },
+        }
+      : {}),
+    vw: options.viewer,
+    pw: paperWidthMm,
+  };
+
+  const json = JSON.stringify(payload);
+  return bytesToBase64Url(new TextEncoder().encode(json));
+}
+
+export function decodeMemoPayload(encoded: string): {
+  order: Order;
+  contact: OrderPrivateContact | null;
+  options: MemoRenderOptions;
+  paperWidthMm: 58 | 80;
+} | null {
+  try {
+    if (!encoded || encoded.length > 20000) return null;
+    const json = new TextDecoder().decode(base64UrlToBytes(encoded));
+    const p = JSON.parse(json) as CompactMemoPayload;
+    if (!p || typeof p.o !== 'string' || !Array.isArray(p.it)) return null;
+
+    const returnedItems = p.it
+      .filter((i) => i.rq && i.rq > 0)
+      .map((i) => ({
+        productId: i.id,
+        name: i.n,
+        nameBn: i.n,
+        returnedQty: Number(i.rq) || 0,
+        orderedQty: Number(i.q) || 0,
+        unit: i.u || '',
+        unitPrice: Number(i.p) || 0,
+        returnedAmount: 0,
+      }));
+
+    const order: Order = {
+      orderId: p.o,
+      parentCheckoutId: '',
+      customerId: '',
+      shopId: '',
+      shopName: p.sn || '',
+      shopAddress: p.sa || '',
+      districtId: '',
+      upazilaId: '',
+      unionVillageId: '',
+      neighborhoodId: '',
+      locationId: '',
+      locationLabel: p.ll || '',
+      riderId: '',
+      riderName: p.rn || '',
+      riderPhone: p.rp || '',
+      riderVehicle: '',
+      ignoredByRiderIds: [],
+      items: p.it.map((i) => ({
+        productId: i.id,
+        name: i.n,
+        nameBn: i.n,
+        price: Number(i.p) || 0,
+        discountPercent: Number(i.d) || 0,
+        unit: i.u || '',
+        weightKg: Number(i.w) || 0.5,
+        quantity: Number(i.q) || 1,
+        ...(i.cu ? { customAmount: Number(i.cu) } : {}),
+        ...(i.ml ? { measureLabel: i.ml } : {}),
+        imageUrl: '',
+      })),
+      totalWeightKg: Number(p.tw) || 0,
+      subtotal: Number(p.sb) || 0,
+      ...(p.os !== undefined ? { originalSubtotal: Number(p.os) } : {}),
+      deliveryCharge: Number(p.dc) || 0,
+      riderAllocation: 0,
+      platformFee: Number(p.pf) || 0,
+      statutoryTax: Number(p.tx) || 0,
+      finalAmount: Number(p.fa) || 0,
+      paymentMethod: p.pm || 'cod',
+      paymentStatus: p.ps || 'pending',
+      ...(p.sd
+        ? {
+            shopPaymentStatus: p.sd.s,
+            ...(p.sd.m ? { shopPaymentMethod: p.sd.m } : {}),
+            ...(p.sd.a !== undefined ? { shopPaidAmount: Number(p.sd.a) } : {}),
+          }
+        : {}),
+      ...(returnedItems.length > 0 ? { returnedItems, returnType: p.rawSt === 'Returned' ? 'full' : 'partial' } : {}),
+      ...(p.rs !== undefined ? { returnedSubtotal: Number(p.rs) } : {}),
+      ...(p.rr ? { returnReason: p.rr } : {}),
+      pickedUpAtMs: Number(p.dt) || Date.now(),
+      deliveredAtMs: p.rawSt === 'Delivered' || p.ps === 'collected' ? Number(p.dt) || Date.now() : undefined,
+      status: p.rawSt || 'Picked Up',
+    };
+
+    const contact: OrderPrivateContact | null =
+      p.cn || p.cp || p.ca
+        ? {
+            orderId: p.o,
+            customerId: '',
+            customerName: p.cn || '',
+            customerPhone: p.cp || '',
+            deliveryAddress: p.ca || '',
+            deliveryInstructions: '',
+          }
+        : null;
+
+    const viewer = p.vw === 'rider' || p.vw === 'admin' ? p.vw : 'customer';
+    const includeShopDue = viewer !== 'customer' && Boolean(p.sd);
+    return {
+      order,
+      contact,
+      options: { viewer, includeShopDue },
+      paperWidthMm: p.pw === 58 ? 58 : 80,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function getStandaloneMemoUrl(
+  order: Order,
+  contact: OrderPrivateContact | null | undefined,
+  options: MemoRenderOptions,
+  paperWidthMm: 58 | 80,
+  autoprint = false
+): string {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const d = encodeMemoPayload(order, contact, options, paperWidthMm);
+  return `${origin}/memo?d=${encodeURIComponent(d)}${autoprint ? '&autoprint=1' : ''}`;
+}
+
+export function getServerMemoDownloadUrl(
+  order: Order,
+  contact: OrderPrivateContact | null | undefined,
+  options: MemoRenderOptions,
+  paperWidthMm: 58 | 80
+): string {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const d = encodeMemoPayload(order, contact, options, paperWidthMm);
+  return `${origin}/api/memo-file?d=${encodeURIComponent(d)}&dl=1`;
+}
+
+export function getChromeIntentForUrl(targetUrl: string): string | null {
+  if (typeof navigator === 'undefined') return null;
+  if (!/Android/i.test(navigator.userAgent || '')) return null;
+  try {
+    const parsed = new URL(targetUrl);
+    const scheme = parsed.protocol.replace(':', '') || 'https';
+    return `intent://${parsed.host}${parsed.pathname}${parsed.search}#Intent;scheme=${scheme};package=com.android.chrome;S.browser_fallback_url=${encodeURIComponent(targetUrl)};end`;
+  } catch {
+    return null;
+  }
 }

@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import {
   Bluetooth,
+  Check,
+  Copy,
   Download,
   ExternalLink,
   FileText,
@@ -15,8 +17,10 @@ import {
   downloadMemoPdf,
   downloadMemoPng,
   formatShopPaymentMethod,
-  getChromeOpenIntentUrl,
+  getChromeIntentForUrl,
   getOrderLiveStatusSummary,
+  getServerMemoDownloadUrl,
+  getStandaloneMemoUrl,
   isEmbeddedWebView,
   printThermalReceipt,
   printViaRawBt,
@@ -44,14 +48,38 @@ export const OrderMemoModal: React.FC<OrderMemoModalProps> = ({
   >(null);
   const [includeShopDue, setIncludeShopDue] = useState(false);
   const [hintMessage, setHintMessage] = useState<string | null>(null);
-  const [previewImage, setPreviewImage] = useState<{ title: string; dataUrl: string; kind: 'memo' | 'thermal' } | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [previewImage, setPreviewImage] = useState<{
+    title: string;
+    dataUrl: string;
+    kind: 'memo' | 'thermal';
+  } | null>(null);
 
   const inWebView = useMemo(() => isEmbeddedWebView(), []);
-  const chromeIntentUrl = useMemo(() => (inWebView ? getChromeOpenIntentUrl() : null), [inWebView]);
-
   const canSeeShopDue = (viewer === 'rider' || viewer === 'admin') && Boolean(order.shopPaymentStatus);
   const showShopDueInMemo = canSeeShopDue && includeShopDue;
-  const exportOpts = { viewer, includeShopDue: showShopDueInMemo };
+  const exportOpts = useMemo(
+    () => ({ viewer, includeShopDue: showShopDueInMemo }),
+    [viewer, showShopDueInMemo]
+  );
+
+  // Real HTTPS URLs that bypass Android WebView / AppCreator24 blob & print blocking
+  const standaloneMemoUrl = useMemo(
+    () => getStandaloneMemoUrl(order, contact, exportOpts, paperWidth, false),
+    [order, contact, exportOpts, paperWidth]
+  );
+  const standalonePrintUrl = useMemo(
+    () => getStandaloneMemoUrl(order, contact, exportOpts, paperWidth, true),
+    [order, contact, exportOpts, paperWidth]
+  );
+  const chromePrintHref = useMemo(
+    () => getChromeIntentForUrl(standalonePrintUrl) || standalonePrintUrl,
+    [standalonePrintUrl]
+  );
+  const serverDownloadUrl = useMemo(
+    () => getServerMemoDownloadUrl(order, contact, exportOpts, paperWidth),
+    [order, contact, exportOpts, paperWidth]
+  );
 
   const statusInfo = getOrderLiveStatusSummary(order);
   const statusBadgeClass =
@@ -77,17 +105,36 @@ export const OrderMemoModal: React.FC<OrderMemoModalProps> = ({
           ? await renderThermalReceiptDataUrl(order, contact, paperWidth, exportOpts)
           : await renderMemoPngDataUrl(order, contact, exportOpts);
       setPreviewImage({
-        title:
-          kind === 'thermal'
-            ? `${paperWidth}mm থার্মাল রিসিট (ছবি)`
-            : 'অর্ডার মেমো (ছবি)',
+        title: kind === 'thermal' ? `${paperWidth}mm থার্মাল রিসিট (ছবি)` : 'অর্ডার মেমো (ছবি)',
         dataUrl,
         kind,
       });
     } catch {
-      setHintMessage('ছবি তৈরি করা যায়নি। আবার চেষ্টা করুন।');
+      setHintMessage('ছবি তৈরি করা যায়নি। নিচের "Chrome-এ প্রিন্ট / PDF" অথবা "ফাইল ডাউনলোড" বাটন ব্যবহার করুন।');
     } finally {
       setBusyAction(null);
+    }
+  };
+
+  const handleCopyLink = async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(standaloneMemoUrl);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = standaloneMemoUrl;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setCopiedLink(true);
+      setHintMessage('মেমোর লিংক কপি হয়েছে! Chrome ব্রাউজারে পেস্ট করে ওপেন করলেই সহজে PDF/PNG ডাউনলোড ও প্রিন্ট করতে পারবেন।');
+      window.setTimeout(() => setCopiedLink(false), 3000);
+    } catch {
+      setHintMessage('লিংক কপি করা যায়নি। "ফাইল ডাউনলোড (অ্যাপ)" বাটনটি চাপুন।');
     }
   };
 
@@ -99,7 +146,9 @@ export const OrderMemoModal: React.FC<OrderMemoModalProps> = ({
         const res = await shareMemoFile(order, contact, 'png', exportOpts);
         if (res === 'unsupported') {
           await handleOpenPreview('memo');
-          setHintMessage('অ্যাপ থেকে সরাসরি ডাউনলোড বন্ধ থাকলে নিচের ছবির ওপর চেপে ধরে (Long-press) সেভ করুন।');
+          setHintMessage(
+            'AppCreator24 অ্যাপ সরাসরি PNG/blob ডাউনলোড আটকে রাখে। নিচের "Chrome-এ প্রিন্ট / PDF" বাটন চাপুন অথবা "ফাইল ডাউনলোড (অ্যাপ)" ব্যবহার করুন।'
+          );
         }
         return;
       }
@@ -117,7 +166,7 @@ export const OrderMemoModal: React.FC<OrderMemoModalProps> = ({
         const res = await shareMemoFile(order, contact, 'pdf', exportOpts);
         if (res === 'unsupported') {
           setHintMessage(
-            'এই অ্যাপ থেকে সরাসরি PDF ডাউনলোড ব্লক করা আছে। "ছবি প্রিভিউ" থেকে চেপে ধরে সেভ করুন অথবা "Chrome-এ খুলুন" বাটনে ক্লিক করে PDF ডাউনলোড করুন।'
+            'AppCreator24 অ্যাপ সরাসরি PDF ডাউনলোড আটকে রাখে। "Chrome-এ প্রিন্ট / PDF" বাটন চাপলে সরাসরি এই মেমোটি Chrome-এ খুলে PDF সেভ ও প্রিন্ট করতে পারবেন।'
           );
           await handleOpenPreview('memo');
         }
@@ -135,8 +184,7 @@ export const OrderMemoModal: React.FC<OrderMemoModalProps> = ({
     try {
       const res = await shareMemoFile(order, contact, kind, exportOpts, paperWidth);
       if (res === 'unsupported') {
-        await handleOpenPreview(kind === 'thermal_png' ? 'thermal' : 'memo');
-        setHintMessage('সরাসরি শেয়ার সাপোর্ট না করলে ছবির ওপর চেপে ধরে (Long-press) সেভ করুন।');
+        await handleCopyLink();
       }
     } finally {
       setBusyAction(null);
@@ -149,7 +197,7 @@ export const OrderMemoModal: React.FC<OrderMemoModalProps> = ({
     try {
       await printViaRawBt(order, contact, paperWidth, exportOpts);
       setHintMessage(
-        'RawBT অ্যাপ খোলা হয়েছে। ফোনে RawBT ইনস্টল না থাকলে "থার্মাল ছবি / শেয়ার" ব্যবহার করে যেকোনো ব্লুটুথ প্রিন্টার অ্যাপে প্রিন্ট করুন।'
+        'RawBT প্রিন্টার অ্যাপে রিসিট পাঠানো হয়েছে। RawBT না থাকলে "Chrome-এ প্রিন্ট / PDF" ব্যবহার করুন।'
       );
     } catch {
       await handleOpenPreview('thermal');
@@ -198,16 +246,38 @@ export const OrderMemoModal: React.FC<OrderMemoModalProps> = ({
 
         {/* Live Memo Body */}
         <div className="p-5 overflow-y-auto space-y-4">
-          {inWebView && (
-            <div className="bg-blue-50 border border-blue-200 rounded-lg px-3.5 py-2.5 text-xs text-blue-900 space-y-1">
-              <p className="font-bold">অ্যাপ (AppCreator24 / WebView) থেকে সেভ ও প্রিন্টের সহজ উপায়:</p>
-              <p>
-                অনেক অ্যান্ড্রয়েড অ্যাপ সরাসরি ফাইল ডাউনলোড বা প্রিন্ট আটকে রাখে। তাই নিচে থেকে{' '}
-                <strong>শেয়ার/সেভ</strong>, <strong>ছবি প্রিভিউ (চেপে ধরে সেভ)</strong>,{' '}
-                <strong>RawBT প্রিন্ট</strong> অথবা <strong>Chrome-এ খুলুন</strong> ব্যবহার করুন।
-              </p>
+          {/* Always-visible direct app-safe download/print bar (solves AppCreator24 WebView blocking reliably) */}
+          <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 space-y-2">
+            <p className="text-xs font-bold text-blue-950">
+              অ্যাপ (AppCreator24) থেকে ডাউনলোড বা প্রিন্ট করতে নিচের বাটন ব্যবহার করুন:
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href={chromePrintHref}
+                target={chromePrintHref.startsWith('http') ? '_blank' : undefined}
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold bg-blue-700 text-white rounded-lg hover:bg-blue-800"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Chrome-এ মেমো খুলুন (PDF / প্রিন্ট)
+              </a>
+              <a
+                href={serverDownloadUrl}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-white border border-blue-300 text-blue-900 rounded-lg hover:bg-blue-100"
+              >
+                <Download className="w-3.5 h-3.5" />
+                ফাইল ডাউনলোড (অ্যাপ)
+              </a>
+              <button
+                type="button"
+                onClick={() => void handleCopyLink()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-white border border-slate-300 text-slate-800 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedLink ? 'কপি হয়েছে' : 'লিংক কপি'}
+              </button>
             </div>
-          )}
+          </div>
 
           {hintMessage && (
             <div className="bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2 text-xs text-amber-900 flex items-start justify-between gap-2">
@@ -378,7 +448,7 @@ export const OrderMemoModal: React.FC<OrderMemoModalProps> = ({
             </div>
           )}
 
-          {/* Inline Image Preview (Long-press to Save — works inside 100% of Android WebViews) */}
+          {/* Inline Image Preview */}
           {previewImage && (
             <div className="border-2 border-slate-300 rounded-xl p-3 bg-slate-100 space-y-2">
               <div className="flex items-center justify-between gap-2">
@@ -391,9 +461,6 @@ export const OrderMemoModal: React.FC<OrderMemoModalProps> = ({
                   বন্ধ করুন
                 </button>
               </div>
-              <p className="text-[11px] text-slate-600">
-                ফোনে সেভ করতে ছবির ওপর ২ সেকেন্ড চেপে ধরুন (Long-press → Download/Save image) অথবা নিচে শেয়ার করুন।
-              </p>
               <div className="bg-white rounded-lg p-2 border border-slate-200 overflow-auto max-h-96 flex justify-center">
                 <img
                   src={previewImage.dataUrl}
@@ -409,7 +476,7 @@ export const OrderMemoModal: React.FC<OrderMemoModalProps> = ({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 cursor-pointer disabled:opacity-60"
                 >
                   <Share2 className="w-3.5 h-3.5" />
-                  শেয়ার / প্রিন্টার অ্যাপে পাঠান
+                  শেয়ার / প্রিন্টার অ্যাপ
                 </button>
                 {previewImage.kind === 'thermal' && (
                   <button
@@ -427,107 +494,85 @@ export const OrderMemoModal: React.FC<OrderMemoModalProps> = ({
           )}
         </div>
 
-        {/* Actions Bar: PDF, PNG, Share, Preview, Thermal Printer, RawBT, Chrome */}
-        <div className="border-t border-slate-200 bg-slate-50 px-4 py-3.5 space-y-2.5 shrink-0">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void handlePdf()}
-                disabled={busyAction !== null}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 cursor-pointer disabled:opacity-60"
-              >
-                <Download className="w-3.5 h-3.5" />
-                {busyAction === 'pdf' ? 'তৈরি হচ্ছে...' : 'PDF ডাউনলোড'}
-              </button>
-              <button
-                type="button"
-                onClick={() => void handlePng()}
-                disabled={busyAction !== null}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-slate-800 text-white rounded-lg hover:bg-slate-900 cursor-pointer disabled:opacity-60"
-              >
-                <ImageIcon className="w-3.5 h-3.5" />
-                {busyAction === 'png' ? 'তৈরি হচ্ছে...' : 'PNG ডাউনলোড'}
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleOpenPreview('memo')}
-                disabled={busyAction !== null}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border border-slate-300 bg-white text-slate-800 rounded-lg hover:bg-slate-100 cursor-pointer disabled:opacity-60"
-              >
-                <ImageIcon className="w-3.5 h-3.5" />
-                {busyAction === 'preview_memo' ? 'তৈরি হচ্ছে...' : 'ছবি প্রিভিউ'}
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleShare('pdf')}
-                disabled={busyAction !== null}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border border-emerald-300 bg-emerald-50 text-emerald-800 rounded-lg hover:bg-emerald-100 cursor-pointer disabled:opacity-60"
-              >
-                <Share2 className="w-3.5 h-3.5" />
-                {busyAction === 'share_pdf' ? 'অপেক্ষা...' : 'শেয়ার'}
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              <select
-                value={paperWidth}
-                onChange={(e) => setPaperWidth(Number(e.target.value) === 58 ? 58 : 80)}
-                aria-label="Thermal paper width"
-                className="px-2 py-2 text-xs font-mono border border-slate-300 rounded-lg bg-white text-slate-800"
-              >
-                <option value={58}>58mm</option>
-                <option value={80}>80mm</option>
-              </select>
-              <button
-                type="button"
-                onClick={() => {
-                  if (inWebView) {
-                    void handleRawBtPrint();
-                    return;
-                  }
-                  printThermalReceipt(order, contact, paperWidth, exportOpts);
-                }}
-                disabled={busyAction !== null}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border border-slate-300 bg-white text-slate-900 rounded-lg hover:bg-slate-100 cursor-pointer disabled:opacity-60"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                {inWebView ? 'RawBT প্রিন্ট' : 'থার্মাল প্রিন্ট'}
-              </button>
-              {!inWebView && (
-                <button
-                  type="button"
-                  onClick={() => void handleRawBtPrint()}
-                  disabled={busyAction !== null}
-                  title="অ্যান্ড্রয়েড ব্লুটুথ থার্মাল প্রিন্ট (RawBT)"
-                  className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-semibold border border-blue-200 bg-blue-50 text-blue-800 rounded-lg hover:bg-blue-100 cursor-pointer disabled:opacity-60"
-                >
-                  <Bluetooth className="w-3.5 h-3.5" />
-                  RawBT
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => void handleOpenPreview('thermal')}
-                disabled={busyAction !== null}
-                className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium border border-slate-300 bg-white text-slate-700 rounded-lg hover:bg-slate-100 cursor-pointer disabled:opacity-60"
-              >
-                {busyAction === 'preview_thermal' ? '...' : 'রিসিট ছবি'}
-              </button>
-            </div>
+        {/* Actions Bar: Website direct download/print + Thermal/RawBT */}
+        <div className="border-t border-slate-200 bg-slate-50 px-4 py-3.5 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handlePdf()}
+              disabled={busyAction !== null}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 cursor-pointer disabled:opacity-60"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {busyAction === 'pdf' ? 'তৈরি হচ্ছে...' : 'PDF ডাউনলোড'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handlePng()}
+              disabled={busyAction !== null}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-slate-800 text-white rounded-lg hover:bg-slate-900 cursor-pointer disabled:opacity-60"
+            >
+              <ImageIcon className="w-3.5 h-3.5" />
+              {busyAction === 'png' ? 'তৈরি হচ্ছে...' : 'PNG ডাউনলোড'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleOpenPreview('memo')}
+              disabled={busyAction !== null}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border border-slate-300 bg-white text-slate-800 rounded-lg hover:bg-slate-100 cursor-pointer disabled:opacity-60"
+            >
+              <ImageIcon className="w-3.5 h-3.5" />
+              {busyAction === 'preview_memo' ? '...' : 'ছবি প্রিভিউ'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleShare('pdf')}
+              disabled={busyAction !== null}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border border-emerald-300 bg-emerald-50 text-emerald-800 rounded-lg hover:bg-emerald-100 cursor-pointer disabled:opacity-60"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              {busyAction === 'share_pdf' ? '...' : 'শেয়ার'}
+            </button>
           </div>
 
-          {chromeIntentUrl && (
-            <div className="flex items-center justify-end">
-              <a
-                href={chromeIntentUrl}
-                className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-700 hover:text-blue-900 underline"
-              >
-                <ExternalLink className="w-3 h-3" />
-                Chrome ব্রাউজারে খুলে সরাসরি প্রিন্ট / PDF ডাউনলোড করুন
-              </a>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <select
+              value={paperWidth}
+              onChange={(e) => setPaperWidth(Number(e.target.value) === 58 ? 58 : 80)}
+              aria-label="Thermal paper width"
+              className="px-2 py-2 text-xs font-mono border border-slate-300 rounded-lg bg-white text-slate-800"
+            >
+              <option value={58}>58mm</option>
+              <option value={80}>80mm</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => printThermalReceipt(order, contact, paperWidth, exportOpts)}
+              disabled={busyAction !== null}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border border-slate-300 bg-white text-slate-900 rounded-lg hover:bg-slate-100 cursor-pointer disabled:opacity-60"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              থার্মাল প্রিন্ট
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleRawBtPrint()}
+              disabled={busyAction !== null}
+              title="অ্যান্ড্রয়েড ব্লুটুথ থার্মাল প্রিন্ট (RawBT)"
+              className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-semibold border border-blue-200 bg-blue-50 text-blue-800 rounded-lg hover:bg-blue-100 cursor-pointer disabled:opacity-60"
+            >
+              <Bluetooth className="w-3.5 h-3.5" />
+              RawBT
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleOpenPreview('thermal')}
+              disabled={busyAction !== null}
+              className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium border border-slate-300 bg-white text-slate-700 rounded-lg hover:bg-slate-100 cursor-pointer disabled:opacity-60"
+            >
+              {busyAction === 'preview_thermal' ? '...' : 'রিসিট ছবি'}
+            </button>
+          </div>
         </div>
       </div>
     </div>

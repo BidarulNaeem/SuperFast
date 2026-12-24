@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import memoFileHandler from './api/memo-file.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -98,6 +99,10 @@ function calculateDeliveryPricing(
 
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'superfast-api', locationMode: 'manual-hierarchical' });
+});
+
+app.get('/api/memo-file', (req, res) => {
+  memoFileHandler(req, res);
 });
 
 // Weight-based return fee calculator (authoritative server-side logic)
