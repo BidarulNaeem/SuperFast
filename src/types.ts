@@ -124,6 +124,15 @@ export interface HeroSlide {
   updatedAt?: unknown;
 }
 
+export interface PortalBranding {
+  brandingId: string; // 'global'
+  customerLogoUrl?: string;
+  riderLogoUrl?: string;
+  adminLogoUrl?: string;
+  showBrandText?: boolean;
+  updatedAt?: unknown;
+}
+
 export interface Shop {
   shopId: string;
   managedByAdminId: string;

@@ -33,6 +33,7 @@ import {
   MapPin,
   MessageSquare,
   Package,
+  Palette,
   Receipt,
   RefreshCw,
   RotateCcw,
@@ -56,6 +57,7 @@ import {
   LocationNode,
   Order,
   PlatformSettings,
+  PortalBranding,
   Product,
   ReturnRequest,
   RiderReport,
@@ -80,6 +82,7 @@ import { OrderCountdown } from '../OrderCountdown';
 import { LocationManagementSection } from './LocationManagementSection';
 import { CatalogManagementSection } from './CatalogManagementSection';
 import { HeroBannerManagementSection } from './HeroBannerManagementSection';
+import { PortalBrandingSection } from './PortalBrandingSection';
 import { EmailPasswordSignInCard } from '../auth/EmailPasswordSignInCard';
 
 type AdminSection =
@@ -89,6 +92,7 @@ type AdminSection =
   | 'products'
   | 'categories'
   | 'banners'
+  | 'branding'
   | 'riders'
   | 'reports'
   | 'customers'
@@ -105,6 +109,8 @@ interface AdminPortalProps {
   shops: Shop[];
   products: Product[];
   settings: PlatformSettings;
+  branding: PortalBranding;
+  onBrandingUpdated: (next: PortalBranding) => void;
 }
 
 const ACTIVE_ORDER_STATUSES = [
@@ -120,6 +126,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   shops,
   products,
   settings,
+  branding,
+  onBrandingUpdated,
 }) => {
   const { user, isSuperAdmin, changeAccountPassword } = useAuth();
   const { notify } = useToast();
@@ -144,6 +152,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [tabRefreshing, setTabRefreshing] = useState(false);
   const loadedCollectionsRef = useRef<Set<string>>(new Set());
+  const onBrandingUpdatedRef = useRef(onBrandingUpdated);
+  onBrandingUpdatedRef.current = onBrandingUpdated;
   const [initializing, setInitializing] = useState(false);
   const [monitorOrder, setMonitorOrder] = useState<Order | null>(null);
   const [selectedCustomer, setSelectedCustomer] = useState<UserProfile | null>(null);
@@ -337,6 +347,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           setHeroSlides(list);
           break;
         }
+        case 'portalBranding': {
+          const s = await getDoc(doc(db, 'portalBranding', 'global'));
+          if (s.exists()) {
+            const data = s.data() as Partial<PortalBranding>;
+            onBrandingUpdatedRef.current({
+              brandingId: 'global',
+              customerLogoUrl: data.customerLogoUrl || '',
+              riderLogoUrl: data.riderLogoUrl || '',
+              adminLogoUrl: data.adminLogoUrl || '',
+              showBrandText: data.showBrandText !== false,
+            });
+          }
+          break;
+        }
         case 'riders': {
           const s = await getDocs(query(collection(db, 'deliveryPersonnel'), limit(60)));
           setRiders(s.docs.map((d) => d.data() as DeliveryPersonnel));
@@ -395,6 +419,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         return ['categories'];
       case 'banners':
         return ['heroSlides', 'categories', 'shops'];
+      case 'branding':
+        return ['portalBranding'];
       case 'shops':
         return ['shops', 'locations', 'categories'];
       case 'products':
@@ -860,6 +886,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     { id: 'products', label: 'Products', icon: <Package className="w-4 h-4" /> },
     { id: 'categories', label: 'Categories', icon: <Tag className="w-4 h-4" /> },
     { id: 'banners', label: 'Banners / Slider', icon: <ImageIcon className="w-4 h-4" /> },
+    { id: 'branding', label: 'Header Logos', icon: <Palette className="w-4 h-4" /> },
     { id: 'riders', label: 'Delivery Riders', icon: <Truck className="w-4 h-4" /> },
     {
       id: 'reports',
@@ -1015,6 +1042,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             slides={heroSlides}
             categories={adminCategories}
             shops={adminShops}
+            onAudit={recordAudit}
+          />
+        )}
+
+        {section === 'branding' && (
+          <PortalBrandingSection
+            branding={branding}
+            onBrandingUpdated={onBrandingUpdated}
             onAudit={recordAudit}
           />
         )}

@@ -96,6 +96,20 @@
       },
       "required": ["slideId", "title", "description", "buttonLabel", "targetCategory", "imageUrl", "sortOrder", "isActive"]
     },
+    "PortalBranding": {
+      "title": "PortalBranding",
+      "description": "Global document holding admin-uploaded header logo images for Customer, Rider, and Admin portals.",
+      "type": "object",
+      "properties": {
+        "brandingId": { "type": "string", "enum": ["global"] },
+        "customerLogoUrl": { "type": "string", "maxLength": 300000 },
+        "riderLogoUrl": { "type": "string", "maxLength": 300000 },
+        "adminLogoUrl": { "type": "string", "maxLength": 300000 },
+        "showBrandText": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["brandingId"]
+    },
     "Shop": {
       "title": "Shop",
       "description": "Centrally Admin-managed storefront assigned to an exact leaf Neighborhood/Mohalla location.",
@@ -329,6 +343,7 @@
     "/locations/{locationId}": { "schema": { "$ref": "#/entities/LocationNode" }, "description": "Unified 6-level hierarchical manual locations." },
     "/categories/{categoryId}": { "schema": { "$ref": "#/entities/Category" }, "description": "Admin-managed product/shop categories." },
     "/heroSlides/{slideId}": { "schema": { "$ref": "#/entities/HeroSlide" }, "description": "Admin-managed customer portal hero slider banners." },
+    "/portalBranding/{brandingId}": { "schema": { "$ref": "#/entities/PortalBranding" }, "description": "Global header logo images for Customer, Rider, and Admin portals." },
     "/shops/{shopId}": { "schema": { "$ref": "#/entities/Shop" }, "description": "Admin-managed local shops assigned to manual locations (Bengali name, owner name, phone, uploaded photo)." },
     "/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Admin-managed product catalog with uploaded photo support." },
     "/shopReviews/{reviewId}": { "schema": "ShopReview", "description": "Customer ratings (1-5 stars) and comments for shops." },

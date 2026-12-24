@@ -19,6 +19,7 @@ import {
   HeroSlide,
   LocationNode,
   PlatformSettings,
+  PortalBranding,
   PortalView,
   Product,
   PublicRiderDispatch,
@@ -62,6 +63,7 @@ const STORAGE_LOCATION_KEY = 'superfast_selected_location_chain';
 const STORAGE_CATALOG_META_KEY = 'superfast_catalog_meta_v1';
 const STORAGE_CATALOG_ITEMS_KEY = 'superfast_catalog_items_v1';
 const STORAGE_HERO_SLIDES_KEY = 'superfast_hero_slides_v1';
+const STORAGE_BRANDING_KEY = 'superfast_portal_branding_v1';
 const STORAGE_CATALOG_TS_KEY = 'superfast_catalog_fetched_at_v1';
 const CATALOG_CACHE_TTL_MS = 30 * 60 * 1000;
 const MAX_ITEMS_CACHE_BYTES = 1_800_000;
@@ -170,6 +172,31 @@ function writeCachedHeroSlides(slides: HeroSlide[]): void {
   }
 }
 
+function readCachedBranding(): PortalBranding {
+  try {
+    const raw = localStorage.getItem(STORAGE_BRANDING_KEY);
+    if (!raw) return { brandingId: 'global', showBrandText: true };
+    const parsed = JSON.parse(raw) as Partial<PortalBranding>;
+    return {
+      brandingId: 'global',
+      customerLogoUrl: typeof parsed.customerLogoUrl === 'string' ? parsed.customerLogoUrl : '',
+      riderLogoUrl: typeof parsed.riderLogoUrl === 'string' ? parsed.riderLogoUrl : '',
+      adminLogoUrl: typeof parsed.adminLogoUrl === 'string' ? parsed.adminLogoUrl : '',
+      showBrandText: parsed.showBrandText !== false,
+    };
+  } catch {
+    return { brandingId: 'global', showBrandText: true };
+  }
+}
+
+function writeCachedBranding(branding: PortalBranding): void {
+  try {
+    localStorage.setItem(STORAGE_BRANDING_KEY, JSON.stringify(branding));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 function isValidChainShape(raw: unknown): raw is SelectedLocationChain {
   if (!raw || typeof raw !== 'object') return false;
   const c = raw as Partial<SelectedLocationChain>;
@@ -241,6 +268,7 @@ function SuperFastShell() {
   const [shops, setShops] = useState<Shop[]>(() => cachedItems?.shops ?? []);
   const [products, setProducts] = useState<Product[]>(() => cachedItems?.products ?? []);
   const [heroSlides, setHeroSlides] = useState<HeroSlide[]>(() => readCachedHeroSlides());
+  const [portalBranding, setPortalBranding] = useState<PortalBranding>(() => readCachedBranding());
   const [publicRiders, setPublicRiders] = useState<PublicRiderDispatch[]>(
     () => cachedMeta?.publicRiders ?? []
   );
@@ -278,8 +306,9 @@ function SuperFastShell() {
           limit(60)
         )
       ),
+      getDoc(doc(db, 'portalBranding', 'global')).catch(() => null),
     ])
-      .then(([locSnap, catSnap, settingsSnap, riderSnap]) => {
+      .then(([locSnap, catSnap, settingsSnap, riderSnap, brandingSnap]) => {
         if (isCancelled()) return;
         const nextLocations = locSnap.docs.map((d) => d.data() as LocationNode);
         const nextCategories = catSnap.docs.map((d) => d.data() as Category);
@@ -291,6 +320,18 @@ function SuperFastShell() {
         setCategories(nextCategories);
         setPublicRiders(nextRiders);
         if (nextSettings) setSettings(nextSettings);
+        if (brandingSnap && brandingSnap.exists()) {
+          const data = brandingSnap.data() as Partial<PortalBranding>;
+          const nextBranding: PortalBranding = {
+            brandingId: 'global',
+            customerLogoUrl: data.customerLogoUrl || '',
+            riderLogoUrl: data.riderLogoUrl || '',
+            adminLogoUrl: data.adminLogoUrl || '',
+            showBrandText: data.showBrandText !== false,
+          };
+          setPortalBranding(nextBranding);
+          writeCachedBranding(nextBranding);
+        }
         writeCachedMeta({
           locations: nextLocations,
           categories: nextCategories,
@@ -558,11 +599,23 @@ function SuperFastShell() {
   );
 
   const cartCount = cart.length;
+  const activeHeaderLogoUrl =
+    portal === 'rider'
+      ? portalBranding.riderLogoUrl
+      : portal === 'admin'
+        ? portalBranding.adminLogoUrl
+        : portalBranding.customerLogoUrl;
+  const headerThemeClass =
+    portal === 'rider'
+      ? 'bg-red-50/75 border-red-200'
+      : portal === 'admin'
+        ? 'bg-blue-50/75 border-blue-200'
+        : 'bg-white/95 border-emerald-200/80';
 
   return (
-    <div className="min-h-screen flex flex-col bg-white text-slate-900">
-      {/* Dedicated Route Header (/ = Customer | /rider = Delivery | /admin = Admin) */}
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-slate-200">
+    <div data-portal={portal} className="min-h-screen flex flex-col bg-white text-slate-900">
+      {/* Dedicated Route Header (/ = Customer Green | /rider = Delivery Red | /admin = Admin Blue) */}
+      <header className={`sticky top-0 z-40 backdrop-blur border-b transition-colors ${headerThemeClass}`}>
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -571,10 +624,13 @@ function SuperFastShell() {
               className="cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 rounded-md"
               aria-label="SuperFast Home"
             >
-              <SuperFastLogo />
+              <SuperFastLogo
+                logoUrl={activeHeaderLogoUrl}
+                showText={portalBranding.showBrandText !== false}
+              />
             </button>
             {portal !== 'customer' && (
-              <span className="px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold whitespace-nowrap shrink-0">
+              <span className="px-2.5 py-1 rounded-md bg-emerald-100/80 border border-emerald-200 text-emerald-800 text-xs font-semibold whitespace-nowrap shrink-0">
                 {portal === 'rider' ? t.riderPortal : t.adminPortal}
               </span>
             )}
@@ -704,6 +760,11 @@ function SuperFastShell() {
                 shops={shops}
                 products={products}
                 settings={settings}
+                branding={portalBranding}
+                onBrandingUpdated={(next) => {
+                  setPortalBranding(next);
+                  writeCachedBranding(next);
+                }}
               />
             </PortalAuthScope>
           )}

@@ -217,3 +217,64 @@ export async function compressCatalogImage(
 export async function compressVariantImage(file: File): Promise<string> {
   return compressCatalogImage(file, { maxDim: 640, maxLength: 165_000 });
 }
+
+/**
+ * Compresses a header logo image (max 360px, <= 120 KB) preserving PNG/WebP transparency when possible.
+ * Ensures all 3 portal logos fit safely inside one Firestore document.
+ */
+export async function compressLogoImage(file: File): Promise<string> {
+  if (!ALLOWED_IMAGE_MIME_TYPES.includes(file.type as (typeof ALLOWED_IMAGE_MIME_TYPES)[number])) {
+    throw new Error('শুধুমাত্র JPG, PNG অথবা WebP ছবি আপলোড করুন।');
+  }
+  if (file.size <= 0 || file.size > MAX_RAW_IMAGE_BYTES) {
+    throw new Error('ছবির সাইজ সর্বোচ্চ ৫ MB হতে পারে।');
+  }
+
+  const maxDim = 360;
+  const maxLength = 120_000;
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('নির্বাচিত ছবিটি পড়া যায়নি।'));
+      el.src = objectUrl;
+    });
+
+    const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+    const targetW = Math.max(1, Math.round(img.width * scale));
+    const targetH = Math.max(1, Math.round(img.height * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Image processing is unavailable in this browser.');
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+
+    // Keep transparent PNG/WebP if small enough for crisp logo edges
+    if (file.type === 'image/png' || file.type === 'image/webp') {
+      const webpUrl = canvas.toDataURL('image/webp', 0.88);
+      if (webpUrl.startsWith('data:image/webp') && webpUrl.length <= maxLength) {
+        return webpUrl;
+      }
+      const pngUrl = canvas.toDataURL('image/png');
+      if (pngUrl.length <= maxLength) {
+        return pngUrl;
+      }
+    }
+
+    let quality = 0.86;
+    let dataUrl = canvas.toDataURL('image/jpeg', quality);
+    while (dataUrl.length > maxLength && quality > 0.45) {
+      quality -= 0.08;
+      dataUrl = canvas.toDataURL('image/jpeg', quality);
+    }
+    if (dataUrl.length > maxLength) {
+      throw new Error('লোগো ছবিটি অনেক বড়। ছোট বা সাধারণ ছবি নির্বাচন করুন।');
+    }
+    return dataUrl;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
