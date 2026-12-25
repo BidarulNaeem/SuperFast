@@ -72,7 +72,7 @@ import {
 import { formatBDT } from '../../lib/i18n';
 import { formatCustomerContact, isSyntheticPhoneEmail } from '../../lib/photos';
 import { adminDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
-import { queueBufferedWrite, registerPortalDb } from '../../lib/syncQueue';
+import { idbGet, idbSet } from '../../lib/catalogCache';
 import {
   BOGURA_MATIDALI_DRAFT_LOCATIONS,
   DEFAULT_CATEGORIES_TEMPLATE,
@@ -364,11 +364,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   }, [settings]);
 
   // Keep only 1 lightweight live listener for active orders; load every other collection on-demand per tab
-  // to cut Admin Firestore read usage by ~85-90%.
+  // with a 30-minute IndexedDB cache to cut Admin Firestore read usage by ~90%.
   useEffect(() => {
     if (!isSuperAdmin) return;
     const unsub = onSnapshot(
-      query(collection(db, 'orders'), limit(35)),
+      query(collection(db, 'orders'), limit(25)),
       (s) => {
         const list = s.docs.map((d) => d.data() as Order);
         list.sort((a, b) => b.orderId.localeCompare(a.orderId));
@@ -383,92 +383,131 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     if (!isSuperAdmin) return;
     if (!force && loadedCollectionsRef.current.has(key)) return;
     loadedCollectionsRef.current.add(key);
+
+    const ADMIN_CACHE_TTL_MS = 30 * 60 * 1000;
+    const cacheKey = `admin_col_${key}_v1`;
+
+    const applyData = (k: string, data: unknown) => {
+      switch (k) {
+        case 'locations': setAdminLocations(data as LocationNode[]); break;
+        case 'categories': setAdminCategories(data as Category[]); break;
+        case 'shops': setAdminShops(data as Shop[]); break;
+        case 'products': setAdminProducts(data as Product[]); break;
+        case 'heroSlides': setHeroSlides(data as HeroSlide[]); break;
+        case 'portalBranding':
+          if (data && typeof data === 'object') {
+            onBrandingUpdatedRef.current(data as PortalBranding);
+          }
+          break;
+        case 'riders': setRiders(data as DeliveryPersonnel[]); break;
+        case 'customers': setCustomers(data as UserProfile[]); break;
+        case 'returns': setReturns(data as ReturnRequest[]); break;
+        case 'transactions': setTransactions(data as TransactionLedger[]); break;
+        case 'riderReviews': setRiderReviews(data as RiderReview[]); break;
+        case 'riderReports': setRiderReports(data as RiderReport[]); break;
+        case 'auditLogs': setAuditLogs(data as AuditLog[]); break;
+      }
+    };
+
+    if (!force) {
+      const cached = await idbGet<{ ts: number; data: unknown }>(cacheKey);
+      if (cached && Date.now() - Number(cached.ts || 0) < ADMIN_CACHE_TTL_MS) {
+        applyData(key, cached.data);
+        return;
+      }
+    }
+
     try {
+      let data: unknown = null;
       switch (key) {
         case 'locations': {
-          const s = await getDocs(query(collection(db, 'locations'), limit(150)));
-          setAdminLocations(s.docs.map((d) => d.data() as LocationNode));
+          const s = await getDocs(query(collection(db, 'locations'), limit(100)));
+          data = s.docs.map((d) => d.data() as LocationNode);
           break;
         }
         case 'categories': {
-          const s = await getDocs(query(collection(db, 'categories'), limit(60)));
-          setAdminCategories(s.docs.map((d) => d.data() as Category));
+          const s = await getDocs(query(collection(db, 'categories'), limit(50)));
+          data = s.docs.map((d) => d.data() as Category);
           break;
         }
         case 'shops': {
-          const s = await getDocs(query(collection(db, 'shops'), limit(100)));
-          setAdminShops(s.docs.map((d) => d.data() as Shop));
+          const s = await getDocs(query(collection(db, 'shops'), limit(80)));
+          data = s.docs.map((d) => d.data() as Shop);
           break;
         }
         case 'products': {
-          const s = await getDocs(query(collection(db, 'products'), limit(250)));
-          setAdminProducts(s.docs.map((d) => d.data() as Product));
+          const s = await getDocs(query(collection(db, 'products'), limit(150)));
+          data = s.docs.map((d) => d.data() as Product);
           break;
         }
         case 'heroSlides': {
-          const s = await getDocs(query(collection(db, 'heroSlides'), limit(25)));
+          const s = await getDocs(query(collection(db, 'heroSlides'), limit(20)));
           const list = s.docs.map((d) => d.data() as HeroSlide);
           list.sort(
             (a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0) || a.slideId.localeCompare(b.slideId)
           );
-          setHeroSlides(list);
+          data = list;
           break;
         }
         case 'portalBranding': {
           const s = await getDoc(doc(db, 'portalBranding', 'global'));
           if (s.exists()) {
-            const data = s.data() as Partial<PortalBranding>;
-            onBrandingUpdatedRef.current({
+            const raw = s.data() as Partial<PortalBranding>;
+            data = {
               brandingId: 'global',
-              customerLogoUrl: data.customerLogoUrl || '',
-              riderLogoUrl: data.riderLogoUrl || '',
-              adminLogoUrl: data.adminLogoUrl || '',
-              showBrandText: data.showBrandText !== false,
-            });
+              customerLogoUrl: raw.customerLogoUrl || '',
+              riderLogoUrl: raw.riderLogoUrl || '',
+              adminLogoUrl: raw.adminLogoUrl || '',
+              showBrandText: raw.showBrandText !== false,
+            };
           }
           break;
         }
         case 'riders': {
-          const s = await getDocs(query(collection(db, 'deliveryPersonnel'), limit(60)));
-          setRiders(s.docs.map((d) => d.data() as DeliveryPersonnel));
+          const s = await getDocs(query(collection(db, 'deliveryPersonnel'), limit(50)));
+          data = s.docs.map((d) => d.data() as DeliveryPersonnel);
           break;
         }
         case 'customers': {
-          const s = await getDocs(query(collection(db, 'users'), limit(80)));
-          setCustomers(s.docs.map((d) => d.data() as UserProfile));
+          const s = await getDocs(query(collection(db, 'users'), limit(50)));
+          data = s.docs.map((d) => d.data() as UserProfile);
           break;
         }
         case 'returns': {
-          const s = await getDocs(query(collection(db, 'returns'), limit(40)));
-          setReturns(s.docs.map((d) => d.data() as ReturnRequest));
+          const s = await getDocs(query(collection(db, 'returns'), limit(30)));
+          data = s.docs.map((d) => d.data() as ReturnRequest);
           break;
         }
         case 'transactions': {
-          const s = await getDocs(query(collection(db, 'transactions'), limit(60)));
-          setTransactions(s.docs.map((d) => d.data() as TransactionLedger));
+          const s = await getDocs(query(collection(db, 'transactions'), limit(40)));
+          data = s.docs.map((d) => d.data() as TransactionLedger);
           break;
         }
         case 'riderReviews': {
-          const s = await getDocs(query(collection(db, 'riderReviews'), limit(60)));
+          const s = await getDocs(query(collection(db, 'riderReviews'), limit(40)));
           const list = s.docs.map((d) => d.data() as RiderReview);
           list.sort((a, b) => b.reviewId.localeCompare(a.reviewId));
-          setRiderReviews(list);
+          data = list;
           break;
         }
         case 'riderReports': {
-          const s = await getDocs(query(collection(db, 'riderReports'), limit(60)));
+          const s = await getDocs(query(collection(db, 'riderReports'), limit(40)));
           const list = s.docs.map((d) => d.data() as RiderReport);
           list.sort((a, b) => b.reportId.localeCompare(a.reportId));
-          setRiderReports(list);
+          data = list;
           break;
         }
         case 'auditLogs': {
-          const s = await getDocs(query(collection(db, 'auditLogs'), limit(40)));
+          const s = await getDocs(query(collection(db, 'auditLogs'), limit(30)));
           const list = s.docs.map((d) => d.data() as AuditLog);
           list.sort((a, b) => b.logId.localeCompare(a.logId));
-          setAuditLogs(list);
+          data = list;
           break;
         }
+      }
+      if (data !== null) {
+        applyData(key, data);
+        void idbSet(cacheKey, { ts: Date.now(), data });
       }
     } catch (err) {
       loadedCollectionsRef.current.delete(key);
@@ -596,26 +635,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   const recordAudit = async (action: string, targetPath: string, details: string) => {
     if (!user) return;
-    registerPortalDb('admin', db);
     const logId = `LOG-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-    queueBufferedWrite({
-      portal: 'admin',
-      db,
-      path: `auditLogs/${logId}`,
-      mode: 'set',
-      payload: {
+    try {
+      await setDoc(doc(db, 'auditLogs', logId), {
         logId,
         actorId: user.uid,
         actorEmail: user.email || '',
         action: action.slice(0, 120),
         targetPath: targetPath.slice(0, 200),
         details: details.slice(0, 400),
-      },
-      includeCreatedAt: true,
-    });
-    // Skip immediate forced re-reads for high-frequency toggle audits that flush after 10 seconds
-    const isQueuedToggle = action.startsWith('toggle_') || action === 'hero_slide_visibility' || action === 'hero_slide_reorder' || action === 'activate_location' || action === 'deactivate_location' || action === 'update_pricing';
-    if (isQueuedToggle) return;
+        createdAt: serverTimestamp(),
+      });
+    } catch (err) {
+      console.warn('Audit log write failed:', err);
+    }
     // Refresh only the single mutated collection so Admin UI stays fresh without full 12-listener reload
     if (targetPath.startsWith('products')) void fetchCollection('products', true);
     else if (targetPath.startsWith('shops')) void fetchCollection('shops', true);
@@ -768,24 +801,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanTimeout = Math.max(1, Math.min(120, Number(draftSettings.orderTimeoutMinutes) || 10));
-    queueBufferedWrite({
-      portal: 'admin',
-      db,
-      path: 'platformSettings/global',
-      mode: 'set',
-      payload: {
+    try {
+      await setDoc(doc(db, 'platformSettings', 'global'), {
         ...draftSettings,
         orderTimeoutMinutes: cleanTimeout,
         settingsId: 'global',
-      },
-      includeUpdatedAt: true,
-    });
-    await recordAudit(
-      'update_pricing',
-      'platformSettings/global',
-      `Tax=${draftSettings.statutoryTaxPercent}%, timeout=${cleanTimeout}m`
-    );
-    notify('সেটিংস ফোনের স্টোরেজে জমা হয়েছে — ১০ সেকেন্ডের মধ্যে ফায়ারবেসে সিঙ্ক হবে।', 'success');
+        updatedAt: serverTimestamp(),
+      });
+      await recordAudit(
+        'update_pricing',
+        'platformSettings/global',
+        `Tax=${draftSettings.statutoryTaxPercent}%, timeout=${cleanTimeout}m`
+      );
+      notify('সেটিংস সাথে সাথেই সংরক্ষণ হয়েছে।', 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'platformSettings/global');
+    }
   };
 
   const handleToggleRiderLocation = async (r: DeliveryPersonnel, locationId: string) => {

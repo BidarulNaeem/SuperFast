@@ -699,14 +699,22 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     };
   }, [authReady, user]);
 
-  // Fetch isolated OTP strictly for the owning customer's orders
+  // Fetch isolated OTP strictly for active undelivered/unreturned orders
   useEffect(() => {
     if (!authReady || !user || orders.length === 0) return;
+    const OTP_ACTIVE_STATUSES = [
+      'Pending',
+      'Confirmed',
+      'Accepted',
+      'Shopping / Preparing',
+      'Picked Up',
+      'On The Way',
+    ];
     let active = true;
     const loadOtps = async () => {
       const map: Record<string, string> = {};
       for (const ord of orders) {
-        if (ord.status === 'Delivered' || ord.status === 'Cancelled' || orderOtps[ord.orderId]) continue;
+        if (!OTP_ACTIVE_STATUSES.includes(ord.status) || orderOtps[ord.orderId]) continue;
         try {
           const snap = await getDoc(doc(db, 'orders', ord.orderId, 'security', 'otp'));
           if (snap.exists()) {
@@ -727,48 +735,94 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     };
   }, [authReady, user, orders, orderOtps]);
 
+  // Cached one-time saved addresses fetch (60 min TTL) — saves live listener reads every app open
   useEffect(() => {
     if (!authReady || !user) {
       setAddresses([]);
       return;
     }
+    const cacheKey = `superfast_addresses_${user.uid}`;
+    const TTL_MS = 60 * 60 * 1000;
+    try {
+      const raw = localStorage.getItem(cacheKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { ts: number; items: SavedAddress[] };
+        if (Array.isArray(parsed.items)) {
+          setAddresses(parsed.items);
+          if (Date.now() - Number(parsed.ts || 0) < TTL_MS) return;
+        }
+      }
+    } catch {
+      // Ignore cache error
+    }
+    let active = true;
     const q = query(
       collection(db, 'addresses'),
       where('customerId', '==', user.uid),
       limit(20)
     );
-    const unsub = onSnapshot(
-      q,
-      (snap) => setAddresses(snap.docs.map((d) => d.data() as SavedAddress)),
-      (err) => console.warn('Addresses listener warning:', err.message)
-    );
-    return unsub;
+    void getDocs(q)
+      .then((snap) => {
+        if (!active) return;
+        const list = snap.docs.map((d) => d.data() as SavedAddress);
+        setAddresses(list);
+        try {
+          localStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), items: list }));
+        } catch {
+          // Ignore storage errors
+        }
+      })
+      .catch((err) => console.warn('Addresses fetch warning:', err instanceof Error ? err.message : err));
+    return () => {
+      active = false;
+    };
   }, [authReady, user]);
 
-  // Customer's own rider reviews (mapped by orderId so delivered orders show existing rating)
+  // Cached one-time customer rider reviews fetch (60 min TTL) — saves up to 40 reads per app open
   useEffect(() => {
     if (!authReady || !user) {
       setRiderReviewsByOrder({});
       return;
     }
+    const cacheKey = `superfast_my_rider_reviews_${user.uid}`;
+    const TTL_MS = 60 * 60 * 1000;
+    try {
+      const raw = localStorage.getItem(cacheKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { ts: number; map: Record<string, RiderReview> };
+        if (parsed.map && typeof parsed.map === 'object') {
+          setRiderReviewsByOrder(parsed.map);
+          if (Date.now() - Number(parsed.ts || 0) < TTL_MS) return;
+        }
+      }
+    } catch {
+      // Ignore cache error
+    }
+    let active = true;
     const q = query(
       collection(db, 'riderReviews'),
       where('customerId', '==', user.uid),
       limit(40)
     );
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
+    void getDocs(q)
+      .then((snap) => {
+        if (!active) return;
         const map: Record<string, RiderReview> = {};
         snap.docs.forEach((d) => {
           const r = d.data() as RiderReview;
           if (r.orderId) map[r.orderId] = r;
         });
         setRiderReviewsByOrder(map);
-      },
-      (err) => console.warn('Rider reviews listener warning:', err.message)
-    );
-    return unsub;
+        try {
+          localStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), map }));
+        } catch {
+          // Ignore storage errors
+        }
+      })
+      .catch((err) => console.warn('Rider reviews fetch warning:', err instanceof Error ? err.message : err));
+    return () => {
+      active = false;
+    };
   }, [authReady, user]);
 
   const addToCart = (product: Product, addQty = 1, variant?: ProductVariant) => {
@@ -1336,18 +1390,31 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     e.preventDefault();
     if (!user || !newAddressStreet.trim()) return;
     const addressId = `ADDR-${Date.now()}`;
+    const newAddr: SavedAddress = {
+      addressId,
+      customerId: user.uid,
+      label: newAddressLabel.trim().slice(0, 60) || 'Home',
+      street: newAddressStreet.trim().slice(0, 240),
+      districtId: selectedLocation.districtId,
+      upazilaId: selectedLocation.upazilaId,
+      unionVillageId: selectedLocation.unionVillageId,
+      neighborhoodId: selectedLocation.neighborhoodId,
+      locationId: leafLocationId,
+      locationLabel,
+    };
     try {
-      await setDoc(doc(db, 'addresses', addressId), {
-        addressId,
-        customerId: user.uid,
-        label: newAddressLabel.trim().slice(0, 60) || 'Home',
-        street: newAddressStreet.trim().slice(0, 240),
-        districtId: selectedLocation.districtId,
-        upazilaId: selectedLocation.upazilaId,
-        unionVillageId: selectedLocation.unionVillageId,
-        neighborhoodId: selectedLocation.neighborhoodId,
-        locationId: leafLocationId,
-        locationLabel,
+      await setDoc(doc(db, 'addresses', addressId), newAddr);
+      setAddresses((prev) => {
+        const next = [newAddr, ...prev.filter((a) => a.addressId !== addressId)];
+        try {
+          localStorage.setItem(
+            `superfast_addresses_${user.uid}`,
+            JSON.stringify({ ts: Date.now(), items: next })
+          );
+        } catch {
+          // Ignore storage errors
+        }
+        return next;
       });
       setNewAddressStreet('');
       notify('Address saved.', 'success');
@@ -2832,6 +2899,22 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           existingReview={riderReviewsByOrder[reviewRiderOrder.orderId]}
           lang={lang}
           onClose={() => setReviewRiderOrder(null)}
+          onSaved={(savedReview) => {
+            setRiderReviewsByOrder((prev) => {
+              const next = { ...prev, [savedReview.orderId]: savedReview };
+              if (user) {
+                try {
+                  localStorage.setItem(
+                    `superfast_my_rider_reviews_${user.uid}`,
+                    JSON.stringify({ ts: Date.now(), map: next })
+                  );
+                } catch {
+                  // Ignore storage errors
+                }
+              }
+              return next;
+            });
+          }}
         />
       )}
 

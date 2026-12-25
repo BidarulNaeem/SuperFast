@@ -55,7 +55,7 @@ import {
 import { COPY, formatBDT, formatKg } from '../../lib/i18n';
 import { formatMeasureQuantity, formatProductPackLabel } from '../../lib/units';
 import { riderAuth, riderDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
-import { queueBufferedWrite, registerPortalDb } from '../../lib/syncQueue';
+import { idbGet, idbSet } from '../../lib/catalogCache';
 import { getLocationLabel } from '../../lib/locations';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../Toast';
@@ -107,6 +107,9 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   const [refreshingOrders, setRefreshingOrders] = useState(false);
   const [privateContacts, setPrivateContacts] = useState<Record<string, OrderPrivateContact>>({});
   const [deliveryPhotos, setDeliveryPhotos] = useState<Record<string, OrderDeliveryPhotos>>({});
+  const [loadingPrivateId, setLoadingPrivateId] = useState<string | null>(null);
+  const privateContactsRef = useRef<Record<string, OrderPrivateContact>>({});
+  const deliveryPhotosRef = useRef<Record<string, OrderDeliveryPhotos>>({});
   const [zoomedPhoto, setZoomedPhoto] = useState<{ label: string; src: string } | null>(null);
   const [previewOrder, setPreviewOrder] = useState<Order | null>(null);
   const [chatOrder, setChatOrder] = useState<Order | null>(null);
@@ -208,10 +211,6 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   const [presentAddress, setPresentAddress] = useState('');
   const [emergencyContact, setEmergencyContact] = useState('');
   const [nidLastFour, setNidLastFour] = useState('');
-
-  useEffect(() => {
-    registerPortalDb('rider', db);
-  }, []);
 
   useEffect(() => {
     if (!authReady || !isRiderRole || !user) {
@@ -529,82 +528,70 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     };
   }, []);
 
-  // Resolve live product & variant photos from Firestore /products (cached in localStorage to minimize getDoc reads)
+  // Resolve live product & variant photos from Firestore /products (cached in high-quota IndexedDB
+  // so localStorage never overflows and completed history orders never waste reads on app open)
   useEffect(() => {
-    const PHOTO_CACHE_KEY = 'superfast_rider_product_photos_v2';
-    const MAX_CACHE_CHARS = 2_400_000;
+    const IDB_PHOTO_KEY = 'rider_product_photos_v2';
+    const LEGACY_PHOTO_KEY = 'superfast_rider_product_photos_v2';
 
-    const readPhotoCache = (): Record<string, string> => {
-      try {
-        const raw = localStorage.getItem(PHOTO_CACHE_KEY);
-        if (!raw) return {};
-        const parsed = JSON.parse(raw);
-        return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
-      } catch {
-        return {};
-      }
-    };
-
-    const writePhotoCache = (map: Record<string, string>) => {
-      try {
-        const entries = Object.entries(map).filter(([, v]) => typeof v === 'string' && v.length > 0);
-        let encoded = JSON.stringify(Object.fromEntries(entries));
-        // Trim oldest entries first if total serialized cache exceeds budget
-        while (encoded.length > MAX_CACHE_CHARS && entries.length > 1) {
-          entries.shift();
-          encoded = JSON.stringify(Object.fromEntries(entries));
+    const runPhotoSync = async () => {
+      if (!photoCacheLoadedRef.current) {
+        photoCacheLoadedRef.current = true;
+        try {
+          localStorage.removeItem(LEGACY_PHOTO_KEY);
+        } catch {
+          // Ignore storage error
         }
-        if (encoded.length <= MAX_CACHE_CHARS) {
-          localStorage.setItem(PHOTO_CACHE_KEY, encoded);
-        }
-      } catch {
-        // Ignore storage quota error
-      }
-    };
-
-    if (!photoCacheLoadedRef.current) {
-      photoCacheLoadedRef.current = true;
-      const initialCache = readPhotoCache();
-      if (Object.keys(initialCache).length > 0) {
-        productPhotosRef.current = { ...initialCache, ...productPhotosRef.current };
-        setProductPhotos((prev) => ({ ...initialCache, ...prev }));
-      }
-    }
-
-    const allOrders = [
-      ...availableOrders,
-      ...myOrders,
-      ...(previewOrder ? [previewOrder] : []),
-      ...(doorstepReturnOrder ? [doorstepReturnOrder] : []),
-    ];
-
-    const missingBaseIds = new Set<string>();
-    for (const ord of allOrders) {
-      for (const it of ord.items) {
-        if (it.imageUrl) continue;
-        const rawId = it.productId || '';
-        if (!rawId) continue;
-        const sepIdx = rawId.indexOf('__');
-        const baseProductId = sepIdx >= 0 ? rawId.slice(0, sepIdx) : rawId;
-        const variantId = it.variantId || (sepIdx >= 0 ? rawId.slice(sepIdx + 2) : '');
-        const variantKey = variantId ? `${baseProductId}__${variantId}` : '';
-
-        const known =
-          productPhotosRef.current[rawId] ||
-          (variantKey ? productPhotosRef.current[variantKey] : '') ||
-          productPhotosRef.current[baseProductId];
-
-        if (!known && baseProductId && !fetchedBaseIdsRef.current.has(baseProductId) && !inFlightBaseIdsRef.current.has(baseProductId)) {
-          missingBaseIds.add(baseProductId);
+        const saved = await idbGet<Record<string, string>>(IDB_PHOTO_KEY);
+        if (saved && typeof saved === 'object' && Object.keys(saved).length > 0 && isMountedRef.current) {
+          productPhotosRef.current = { ...saved, ...productPhotosRef.current };
+          setProductPhotos((prev) => ({ ...saved, ...prev }));
         }
       }
-    }
 
-    if (missingBaseIds.size === 0) return;
+      const ACTIVE_PHOTO_STATUSES = [
+        'Pending',
+        'Confirmed',
+        'Accepted',
+        'Shopping / Preparing',
+        'Picked Up',
+        'On The Way',
+        'Return Requested',
+        'Return Approved',
+      ];
+      const allOrders = [
+        ...availableOrders,
+        ...myOrders.filter((o) => ACTIVE_PHOTO_STATUSES.includes(o.status)),
+        ...(previewOrder ? [previewOrder] : []),
+        ...(doorstepReturnOrder ? [doorstepReturnOrder] : []),
+      ];
 
-    missingBaseIds.forEach((id) => inFlightBaseIdsRef.current.add(id));
+      const missingBaseIds = new Set<string>();
+      for (const ord of allOrders) {
+        for (const it of ord.items) {
+          if (it.imageUrl) continue;
+          const rawId = it.productId || '';
+          if (!rawId) continue;
+          const sepIdx = rawId.indexOf('__');
+          const baseProductId = sepIdx >= 0 ? rawId.slice(0, sepIdx) : rawId;
+          const variantId = it.variantId || (sepIdx >= 0 ? rawId.slice(sepIdx + 2) : '');
+          const variantKey = variantId ? `${baseProductId}__${variantId}` : '';
 
-    const loadPhotos = async () => {
+          const known =
+            productPhotosRef.current[rawId] ||
+            (variantKey ? productPhotosRef.current[variantKey] : '') ||
+            productPhotosRef.current[baseProductId];
+
+          if (!known && baseProductId && !fetchedBaseIdsRef.current.has(baseProductId) && !inFlightBaseIdsRef.current.has(baseProductId)) {
+            missingBaseIds.add(baseProductId);
+          }
+        }
+      }
+
+      if (missingBaseIds.size === 0) return;
+
+      missingBaseIds.forEach((id) => inFlightBaseIdsRef.current.add(id));
+
       const next: Record<string, string> = {};
       await Promise.all(
         Array.from(missingBaseIds).map(async (baseProductId) => {
@@ -638,47 +625,90 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       if (Object.keys(next).length > 0) {
         const merged = { ...productPhotosRef.current, ...next };
         productPhotosRef.current = merged;
-        writePhotoCache(merged);
+        void idbSet(IDB_PHOTO_KEY, merged);
         if (isMountedRef.current) {
           setProductPhotos((prev) => ({ ...prev, ...next }));
         }
       }
     };
 
-    void loadPhotos();
+    void runPhotoSync();
   }, [availableOrders, myOrders, previewOrder, doorstepReturnOrder]);
 
-  // Load isolated customer contact PII and house/road photos strictly for orders currently assigned to THIS rider.
-  // Clears cached records immediately when an order is unassigned/reassigned away from this rider.
+  // Keep refs synced so private fetches never re-read already loaded docs
+  useEffect(() => {
+    privateContactsRef.current = privateContacts;
+  }, [privateContacts]);
+  useEffect(() => {
+    deliveryPhotosRef.current = deliveryPhotos;
+  }, [deliveryPhotos]);
+
+  const loadSinglePrivateDetails = async (orderId: string) => {
+    if (!user || loadingPrivateId === orderId) return;
+    setLoadingPrivateId(orderId);
+    try {
+      const [cSnap, pSnap] = await Promise.allSettled([
+        !privateContactsRef.current[orderId]
+          ? getDoc(doc(db, 'orders', orderId, 'private', 'contact'))
+          : Promise.resolve(null),
+        !deliveryPhotosRef.current[orderId]
+          ? getDoc(doc(db, 'orders', orderId, 'private', 'deliveryPhotos'))
+          : Promise.resolve(null),
+      ]);
+      if (cSnap.status === 'fulfilled' && cSnap.value && cSnap.value.exists()) {
+        const contactData = cSnap.value.data() as OrderPrivateContact;
+        setPrivateContacts((prev) => ({ ...prev, [orderId]: contactData }));
+      }
+      if (pSnap.status === 'fulfilled' && pSnap.value && pSnap.value.exists()) {
+        const photoData = pSnap.value.data() as OrderDeliveryPhotos;
+        setDeliveryPhotos((prev) => ({ ...prev, [orderId]: photoData }));
+      }
+    } finally {
+      setLoadingPrivateId((prev) => (prev === orderId ? null : prev));
+    }
+  };
+
+  // Load isolated customer contact PII and road photos automatically ONLY for active/return-pending orders
+  // (Saves up to ~160 Firestore reads per app open for riders with large order histories.)
   useEffect(() => {
     if (!authReady || !user) {
       setPrivateContacts({});
       setDeliveryPhotos({});
       return;
     }
-    const activeOrderIds = new Set(myOrders.map((o) => o.orderId));
+    const assignedOrderIds = new Set(myOrders.map((o) => o.orderId));
     setPrivateContacts((prev) => {
       const pruned: Record<string, OrderPrivateContact> = {};
       Object.entries(prev).forEach(([id, val]) => {
-        if (activeOrderIds.has(id)) pruned[id] = val;
+        if (assignedOrderIds.has(id)) pruned[id] = val;
       });
       return pruned;
     });
     setDeliveryPhotos((prev) => {
       const pruned: Record<string, OrderDeliveryPhotos> = {};
       Object.entries(prev).forEach(([id, val]) => {
-        if (activeOrderIds.has(id)) pruned[id] = val;
+        if (assignedOrderIds.has(id)) pruned[id] = val;
       });
       return pruned;
     });
 
-    if (myOrders.length === 0) return;
+    const ACTIVE_PRIVATE_STATUSES = [
+      'Accepted',
+      'Shopping / Preparing',
+      'Picked Up',
+      'On The Way',
+      'Return Requested',
+      'Return Approved',
+    ];
+    const ordersNeedingPrivate = myOrders.filter((o) => ACTIVE_PRIVATE_STATUSES.includes(o.status));
+    if (ordersNeedingPrivate.length === 0) return;
+
     let active = true;
     const loadPrivateDetails = async () => {
       const nextContacts: Record<string, OrderPrivateContact> = {};
       const nextPhotos: Record<string, OrderDeliveryPhotos> = {};
-      for (const ord of myOrders) {
-        if (!privateContacts[ord.orderId]) {
+      for (const ord of ordersNeedingPrivate) {
+        if (!privateContactsRef.current[ord.orderId]) {
           try {
             const snap = await getDoc(doc(db, 'orders', ord.orderId, 'private', 'contact'));
             if (snap.exists()) {
@@ -688,7 +718,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
             // Revoked or unavailable
           }
         }
-        if (!deliveryPhotos[ord.orderId]) {
+        if (!deliveryPhotosRef.current[ord.orderId]) {
           try {
             const pSnap = await getDoc(doc(db, 'orders', ord.orderId, 'private', 'deliveryPhotos'));
             if (pSnap.exists()) {
@@ -836,38 +866,37 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     }
   };
 
-  const toggleOnline = () => {
+  const toggleOnline = async () => {
     if (!user || !rider) return;
-    const nextOnline = !rider.isOnline;
+    const prevOnline = rider.isOnline;
+    const nextOnline = !prevOnline;
     setRider((prev) => (prev ? { ...prev, isOnline: nextOnline } : prev));
-    queueBufferedWrite({
-      portal: 'rider',
-      db,
-      path: `deliveryPersonnel/${user.uid}`,
-      mode: 'update',
-      payload: { isOnline: nextOnline },
-      includeUpdatedAt: true,
-    });
-    if (rider.approvalStatus === 'approved') {
-      queueBufferedWrite({
-        portal: 'rider',
-        db,
-        path: `publicRiders/${user.uid}`,
-        mode: 'update',
-        payload: {
+    try {
+      await updateDoc(doc(db, 'deliveryPersonnel', user.uid), {
+        isOnline: nextOnline,
+        updatedAt: serverTimestamp(),
+      });
+      if (rider.approvalStatus === 'approved') {
+        await updateDoc(doc(db, 'publicRiders', user.uid), {
           isOnline: nextOnline,
           phone: (rider.phone || '').slice(0, 30),
           vehicleType: rider.vehicleType,
-        },
-        includeUpdatedAt: true,
-      });
+          updatedAt: serverTimestamp(),
+        }).catch((err) => console.warn('publicRiders isOnline sync failed:', err));
+      }
+      notify(
+        nextOnline
+          ? 'আপনি এখন অনলাইন আছেন।'
+          : 'আপনি এখন অফলাইন আছেন।',
+        'success'
+      );
+    } catch (err) {
+      setRider((prev) => (prev ? { ...prev, isOnline: prevOnline } : prev));
+      notify(
+        err instanceof Error ? err.message : 'অনলাইন স্ট্যাটাস আপডেট করা যায়নি।',
+        'error'
+      );
     }
-    notify(
-      nextOnline
-        ? 'আপনি অনলাইন হয়েছেন (১০ সেকেন্ডে সিঙ্ক হবে)।'
-        : 'আপনি অফলাইন হয়েছেন (১০ সেকেন্ডে সিঙ্ক হবে)।',
-      'info'
-    );
   };
 
   const handleIgnoreOrder = async (order: Order) => {
@@ -1798,7 +1827,12 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                         ))}
                     </div>
                     <h3 className="text-base font-semibold text-slate-900">
-                      {ord.shopName} → {contact?.customerName || 'Loading customer...'}
+                      {ord.shopName}
+                      {contact?.customerName
+                        ? ` → ${contact.customerName}`
+                        : active
+                          ? ' → Loading customer...'
+                          : ''}
                     </h3>
                     <p className="text-xs text-slate-600 mt-0.5">
                       {contact ? `${contact.deliveryAddress} · ${contact.customerPhone}` : ord.locationLabel}
@@ -1807,6 +1841,22 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                       <p className="text-xs text-emerald-800 mt-1">
                         Instructions: {contact.deliveryInstructions}
                       </p>
+                    )}
+                    {!active && !contact && (
+                      <button
+                        type="button"
+                        onClick={() => void loadSinglePrivateDetails(ord.orderId)}
+                        disabled={loadingPrivateId === ord.orderId}
+                        className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 hover:underline disabled:opacity-50 cursor-pointer"
+                      >
+                        {loadingPrivateId === ord.orderId
+                          ? lang === 'bn'
+                            ? 'লোড হচ্ছে...'
+                            : 'Loading...'
+                          : lang === 'bn'
+                            ? 'কাস্টমারের ঠিকানা ও ছবি দেখুন'
+                            : 'View customer contact & photos'}
+                      </button>
                     )}
                   </div>
                   <div className="text-right font-mono tabular-nums">

@@ -28,10 +28,9 @@ import {
 } from './types';
 import { COPY } from './lib/i18n';
 import { customerDb as db } from './lib/firebase';
-import { registerPortalDb } from './lib/syncQueue';
 import {
-  readCatalogItemsFromIdb,
-  writeCatalogItemsToIdb,
+  idbGet,
+  idbSet,
 } from './lib/catalogCache';
 import { getLocationLabel, resolveLocationChain } from './lib/locations';
 import { DEFAULT_PLATFORM_SETTINGS } from './lib/pricing';
@@ -75,7 +74,9 @@ const STORAGE_CATALOG_ITEMS_KEY = 'superfast_catalog_items_v1';
 const STORAGE_HERO_SLIDES_KEY = 'superfast_hero_slides_v1';
 const STORAGE_BRANDING_KEY = 'superfast_portal_branding_v1';
 const STORAGE_CATALOG_TS_KEY = 'superfast_catalog_fetched_at_v1';
-const CATALOG_CACHE_TTL_MS = 60 * 60 * 1000; // 60 minutes stale-while-revalidate
+const CATALOG_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours stale-while-revalidate to stop unnecessary reads
+const IDB_FULL_CATALOG_KEY = 'catalog_full_v2';
+const IDB_RIDER_META_KEY = 'catalog_rider_meta_v1';
 const MAX_ITEMS_CACHE_BYTES = 1_800_000;
 
 function readCatalogCacheTimestamp(): number {
@@ -268,10 +269,6 @@ function SuperFastShell() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  useEffect(() => {
-    registerPortalDb('customer', db);
-  }, []);
-
   const customerAuthState = usePortalAuth('customer');
   const activeAuth = usePortalAuth(portal);
   const { user, profile, authReady, setProfileState, updateLanguagePreference } = customerAuthState;
@@ -326,36 +323,18 @@ function SuperFastShell() {
 
   const t = COPY[lang];
 
-  const loadCatalog = useCallback(async (isCancelled: () => boolean) => {
-    const now = Date.now();
-    lastCatalogFetchRef.current = now;
-    writeCatalogCacheTimestamp(now);
-
-    // Tier 1: tiny critical metadata (locations, categories, settings) resolves fast
-    const metaPromise = Promise.all([
-      getDocs(query(collection(db, 'locations'), where('isActive', '==', true), limit(200))),
-      getDocs(query(collection(db, 'categories'), where('isActive', '==', true), limit(50))),
-      getDoc(doc(db, 'platformSettings', 'global')),
-      getDocs(
-        query(
-          collection(db, 'publicRiders'),
-          where('approvalStatus', '==', 'approved'),
-          limit(60)
-        )
-      ),
-      getDoc(doc(db, 'portalBranding', 'global')).catch(() => null),
-    ])
-      .then(([locSnap, catSnap, settingsSnap, riderSnap, brandingSnap]) => {
+  const loadCatalog = useCallback(async (isCancelled: () => boolean, targetPortal: PortalView = 'customer') => {
+    // Admin portal manages its own per-tab IndexedDB-cached collections — never double-fetch the public catalog!
+    if (targetPortal === 'admin') {
+      try {
+        const [settingsSnap, brandingSnap] = await Promise.all([
+          getDoc(doc(db, 'platformSettings', 'global')).catch(() => null),
+          getDoc(doc(db, 'portalBranding', 'global')).catch(() => null),
+        ]);
         if (isCancelled()) return;
-        const nextLocations = locSnap.docs.map((d) => d.data() as LocationNode);
-        const nextCategories = catSnap.docs.map((d) => d.data() as Category);
-        const nextRiders = riderSnap.docs.map((d) => d.data() as PublicRiderDispatch);
-        const nextSettings = settingsSnap.exists()
+        const nextSettings = settingsSnap && settingsSnap.exists()
           ? (settingsSnap.data() as PlatformSettings)
           : undefined;
-        setLocations(nextLocations);
-        setCategories(nextCategories);
-        setPublicRiders(nextRiders);
         if (nextSettings) setSettings(nextSettings);
         if (brandingSnap && brandingSnap.exists()) {
           const data = brandingSnap.data() as Partial<PortalBranding>;
@@ -369,6 +348,106 @@ function SuperFastShell() {
           setPortalBranding(nextBranding);
           writeCachedBranding(nextBranding);
         }
+      } finally {
+        if (!isCancelled()) setLocationsLoading(false);
+      }
+      return;
+    }
+
+    // Rider portal only needs locations + settings + branding (skips shops, products, categories, banners, publicRiders = saves ~350+ reads!)
+    if (targetPortal === 'rider') {
+      try {
+        const [locSnap, settingsSnap, brandingSnap] = await Promise.all([
+          getDocs(query(collection(db, 'locations'), where('isActive', '==', true), limit(150))),
+          getDoc(doc(db, 'platformSettings', 'global')).catch(() => null),
+          getDoc(doc(db, 'portalBranding', 'global')).catch(() => null),
+        ]);
+        if (isCancelled()) return;
+        const nextLocations = locSnap.docs.map((d) => d.data() as LocationNode);
+        const nextSettings = settingsSnap && settingsSnap.exists()
+          ? (settingsSnap.data() as PlatformSettings)
+          : undefined;
+        let nextBranding: PortalBranding | undefined;
+        setLocations(nextLocations);
+        if (nextSettings) setSettings(nextSettings);
+        if (brandingSnap && brandingSnap.exists()) {
+          const data = brandingSnap.data() as Partial<PortalBranding>;
+          nextBranding = {
+            brandingId: 'global',
+            customerLogoUrl: data.customerLogoUrl || '',
+            riderLogoUrl: data.riderLogoUrl || '',
+            adminLogoUrl: data.adminLogoUrl || '',
+            showBrandText: data.showBrandText !== false,
+          };
+          setPortalBranding(nextBranding);
+          writeCachedBranding(nextBranding);
+        }
+        await idbSet(IDB_RIDER_META_KEY, {
+          ts: Date.now(),
+          locations: nextLocations,
+          settings: nextSettings,
+          branding: nextBranding,
+        });
+      } catch (err) {
+        console.warn('Firestore rider meta fetch error:', err);
+      } finally {
+        if (!isCancelled()) setLocationsLoading(false);
+      }
+      return;
+    }
+
+    const now = Date.now();
+    lastCatalogFetchRef.current = now;
+    writeCatalogCacheTimestamp(now);
+
+    let nextLocations: LocationNode[] = [];
+    let nextCategories: Category[] = [];
+    let nextRiders: PublicRiderDispatch[] = [];
+    let nextSettings: PlatformSettings | undefined;
+    let nextBranding: PortalBranding | undefined;
+    let nextShops: Shop[] = [];
+    let nextProducts: Product[] = [];
+    let sortedSlides: HeroSlide[] | undefined;
+
+    // Tier 1: tiny critical metadata (locations, categories, settings) resolves fast
+    const metaPromise = Promise.all([
+      getDocs(query(collection(db, 'locations'), where('isActive', '==', true), limit(150))),
+      getDocs(query(collection(db, 'categories'), where('isActive', '==', true), limit(50))),
+      getDoc(doc(db, 'platformSettings', 'global')),
+      getDocs(
+        query(
+          collection(db, 'publicRiders'),
+          where('approvalStatus', '==', 'approved'),
+          limit(40)
+        )
+      ),
+      getDoc(doc(db, 'portalBranding', 'global')).catch(() => null),
+    ])
+      .then(([locSnap, catSnap, settingsSnap, riderSnap, brandingSnap]) => {
+        if (isCancelled()) return;
+        nextLocations = locSnap.docs.map((d) => d.data() as LocationNode);
+        nextCategories = catSnap.docs.map((d) => d.data() as Category);
+        nextRiders = riderSnap.docs.map((d) => d.data() as PublicRiderDispatch);
+        nextSettings = settingsSnap.exists()
+          ? (settingsSnap.data() as PlatformSettings)
+          : undefined;
+        setLocations(nextLocations);
+        setCategories(nextCategories);
+        setPublicRiders(nextRiders);
+        if (nextSettings) setSettings(nextSettings);
+        if (brandingSnap && brandingSnap.exists()) {
+          const data = brandingSnap.data() as Partial<PortalBranding>;
+          nextBranding = {
+            brandingId: 'global',
+            customerLogoUrl: data.customerLogoUrl || '',
+            riderLogoUrl: data.riderLogoUrl || '',
+            adminLogoUrl: data.adminLogoUrl || '',
+            showBrandText: data.showBrandText !== false,
+          };
+          setPortalBranding(nextBranding);
+          writeCachedBranding(nextBranding);
+        }
+        // Keep a tiny copy in localStorage without risking quota failure from images
         writeCachedMeta({
           locations: nextLocations,
           categories: nextCategories,
@@ -393,12 +472,18 @@ function SuperFastShell() {
     ])
       .then(([shopSnap, prodSnap, slideSnap]) => {
         if (isCancelled()) return;
-        const nextShops = shopSnap.docs.map((d) => d.data() as Shop);
-        const nextProducts = prodSnap.docs.map((d) => d.data() as Product);
+        nextShops = shopSnap.docs.map((d) => d.data() as Shop);
+        nextProducts = prodSnap.docs.map((d) => d.data() as Product);
         setShops(nextShops);
         setProducts(nextProducts);
-        writeCachedItems({ shops: nextShops, products: nextProducts });
-        const sortedSlides = slideSnap
+        // Remove legacy huge localStorage blobs so 5MB quota never blocks small caches
+        try {
+          localStorage.removeItem(STORAGE_CATALOG_ITEMS_KEY);
+          localStorage.removeItem(STORAGE_HERO_SLIDES_KEY);
+        } catch {
+          // Ignore storage error
+        }
+        sortedSlides = slideSnap
           ? slideSnap.docs
               .map((d) => d.data() as HeroSlide)
               .sort(
@@ -409,59 +494,118 @@ function SuperFastShell() {
           : undefined;
         if (sortedSlides) {
           setHeroSlides(sortedSlides);
-          writeCachedHeroSlides(sortedSlides);
         }
-        // Always persist full catalog snapshot to high-quota IndexedDB for instant zero-buffering load
-        void writeCatalogItemsToIdb({
-          shops: nextShops,
-          products: nextProducts,
-          heroSlides: sortedSlides,
-        });
       })
       .catch((err) => {
         console.warn('Firestore catalog items fetch error:', err);
       });
 
     await Promise.all([metaPromise, itemsPromise]);
+    if (isCancelled()) return;
+
+    // Persist the COMPLETE catalog snapshot (meta + items + ts) inside high-quota IndexedDB
+    await idbSet(IDB_FULL_CATALOG_KEY, {
+      ts: Date.now(),
+      locations: nextLocations,
+      categories: nextCategories,
+      publicRiders: nextRiders,
+      settings: nextSettings,
+      branding: nextBranding,
+      shops: nextShops,
+      products: nextProducts,
+      heroSlides: sortedSlides,
+    });
   }, []);
 
-  // Hydrate immediately from IndexedDB (zero buffering even when images exceed localStorage limits)
-  // and only hit Firestore when cache is missing or older than 60 minutes.
+  // Hydrate immediately from high-quota IndexedDB (zero buffering, zero 5MB localStorage quota drops)
+  // and only hit Firestore when cache is missing or older than 6 hours.
   useEffect(() => {
     let active = true;
     const bootstrapCatalog = async () => {
-      const cachedTs = readCatalogCacheTimestamp();
-      let hasItems = Boolean(cachedItems && cachedItems.shops.length > 0);
-      let idbTs = 0;
-
-      if (!hasItems || heroSlides.length === 0) {
-        const idbSnap = await readCatalogItemsFromIdb<Shop, Product, HeroSlide>();
+      if (portal === 'admin') {
+        const cachedFull = await idbGet<{
+          ts: number;
+          branding?: PortalBranding;
+          settings?: PlatformSettings;
+        }>(IDB_FULL_CATALOG_KEY);
         if (!active) return;
-        if (idbSnap && Array.isArray(idbSnap.shops) && idbSnap.shops.length > 0) {
-          hasItems = true;
-          idbTs = Number(idbSnap.ts || 0);
-          setShops((prev) => (prev.length > 0 ? prev : idbSnap.shops!));
-          if (Array.isArray(idbSnap.products)) {
-            setProducts((prev) => (prev.length > 0 ? prev : idbSnap.products!));
-          }
-          if (Array.isArray(idbSnap.heroSlides) && idbSnap.heroSlides.length > 0) {
-            setHeroSlides((prev) => (prev.length > 0 ? prev : idbSnap.heroSlides!));
-          }
+        if (cachedFull?.settings) setSettings(cachedFull.settings);
+        if (cachedFull?.branding) setPortalBranding(cachedFull.branding);
+        setLocationsLoading(false);
+        if (cachedFull && Date.now() - Number(cachedFull.ts || 0) < CATALOG_CACHE_TTL_MS) {
+          return;
         }
-      }
-
-      const effectiveTs = Math.max(cachedTs, idbTs);
-      const hasFreshCache =
-        Boolean(cachedMeta && cachedMeta.locations.length > 0 && hasItems) &&
-        Date.now() - effectiveTs < CATALOG_CACHE_TTL_MS;
-
-      if (hasFreshCache) {
-        lastCatalogFetchRef.current = effectiveTs;
+        void loadCatalog(() => !active, 'admin');
         return;
       }
 
-      // If we already rendered cached data, refresh silently in the background (zero buffering!)
-      void loadCatalog(() => !active);
+      if (portal === 'rider') {
+        const cachedRiderMeta = await idbGet<{
+          ts: number;
+          locations?: LocationNode[];
+          settings?: PlatformSettings;
+          branding?: PortalBranding;
+        }>(IDB_RIDER_META_KEY);
+        const cachedFull =
+          !cachedRiderMeta
+            ? await idbGet<{
+                ts: number;
+                locations?: LocationNode[];
+                settings?: PlatformSettings;
+                branding?: PortalBranding;
+              }>(IDB_FULL_CATALOG_KEY)
+            : null;
+        if (!active) return;
+        const hit = cachedRiderMeta || cachedFull;
+        if (hit) {
+          if (Array.isArray(hit.locations) && hit.locations.length > 0) {
+            setLocations(hit.locations);
+            setLocationsLoading(false);
+          }
+          if (hit.settings) setSettings(hit.settings);
+          if (hit.branding) setPortalBranding(hit.branding);
+          if (Date.now() - Number(hit.ts || 0) < CATALOG_CACHE_TTL_MS) {
+            lastCatalogFetchRef.current = Number(hit.ts || 0);
+            return;
+          }
+        }
+        void loadCatalog(() => !active, 'rider');
+        return;
+      }
+
+      // Customer portal: hydrate complete catalog snapshot from IndexedDB first
+      const idbFull = await idbGet<{
+        ts: number;
+        locations?: LocationNode[];
+        categories?: Category[];
+        publicRiders?: PublicRiderDispatch[];
+        settings?: PlatformSettings;
+        branding?: PortalBranding;
+        shops?: Shop[];
+        products?: Product[];
+        heroSlides?: HeroSlide[];
+      }>(IDB_FULL_CATALOG_KEY);
+      if (!active) return;
+
+      if (idbFull && typeof idbFull.ts === 'number') {
+        if (Array.isArray(idbFull.locations)) setLocations(idbFull.locations);
+        if (Array.isArray(idbFull.categories)) setCategories(idbFull.categories);
+        if (Array.isArray(idbFull.publicRiders)) setPublicRiders(idbFull.publicRiders);
+        if (idbFull.settings) setSettings(idbFull.settings);
+        if (idbFull.branding) setPortalBranding(idbFull.branding);
+        if (Array.isArray(idbFull.shops)) setShops(idbFull.shops);
+        if (Array.isArray(idbFull.products)) setProducts(idbFull.products);
+        if (Array.isArray(idbFull.heroSlides)) setHeroSlides(idbFull.heroSlides);
+        setLocationsLoading(false);
+
+        if (Date.now() - idbFull.ts < CATALOG_CACHE_TTL_MS) {
+          lastCatalogFetchRef.current = idbFull.ts;
+          return;
+        }
+      }
+
+      // Even if legacy cache exists, refresh silently in background when missing or older than 6 hours
+      void loadCatalog(() => !active, 'customer');
     };
     void bootstrapCatalog();
     return () => {
@@ -470,20 +614,22 @@ function SuperFastShell() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadCatalog]);
 
-  // Refresh catalog only when returning from Admin or after 10+ minutes stale
+  // Refresh catalog when returning from Admin or switching into Customer if full catalog isn't fresh yet
   useEffect(() => {
     const prev = prevPortalRef.current;
     prevPortalRef.current = portal;
     if (prev === portal) return;
-    const isStale = Date.now() - lastCatalogFetchRef.current > CATALOG_CACHE_TTL_MS;
-    if (portal === 'customer' && (prev === 'admin' || isStale)) {
-      let active = true;
-      void loadCatalog(() => !active);
-      return () => {
-        active = false;
-      };
+    if (portal === 'customer') {
+      const isStale = Date.now() - lastCatalogFetchRef.current > CATALOG_CACHE_TTL_MS;
+      if (prev === 'admin' || isStale || shops.length === 0) {
+        let active = true;
+        void loadCatalog(() => !active, 'customer');
+        return () => {
+          active = false;
+        };
+      }
     }
-  }, [portal, loadCatalog]);
+  }, [portal, loadCatalog, shops.length]);
 
   // Sync saved language preference from authenticated Firestore user profile
   useEffect(() => {

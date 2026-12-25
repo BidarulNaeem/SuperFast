@@ -117,5 +117,9 @@ export async function clearCatalogCacheTimestamp(): Promise<void> {
   } catch {
     // Ignore storage error
   }
-  await idbDelete('catalog_items_v1');
+  await Promise.all([
+    idbDelete('catalog_items_v1'),
+    idbDelete('catalog_full_v2'),
+    idbDelete('catalog_rider_meta_v1'),
+  ]);
 }

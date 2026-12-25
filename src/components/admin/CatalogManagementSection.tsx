@@ -12,7 +12,6 @@ import {
   Shop,
 } from '../../types';
 import { adminDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
-import { queueBufferedWrite } from '../../lib/syncQueue';
 import { formatBDT, formatKg } from '../../lib/i18n';
 import { getLocationLabel } from '../../lib/locations';
 import { compressCatalogImage, compressVariantImage } from '../../lib/photos';
@@ -1017,23 +1016,22 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                             type="button"
                             onClick={() => {
                               const nextActive = !c.isActive;
-                              queueBufferedWrite({
-                                portal: 'admin',
-                                db,
-                                path: `categories/${c.categoryId}`,
-                                mode: 'update',
-                                payload: { isActive: nextActive },
-                                includeUpdatedAt: true,
-                              });
-                              void onAudit(
-                                'toggle_category',
-                                `categories/${c.categoryId}`,
-                                `${c.name} isActive=${nextActive}`
-                              );
-                              notify(
-                                `${c.name}: ফোনে জমা হয়েছে (১০ সেকেন্ডে সিঙ্ক হবে)।`,
-                                'info'
-                              );
+                              void updateDoc(doc(db, 'categories', c.categoryId), {
+                                isActive: nextActive,
+                                updatedAt: serverTimestamp(),
+                              })
+                                .then(() => {
+                                  void onAudit(
+                                    'toggle_category',
+                                    `categories/${c.categoryId}`,
+                                    `${c.name} isActive=${nextActive}`
+                                  );
+                                  notify(
+                                    `${c.name}: ${nextActive ? 'চালু' : 'লুকানো'} হয়েছে।`,
+                                    'success'
+                                  );
+                                })
+                                .catch((err) => handleFirestoreError(err, OperationType.UPDATE, `categories/${c.categoryId}`));
                             }}
                             className="px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-50 rounded-md cursor-pointer"
                           >
@@ -1232,23 +1230,23 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                         type="button"
                         onClick={() => {
                           const nextActive = !s.isActive;
-                          queueBufferedWrite({
-                            portal: 'admin',
-                            db,
-                            path: `shops/${s.shopId}`,
-                            mode: 'update',
-                            payload: { isActive: nextActive, isAvailable: nextActive },
-                            includeUpdatedAt: true,
-                          });
-                          void onAudit(
-                            'toggle_shop',
-                            `shops/${s.shopId}`,
-                            `${s.name} isActive=${nextActive}`
-                          );
-                          notify(
-                            `${s.name}: ফোনে জমা হয়েছে (১০ সেকেন্ডে সিঙ্ক হবে)।`,
-                            'info'
-                          );
+                          void updateDoc(doc(db, 'shops', s.shopId), {
+                            isActive: nextActive,
+                            isAvailable: nextActive,
+                            updatedAt: serverTimestamp(),
+                          })
+                            .then(() => {
+                              void onAudit(
+                                'toggle_shop',
+                                `shops/${s.shopId}`,
+                                `${s.name} isActive=${nextActive}`
+                              );
+                              notify(
+                                `${s.name}: ${nextActive ? 'চালু' : 'লুকানো'} হয়েছে।`,
+                                'success'
+                              );
+                            })
+                            .catch((err) => handleFirestoreError(err, OperationType.UPDATE, `shops/${s.shopId}`));
                         }}
                         className="text-xs font-medium text-emerald-700 hover:underline cursor-pointer"
                       >
@@ -1800,25 +1798,24 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                               type="button"
                               onClick={() => {
                                 const nextVal = p.allowCustomAmount !== true;
-                                queueBufferedWrite({
-                                  portal: 'admin',
-                                  db,
-                                  path: `products/${p.productId}`,
-                                  mode: 'update',
-                                  payload: { allowCustomAmount: nextVal },
-                                  includeUpdatedAt: true,
-                                });
-                                void onAudit(
-                                  'toggle_product_custom_amount',
-                                  `products/${p.productId}`,
-                                  `${p.name} allowCustomAmount=${nextVal}`
-                                );
-                                notify(
-                                  nextVal
-                                    ? `"${p.nameBn || p.name}" এ টাকা দিয়ে কেনা চালু (১০ সেকেন্ডে সিঙ্ক হবে)।`
-                                    : `"${p.nameBn || p.name}" এ টাকা দিয়ে কেনা বন্ধ (১০ সেকেন্ডে সিঙ্ক হবে)।`,
-                                  'success'
-                                );
+                                void updateDoc(doc(db, 'products', p.productId), {
+                                  allowCustomAmount: nextVal,
+                                  updatedAt: serverTimestamp(),
+                                })
+                                  .then(() => {
+                                    void onAudit(
+                                      'toggle_product_custom_amount',
+                                      `products/${p.productId}`,
+                                      `${p.name} allowCustomAmount=${nextVal}`
+                                    );
+                                    notify(
+                                      nextVal
+                                        ? `"${p.nameBn || p.name}" এ টাকা দিয়ে কেনা চালু হয়েছে।`
+                                        : `"${p.nameBn || p.name}" এ টাকা দিয়ে কেনা বন্ধ হয়েছে।`,
+                                      'success'
+                                    );
+                                  })
+                                  .catch((err) => handleFirestoreError(err, OperationType.UPDATE, `products/${p.productId}`));
                               }}
                               className={`mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold cursor-pointer transition-colors ${
                                 p.allowCustomAmount === true
@@ -1921,23 +1918,22 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                               type="button"
                               onClick={() => {
                                 const nextActive = !p.isActive;
-                                queueBufferedWrite({
-                                  portal: 'admin',
-                                  db,
-                                  path: `products/${p.productId}`,
-                                  mode: 'update',
-                                  payload: { isActive: nextActive },
-                                  includeUpdatedAt: true,
-                                });
-                                void onAudit(
-                                  'toggle_product',
-                                  `products/${p.productId}`,
-                                  `${p.name} isActive=${nextActive}`
-                                );
-                                notify(
-                                  `"${p.nameBn || p.name}": ফোনে জমা হয়েছে (১০ সেকেন্ডে সিঙ্ক হবে)।`,
-                                  'info'
-                                );
+                                void updateDoc(doc(db, 'products', p.productId), {
+                                  isActive: nextActive,
+                                  updatedAt: serverTimestamp(),
+                                })
+                                  .then(() => {
+                                    void onAudit(
+                                      'toggle_product',
+                                      `products/${p.productId}`,
+                                      `${p.name} isActive=${nextActive}`
+                                    );
+                                    notify(
+                                      `"${p.nameBn || p.name}": ${nextActive ? 'চালু' : 'লুকানো'} হয়েছে।`,
+                                      'success'
+                                    );
+                                  })
+                                  .catch((err) => handleFirestoreError(err, OperationType.UPDATE, `products/${p.productId}`));
                               }}
                               className="text-xs font-medium text-emerald-700 hover:underline cursor-pointer"
                             >

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { doc, updateDoc, writeBatch } from 'firebase/firestore';
 import {
   Bell,
   BellRing,
@@ -9,7 +10,6 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { queueBufferedWrite, SyncPortal } from '../lib/syncQueue';
 import {
   getSystemNotificationPermission,
   isSoundEnabled,
@@ -19,7 +19,7 @@ import {
   showSystemNotification,
   supportsSystemNotifications,
 } from '../lib/notifications';
-import { AppLang, AppNotification } from '../types';
+import { AppLang, AppNotification, PortalView } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from './Toast';
 
@@ -27,7 +27,7 @@ interface NotificationsDrawerProps {
   open: boolean;
   onClose: () => void;
   lang: AppLang;
-  portal?: SyncPortal;
+  portal?: PortalView;
   items: AppNotification[];
   onSelectOrderNotification?: (orderId: string, type: AppNotification['type']) => void;
 }
@@ -47,38 +47,48 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
     getSystemNotificationPermission()
   );
   const [markingAll, setMarkingAll] = useState(false);
-  const [queuedReadIds, setQueuedReadIds] = useState<Record<string, true>>({});
+  const [readIds, setReadIds] = useState<Record<string, true>>({});
 
-  const unreadItems = items.filter((n) => !n.isRead && !queuedReadIds[n.notificationId]);
+  const unreadItems = items.filter((n) => !n.isRead && !readIds[n.notificationId]);
 
-  const markRead = (n: AppNotification) => {
-    if (n.isRead || queuedReadIds[n.notificationId]) return;
-    setQueuedReadIds((prev) => ({ ...prev, [n.notificationId]: true }));
-    queueBufferedWrite({
-      portal,
-      db,
-      path: `notifications/${n.notificationId}`,
-      mode: 'update',
-      payload: { isRead: true },
-    });
-  };
-
-  const markAllRead = () => {
-    if (!user || unreadItems.length === 0 || markingAll) return;
-    setMarkingAll(true);
-    const nextMap: Record<string, true> = {};
-    for (const n of unreadItems.slice(0, 40)) {
-      nextMap[n.notificationId] = true;
-      queueBufferedWrite({
-        portal,
-        db,
-        path: `notifications/${n.notificationId}`,
-        mode: 'update',
-        payload: { isRead: true },
+  const markRead = async (n: AppNotification) => {
+    if (n.isRead || readIds[n.notificationId]) return;
+    setReadIds((prev) => ({ ...prev, [n.notificationId]: true }));
+    try {
+      await updateDoc(doc(db, 'notifications', n.notificationId), { isRead: true });
+    } catch (err) {
+      console.warn('Mark notification read failed:', n.notificationId, err);
+      setReadIds((prev) => {
+        const next = { ...prev };
+        delete next[n.notificationId];
+        return next;
       });
     }
-    setQueuedReadIds((prev) => ({ ...prev, ...nextMap }));
-    setMarkingAll(false);
+  };
+
+  const markAllRead = async () => {
+    if (!user || unreadItems.length === 0 || markingAll) return;
+    setMarkingAll(true);
+    const targets = unreadItems.slice(0, 40);
+    const nextMap: Record<string, true> = {};
+    for (const n of targets) nextMap[n.notificationId] = true;
+    setReadIds((prev) => ({ ...prev, ...nextMap }));
+    try {
+      const batch = writeBatch(db);
+      for (const n of targets) {
+        batch.update(doc(db, 'notifications', n.notificationId), { isRead: true });
+      }
+      await batch.commit();
+    } catch (err) {
+      console.warn('Mark all notifications read failed:', err);
+      setReadIds((prev) => {
+        const next = { ...prev };
+        for (const n of targets) delete next[n.notificationId];
+        return next;
+      });
+    } finally {
+      setMarkingAll(false);
+    }
   };
 
   const toggleSound = () => {

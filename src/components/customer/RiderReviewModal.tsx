@@ -11,6 +11,7 @@ interface RiderReviewModalProps {
   existingReview?: RiderReview;
   lang: AppLang;
   onClose: () => void;
+  onSaved?: (review: RiderReview) => void;
 }
 
 export const RiderReviewModal: React.FC<RiderReviewModalProps> = ({
@@ -18,6 +19,7 @@ export const RiderReviewModal: React.FC<RiderReviewModalProps> = ({
   existingReview,
   lang,
   onClose,
+  onSaved,
 }) => {
   const { user, profile } = useAuth();
   const { notify } = useToast();
@@ -43,18 +45,20 @@ export const RiderReviewModal: React.FC<RiderReviewModalProps> = ({
     }
     setSubmitting(true);
     const reviewId = existingReview?.reviewId || `RREV-${order.orderId}`;
+    const savedData: RiderReview = {
+      reviewId,
+      orderId: order.orderId,
+      riderId: order.riderId,
+      riderName: (order.riderName || 'Rider').slice(0, 120),
+      customerId: user.uid,
+      customerName: (profile?.displayName || user.displayName || 'Customer').slice(0, 120),
+      rating: Math.min(5, Math.max(1, Math.round(rating))),
+      comment: comment.trim().slice(0, 600),
+      createdAt: existingReview?.createdAt ?? serverTimestamp(),
+    };
     try {
-      await setDoc(doc(db, 'riderReviews', reviewId), {
-        reviewId,
-        orderId: order.orderId,
-        riderId: order.riderId,
-        riderName: (order.riderName || 'Rider').slice(0, 120),
-        customerId: user.uid,
-        customerName: (profile?.displayName || user.displayName || 'Customer').slice(0, 120),
-        rating: Math.min(5, Math.max(1, Math.round(rating))),
-        comment: comment.trim().slice(0, 600),
-        createdAt: existingReview?.createdAt ?? serverTimestamp(),
-      });
+      await setDoc(doc(db, 'riderReviews', reviewId), savedData);
+      onSaved?.({ ...savedData, createdAt: existingReview?.createdAt ?? Date.now() });
       notify(
         lang === 'bn'
           ? 'রাইডারের রেটিং ও মতামত সফলভাবে সংরক্ষিত হয়েছে।'
