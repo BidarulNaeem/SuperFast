@@ -215,6 +215,24 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [publishingBundle, setPublishingBundle] = useState(false);
   const [lastBundleSummary, setLastBundleSummary] = useState('');
   const bundlePublishTimerRef = useRef<number | null>(null);
+  const latestCatalogRef = useRef({
+    locations: adminLocations,
+    categories: adminCategories,
+    shops: adminShops,
+    products: adminProducts,
+    heroSlides,
+    settings,
+    branding,
+  });
+  latestCatalogRef.current = {
+    locations: adminLocations,
+    categories: adminCategories,
+    shops: adminShops,
+    products: adminProducts,
+    heroSlides,
+    settings,
+    branding,
+  };
   const [monitorOrder, setMonitorOrder] = useState<Order | null>(null);
   const [memoState, setMemoState] = useState<{
     orderId: string;
@@ -656,34 +674,131 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     } catch (err) {
       console.warn('Audit log write failed:', err);
     }
-    // Refresh only the single mutated collection so Admin UI stays fresh without full 12-listener reload
-    if (targetPath.startsWith('products')) void fetchCollection('products', true);
-    else if (targetPath.startsWith('shops')) void fetchCollection('shops', true);
-    else if (targetPath.startsWith('categories')) void fetchCollection('categories', true);
-    else if (targetPath.startsWith('heroSlides')) void fetchCollection('heroSlides', true);
-    else if (targetPath.startsWith('locations')) void fetchCollection('locations', true);
-    else if (targetPath.startsWith('deliveryPersonnel')) void fetchCollection('riders', true);
-    else if (targetPath.startsWith('users')) void fetchCollection('customers', true);
-    else if (targetPath.startsWith('riderReports')) void fetchCollection('riderReports', true);
-    else if (targetPath.startsWith('returns')) void fetchCollection('returns', true);
-    // Rebuild single-doc public catalog bundles (debounced 2.5s) so customers/riders spend 1 doc read
+    // Patch ONLY the single mutated document (1 read!) instead of re-downloading entire 150-doc collections (2,000+ reads!)
+    const parts = targetPath.split('/').filter(Boolean);
+    const colName = parts[0] || '';
+    const docId = parts.length === 2 ? parts[1] : '';
+
+    const patchSingleDoc = async <T extends object>(
+      collectionKey: string,
+      firestoreCol: string,
+      idField: string,
+      currentList: T[],
+      setter: React.Dispatch<React.SetStateAction<T[]>>
+    ): Promise<T[] | null> => {
+      if (!docId || docId.includes('..') || currentList.length === 0) {
+        await fetchCollection(collectionKey, true);
+        return null;
+      }
+      try {
+        const snap = await getDoc(doc(db, firestoreCol, docId));
+        const filtered = currentList.filter(
+          (item) => String((item as Record<string, unknown>)[idField]) !== docId
+        );
+        const updatedList = snap.exists() ? [snap.data() as T, ...filtered] : filtered;
+        setter(updatedList);
+        void idbSet(`admin_col_${collectionKey}_v1`, { ts: Date.now(), data: updatedList });
+        return updatedList;
+      } catch {
+        return null;
+      }
+    };
+
+    let patchedProducts: Product[] | undefined;
+    let patchedShops: Shop[] | undefined;
+    let patchedCategories: Category[] | undefined;
+    let patchedSlides: HeroSlide[] | undefined;
+    let patchedLocations: LocationNode[] | undefined;
+
+    if (colName === 'products') {
+      const next = await patchSingleDoc<Product>('products', 'products', 'productId', latestCatalogRef.current.products, setAdminProducts);
+      if (next) {
+        patchedProducts = next;
+        latestCatalogRef.current.products = next;
+      }
+    } else if (colName === 'shops') {
+      const next = await patchSingleDoc<Shop>('shops', 'shops', 'shopId', latestCatalogRef.current.shops, setAdminShops);
+      if (next) {
+        patchedShops = next;
+        latestCatalogRef.current.shops = next;
+      }
+    } else if (colName === 'categories') {
+      const next = await patchSingleDoc<Category>('categories', 'categories', 'categoryId', latestCatalogRef.current.categories, setAdminCategories);
+      if (next) {
+        patchedCategories = next;
+        latestCatalogRef.current.categories = next;
+      }
+    } else if (colName === 'heroSlides') {
+      const next = await patchSingleDoc<HeroSlide>('heroSlides', 'heroSlides', 'slideId', latestCatalogRef.current.heroSlides, setHeroSlides);
+      if (next) {
+        next.sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0) || a.slideId.localeCompare(b.slideId));
+        patchedSlides = next;
+        latestCatalogRef.current.heroSlides = next;
+      }
+    } else if (colName === 'locations') {
+      const next = await patchSingleDoc<LocationNode>('locations', 'locations', 'locationId', latestCatalogRef.current.locations, setAdminLocations);
+      if (next) {
+        patchedLocations = next;
+        latestCatalogRef.current.locations = next;
+      }
+    } else if (colName === 'deliveryPersonnel') {
+      await patchSingleDoc<DeliveryPersonnel>('riders', 'deliveryPersonnel', 'riderId', riders, setRiders);
+    } else if (colName === 'users') {
+      await patchSingleDoc<UserProfile>('customers', 'users', 'uid', customers, setCustomers);
+    } else if (colName === 'riderReports') {
+      await patchSingleDoc<RiderReport>('riderReports', 'riderReports', 'reportId', riderReports, setRiderReports);
+    } else if (colName === 'returns') {
+      await patchSingleDoc<ReturnRequest>('returns', 'returns', 'returnId', returns, setReturns);
+    }
+
+    // Rebuild single-doc public catalog bundles using IN-MEMORY state (0 extra product/shop reads!)
     if (isCatalogAffectingPath(targetPath)) {
       void clearCatalogCacheTimestamp();
       if (bundlePublishTimerRef.current) {
         window.clearTimeout(bundlePublishTimerRef.current);
       }
+      const override = {
+        ...(patchedProducts ? { products: patchedProducts } : {}),
+        ...(patchedShops ? { shops: patchedShops } : {}),
+        ...(patchedCategories ? { categories: patchedCategories } : {}),
+        ...(patchedSlides ? { heroSlides: patchedSlides } : {}),
+        ...(patchedLocations ? { locations: patchedLocations } : {}),
+      };
       bundlePublishTimerRef.current = window.setTimeout(() => {
         bundlePublishTimerRef.current = null;
-        void handlePublishBundle(true);
-      }, 2500);
+        void handlePublishBundle(true, override);
+      }, 600);
     }
   };
 
-  const handlePublishBundle = async (silent = false) => {
+  const handlePublishBundle = async (
+    silent = false,
+    override?: Partial<typeof latestCatalogRef.current>
+  ) => {
     if (publishingBundle) return;
     setPublishingBundle(true);
     try {
-      const res = await publishCatalogBundle(db);
+      const cur = latestCatalogRef.current;
+      const merged = {
+        locations: override?.locations ?? cur.locations,
+        categories: override?.categories ?? cur.categories,
+        shops: override?.shops ?? cur.shops,
+        products: override?.products ?? cur.products,
+        heroSlides: override?.heroSlides ?? cur.heroSlides,
+        settings: override?.settings ?? cur.settings,
+        branding: override?.branding ?? cur.branding,
+      };
+      // Reuse in-memory arrays when loaded so publishing costs 0 redundant collection reads!
+      const preload = {
+        ...(merged.locations.length > 0 ? { locations: merged.locations } : {}),
+        ...(merged.categories.length > 0 ? { categories: merged.categories } : {}),
+        ...(merged.shops.length > 0 ? { shops: merged.shops } : {}),
+        ...(merged.products.length > 0 ? { products: merged.products } : {}),
+        ...(merged.heroSlides.length > 0 ? { heroSlides: merged.heroSlides } : {}),
+        ...(merged.settings ? { settings: merged.settings } : {}),
+        ...(merged.branding ? { branding: merged.branding } : {}),
+      };
+      const res = await publishCatalogBundle(db, preload);
       await clearCatalogCacheTimestamp();
       const summary = `v${res.version} · কাস্টমার বান্ডেল ${Math.ceil(res.bundleBytes / 1024)} KB · রাইডার ${Math.ceil(res.riderBundleBytes / 1024)} KB${
         res.mediaChunks > 0 ? ` · ছবি ${res.mediaChunks} চ্যাংক (${Math.ceil(res.mediaBytes / 1024)} KB)` : ' · সব ছবি URL'

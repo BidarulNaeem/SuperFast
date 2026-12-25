@@ -268,24 +268,57 @@ export async function bumpCatalogVersion(db: Firestore): Promise<void> {
   }
 }
 
+export interface PublishBundlePreload {
+  locations?: LocationNode[];
+  categories?: Category[];
+  shops?: Shop[];
+  products?: Product[];
+  heroSlides?: HeroSlide[];
+  settings?: PlatformSettings;
+  branding?: PortalBranding;
+  publicRiders?: PublicRiderDispatch[];
+}
+
 /**
  * Compiles ALL active public catalog data into:
  *  1) catalogMeta/bundle       (compact text + URL images -> 1 doc read, ~3-10 read units!)
  *  2) catalogMeta/riderBundle  (locations + settings -> 1 doc read, ~1-2 read units!)
  *  3) catalogMeta/media_0..N   (ONLY for legacy inline base64 images, versioned separately!)
  *  4) catalogMeta/version      (1-read version counter)
+ *
+ * When `preload` arrays are supplied from Admin memory/IndexedDB, zero redundant
+ * Firestore collection reads occur during publishing!
  */
-export async function publishCatalogBundle(db: Firestore): Promise<PublishBundleResult> {
+export async function publishCatalogBundle(
+  db: Firestore,
+  preload?: PublishBundlePreload
+): Promise<PublishBundleResult> {
   const [locSnap, catSnap, riderSnap, settingsSnap, brandingSnap, shopSnap, prodSnap, slideSnap, verSnap] =
     await Promise.all([
-      getDocs(query(collection(db, 'locations'), where('isActive', '==', true), limit(150))),
-      getDocs(query(collection(db, 'categories'), where('isActive', '==', true), limit(50))),
-      getDocs(query(collection(db, 'publicRiders'), where('approvalStatus', '==', 'approved'), limit(40))),
-      getDoc(doc(db, 'platformSettings', 'global')).catch(() => null),
-      getDoc(doc(db, 'portalBranding', 'global')).catch(() => null),
-      getDocs(query(collection(db, 'shops'), where('isActive', '==', true), limit(80))),
-      getDocs(query(collection(db, 'products'), where('isActive', '==', true), limit(150))),
-      getDocs(query(collection(db, 'heroSlides'), where('isActive', '==', true), limit(12))).catch(() => null),
+      preload?.locations
+        ? Promise.resolve(null)
+        : getDocs(query(collection(db, 'locations'), where('isActive', '==', true), limit(150))),
+      preload?.categories
+        ? Promise.resolve(null)
+        : getDocs(query(collection(db, 'categories'), where('isActive', '==', true), limit(50))),
+      preload?.publicRiders
+        ? Promise.resolve(null)
+        : getDocs(query(collection(db, 'publicRiders'), where('approvalStatus', '==', 'approved'), limit(40))),
+      preload?.settings
+        ? Promise.resolve(null)
+        : getDoc(doc(db, 'platformSettings', 'global')).catch(() => null),
+      preload?.branding
+        ? Promise.resolve(null)
+        : getDoc(doc(db, 'portalBranding', 'global')).catch(() => null),
+      preload?.shops
+        ? Promise.resolve(null)
+        : getDocs(query(collection(db, 'shops'), where('isActive', '==', true), limit(80))),
+      preload?.products
+        ? Promise.resolve(null)
+        : getDocs(query(collection(db, 'products'), where('isActive', '==', true), limit(150))),
+      preload?.heroSlides
+        ? Promise.resolve(null)
+        : getDocs(query(collection(db, 'heroSlides'), where('isActive', '==', true), limit(12))).catch(() => null),
       getDoc(doc(db, CATALOG_META_COLLECTION, CATALOG_VERSION_DOC_ID)).catch(() => null),
     ]);
 
@@ -297,30 +330,51 @@ export async function publishCatalogBundle(db: Firestore): Promise<PublishBundle
 
   const mediaEntries: Record<string, string> = {};
 
-  const locations = locSnap.docs.map((d) => stripTimestamps(d.data() as unknown as Record<string, unknown>) as unknown as LocationNode);
-  const categories = catSnap.docs.map((d) => stripTimestamps(d.data() as unknown as Record<string, unknown>) as unknown as Category);
-  const publicRiders = riderSnap.docs.map((d) => stripTimestamps(d.data() as unknown as Record<string, unknown>) as unknown as PublicRiderDispatch);
-  const settings = settingsSnap && settingsSnap.exists()
-    ? (stripTimestamps(settingsSnap.data() as unknown as Record<string, unknown>) as unknown as PlatformSettings)
-    : undefined;
+  const locations = (preload?.locations
+    ? preload.locations.filter((l) => l.isActive)
+    : (locSnap ? locSnap.docs.map((d) => d.data() as LocationNode) : [])
+  ).map((l) => stripTimestamps(l as unknown as Record<string, unknown>) as unknown as LocationNode);
+
+  const categories = (preload?.categories
+    ? preload.categories.filter((c) => c.isActive)
+    : (catSnap ? catSnap.docs.map((d) => d.data() as Category) : [])
+  ).map((c) => stripTimestamps(c as unknown as Record<string, unknown>) as unknown as Category);
+
+  const publicRiders = (preload?.publicRiders
+    ? preload.publicRiders.filter((r) => r.approvalStatus === 'approved')
+    : (riderSnap ? riderSnap.docs.map((d) => d.data() as PublicRiderDispatch) : [])
+  ).map((r) => stripTimestamps(r as unknown as Record<string, unknown>) as unknown as PublicRiderDispatch);
+
+  const settings = preload?.settings
+    ? (stripTimestamps(preload.settings as unknown as Record<string, unknown>) as unknown as PlatformSettings)
+    : settingsSnap && settingsSnap.exists()
+      ? (stripTimestamps(settingsSnap.data() as unknown as Record<string, unknown>) as unknown as PlatformSettings)
+      : undefined;
 
   let branding: PortalBranding | undefined;
-  if (brandingSnap && brandingSnap.exists()) {
-    const raw = brandingSnap.data() as Partial<PortalBranding>;
-    const custLogo = isInlineDataImage(raw.customerLogoUrl) ? (mediaEntries['logo:customer'] = raw.customerLogoUrl, '') : (raw.customerLogoUrl || '');
-    const riderLogo = isInlineDataImage(raw.riderLogoUrl) ? (mediaEntries['logo:rider'] = raw.riderLogoUrl, '') : (raw.riderLogoUrl || '');
-    const adminLogo = isInlineDataImage(raw.adminLogoUrl) ? (mediaEntries['logo:admin'] = raw.adminLogoUrl, '') : (raw.adminLogoUrl || '');
+  const rawBranding: Partial<PortalBranding> | null = preload?.branding
+    ? preload.branding
+    : brandingSnap && brandingSnap.exists()
+      ? (brandingSnap.data() as Partial<PortalBranding>)
+      : null;
+  if (rawBranding) {
+    const custLogo = isInlineDataImage(rawBranding.customerLogoUrl) ? (mediaEntries['logo:customer'] = rawBranding.customerLogoUrl, '') : (rawBranding.customerLogoUrl || '');
+    const riderLogo = isInlineDataImage(rawBranding.riderLogoUrl) ? (mediaEntries['logo:rider'] = rawBranding.riderLogoUrl, '') : (rawBranding.riderLogoUrl || '');
+    const adminLogo = isInlineDataImage(rawBranding.adminLogoUrl) ? (mediaEntries['logo:admin'] = rawBranding.adminLogoUrl, '') : (rawBranding.adminLogoUrl || '');
     branding = {
       brandingId: 'global',
       customerLogoUrl: custLogo,
       riderLogoUrl: riderLogo,
       adminLogoUrl: adminLogo,
-      showBrandText: raw.showBrandText !== false,
+      showBrandText: rawBranding.showBrandText !== false,
     };
   }
 
-  const shops = shopSnap.docs.map((d) => {
-    const s = stripTimestamps(d.data() as unknown as Record<string, unknown>) as unknown as Shop;
+  const rawShops = preload?.shops
+    ? preload.shops.filter((s) => s.isActive)
+    : (shopSnap ? shopSnap.docs.map((d) => d.data() as Shop) : []);
+  const shops = rawShops.map((orig) => {
+    const s = stripTimestamps(orig as unknown as Record<string, unknown>) as unknown as Shop;
     if (isInlineDataImage(s.imageUrl)) {
       mediaEntries[`shop:${s.shopId}`] = s.imageUrl;
       return { ...s, imageUrl: '' };
@@ -328,8 +382,11 @@ export async function publishCatalogBundle(db: Firestore): Promise<PublishBundle
     return s;
   });
 
-  const products = prodSnap.docs.map((d) => {
-    const p = stripTimestamps(d.data() as unknown as Record<string, unknown>) as unknown as Product;
+  const rawProducts = preload?.products
+    ? preload.products.filter((p) => p.isActive)
+    : (prodSnap ? prodSnap.docs.map((d) => d.data() as Product) : []);
+  const products = rawProducts.map((orig) => {
+    const p = stripTimestamps(orig as unknown as Record<string, unknown>) as unknown as Product;
     let nextImg = p.imageUrl;
     if (isInlineDataImage(p.imageUrl)) {
       mediaEntries[`prod:${p.productId}`] = p.imageUrl;
@@ -351,22 +408,23 @@ export async function publishCatalogBundle(db: Firestore): Promise<PublishBundle
     };
   });
 
-  const heroSlides = slideSnap
-    ? slideSnap.docs
-        .map((d) => {
-          const sl = stripTimestamps(d.data() as unknown as Record<string, unknown>) as unknown as HeroSlide;
-          if (isInlineDataImage(sl.imageUrl)) {
-            mediaEntries[`slide:${sl.slideId}`] = sl.imageUrl;
-            return { ...sl, imageUrl: '' };
-          }
-          return sl;
-        })
-        .sort(
-          (a, b) =>
-            (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0) ||
-            a.slideId.localeCompare(b.slideId)
-        )
-    : [];
+  const rawSlides = preload?.heroSlides
+    ? preload.heroSlides.filter((sl) => sl.isActive)
+    : (slideSnap ? slideSnap.docs.map((d) => d.data() as HeroSlide) : []);
+  const heroSlides = rawSlides
+    .map((orig) => {
+      const sl = stripTimestamps(orig as unknown as Record<string, unknown>) as unknown as HeroSlide;
+      if (isInlineDataImage(sl.imageUrl)) {
+        mediaEntries[`slide:${sl.slideId}`] = sl.imageUrl;
+        return { ...sl, imageUrl: '' };
+      }
+      return sl;
+    })
+    .sort(
+      (a, b) =>
+        (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0) ||
+        a.slideId.localeCompare(b.slideId)
+    );
 
   // Pack legacy inline base64 images into <= 350 KB chunks
   const mediaChunksList: Array<Record<string, string>> = [];

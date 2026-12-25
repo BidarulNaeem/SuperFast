@@ -119,6 +119,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   const photoCacheLoadedRef = useRef(false);
   const fetchedBaseIdsRef = useRef<Set<string>>(new Set());
   const inFlightBaseIdsRef = useRef<Set<string>>(new Set());
+  const privateCacheLoadedRef = useRef(false);
   const isMountedRef = useRef(true);
   const [riderReviews, setRiderReviews] = useState<RiderReview[]>([]);
   const [shopClosedOrder, setShopClosedOrder] = useState<Order | null>(null);
@@ -561,6 +562,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   // so localStorage never overflows and completed history orders never waste reads on app open)
   useEffect(() => {
     const IDB_PHOTO_KEY = 'rider_product_photos_v2';
+    const IDB_FETCHED_IDS_KEY = 'rider_fetched_product_ids_v1';
     const LEGACY_PHOTO_KEY = 'superfast_rider_product_photos_v2';
 
     const runPhotoSync = async () => {
@@ -571,7 +573,15 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         } catch {
           // Ignore storage error
         }
-        const saved = await idbGet<Record<string, string>>(IDB_PHOTO_KEY);
+        const [saved, cachedIds] = await Promise.all([
+          idbGet<Record<string, string>>(IDB_PHOTO_KEY),
+          idbGet<string[]>(IDB_FETCHED_IDS_KEY),
+        ]);
+        if (Array.isArray(cachedIds)) {
+          cachedIds.forEach((id) => {
+            if (typeof id === 'string' && id) fetchedBaseIdsRef.current.add(id);
+          });
+        }
         if (saved && typeof saved === 'object' && Object.keys(saved).length > 0 && isMountedRef.current) {
           productPhotosRef.current = { ...saved, ...productPhotosRef.current };
           setProductPhotos((prev) => ({ ...saved, ...prev }));
@@ -651,6 +661,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         })
       );
 
+      void idbSet(IDB_FETCHED_IDS_KEY, Array.from(fetchedBaseIdsRef.current));
       if (Object.keys(next).length > 0) {
         const merged = { ...productPhotosRef.current, ...next };
         productPhotosRef.current = merged;
@@ -662,7 +673,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     };
 
     void runPhotoSync();
-  }, [availableOrders, myOrders, previewOrder, doorstepReturnOrder]);
+  }, [availableOrders.length, myOrders.length, previewOrder?.orderId, doorstepReturnOrder?.orderId]);
 
   // Keep refs synced so private fetches never re-read already loaded docs
   useEffect(() => {
@@ -697,30 +708,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     }
   };
 
-  // Load isolated customer contact PII and road photos automatically ONLY for active/return-pending orders
-  // (Saves up to ~160 Firestore reads per app open for riders with large order histories.)
-  useEffect(() => {
-    if (!authReady || !user) {
-      setPrivateContacts({});
-      setDeliveryPhotos({});
-      return;
-    }
-    const assignedOrderIds = new Set(myOrders.map((o) => o.orderId));
-    setPrivateContacts((prev) => {
-      const pruned: Record<string, OrderPrivateContact> = {};
-      Object.entries(prev).forEach(([id, val]) => {
-        if (assignedOrderIds.has(id)) pruned[id] = val;
-      });
-      return pruned;
-    });
-    setDeliveryPhotos((prev) => {
-      const pruned: Record<string, OrderDeliveryPhotos> = {};
-      Object.entries(prev).forEach(([id, val]) => {
-        if (assignedOrderIds.has(id)) pruned[id] = val;
-      });
-      return pruned;
-    });
-
+  const activePrivateOrderIdsKey = useMemo(() => {
     const ACTIVE_PRIVATE_STATUSES = [
       'Accepted',
       'Shopping / Preparing',
@@ -729,29 +717,63 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       'Return Requested',
       'Return Approved',
     ];
-    const ordersNeedingPrivate = myOrders.filter((o) => ACTIVE_PRIVATE_STATUSES.includes(o.status));
-    if (ordersNeedingPrivate.length === 0) return;
+    return myOrders
+      .filter((o) => ACTIVE_PRIVATE_STATUSES.includes(o.status))
+      .map((o) => o.orderId)
+      .sort()
+      .join(',');
+  }, [myOrders]);
+
+  // Load isolated customer contact PII and road photos ONCE per active order (permanently cached in IndexedDB
+  // so status updates Accepted -> Picked Up -> On The Way -> Delivered NEVER re-read base64 road photos!)
+  useEffect(() => {
+    if (!authReady || !user) {
+      setPrivateContacts({});
+      setDeliveryPhotos({});
+      privateCacheLoadedRef.current = false;
+      return;
+    }
+    const IDB_PRIVATE_KEY = `rider_private_cache_v1_${user.uid}`;
+    const targetIds = activePrivateOrderIdsKey.split(',').filter(Boolean);
+    if (targetIds.length === 0) return;
 
     let active = true;
     const loadPrivateDetails = async () => {
+      if (!privateCacheLoadedRef.current) {
+        privateCacheLoadedRef.current = true;
+        const cached = await idbGet<{
+          contacts?: Record<string, OrderPrivateContact>;
+          photos?: Record<string, OrderDeliveryPhotos>;
+        }>(IDB_PRIVATE_KEY);
+        if (!active) return;
+        if (cached?.contacts) {
+          privateContactsRef.current = { ...cached.contacts, ...privateContactsRef.current };
+          setPrivateContacts((prev) => ({ ...cached.contacts, ...prev }));
+        }
+        if (cached?.photos) {
+          deliveryPhotosRef.current = { ...cached.photos, ...deliveryPhotosRef.current };
+          setDeliveryPhotos((prev) => ({ ...cached.photos, ...prev }));
+        }
+      }
+
       const nextContacts: Record<string, OrderPrivateContact> = {};
       const nextPhotos: Record<string, OrderDeliveryPhotos> = {};
-      for (const ord of ordersNeedingPrivate) {
-        if (!privateContactsRef.current[ord.orderId]) {
+      for (const orderId of targetIds) {
+        if (!privateContactsRef.current[orderId]) {
           try {
-            const snap = await getDoc(doc(db, 'orders', ord.orderId, 'private', 'contact'));
+            const snap = await getDoc(doc(db, 'orders', orderId, 'private', 'contact'));
             if (snap.exists()) {
-              nextContacts[ord.orderId] = snap.data() as OrderPrivateContact;
+              nextContacts[orderId] = snap.data() as OrderPrivateContact;
             }
           } catch {
             // Revoked or unavailable
           }
         }
-        if (!deliveryPhotosRef.current[ord.orderId]) {
+        if (!deliveryPhotosRef.current[orderId]) {
           try {
-            const pSnap = await getDoc(doc(db, 'orders', ord.orderId, 'private', 'deliveryPhotos'));
+            const pSnap = await getDoc(doc(db, 'orders', orderId, 'private', 'deliveryPhotos'));
             if (pSnap.exists()) {
-              nextPhotos[ord.orderId] = pSnap.data() as OrderDeliveryPhotos;
+              nextPhotos[orderId] = pSnap.data() as OrderDeliveryPhotos;
             }
           } catch {
             // Revoked or unavailable
@@ -759,18 +781,28 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         }
       }
       if (!active) return;
+      const mergedContacts = { ...privateContactsRef.current, ...nextContacts };
+      const mergedPhotos = { ...deliveryPhotosRef.current, ...nextPhotos };
       if (Object.keys(nextContacts).length > 0) {
-        setPrivateContacts((prev) => ({ ...prev, ...nextContacts }));
+        privateContactsRef.current = mergedContacts;
+        setPrivateContacts(mergedContacts);
       }
       if (Object.keys(nextPhotos).length > 0) {
-        setDeliveryPhotos((prev) => ({ ...prev, ...nextPhotos }));
+        deliveryPhotosRef.current = mergedPhotos;
+        setDeliveryPhotos(mergedPhotos);
+      }
+      if (Object.keys(nextContacts).length > 0 || Object.keys(nextPhotos).length > 0) {
+        await idbSet(IDB_PRIVATE_KEY, {
+          contacts: mergedContacts,
+          photos: mergedPhotos,
+        });
       }
     };
     void loadPrivateDetails();
     return () => {
       active = false;
     };
-  }, [authReady, user, myOrders]);
+  }, [authReady, user, activePrivateOrderIdsKey]);
 
   // Silently cache the OTP secret in memory (NEVER rendered in UI) for 'On The Way' orders
   // so delivery verification works reliably even on flaky mobile connections at the customer's door.
@@ -1029,23 +1061,24 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         notify('কাস্টমারের দেওয়া ৪ সংখ্যার সঠিক OTP লিখুন।', 'error');
         return;
       }
-      // Verify securely: getDoc (cache/network) -> token refresh + getDocFromServer -> memory cache fallback
-      let expected = '';
+      // Verify securely: use pre-cached OTP first (0 reads!), otherwise fetch from Firestore
+      let expected = otpCacheRef.current[order.orderId] || '';
       let lastErrCode = '';
       const otpRef = doc(db, 'orders', order.orderId, 'security', 'otp');
-      try {
-        const otpSnap = await getDoc(otpRef);
-        if (otpSnap.exists()) {
-          const secret = otpSnap.data() as OrderOtpSecret;
-          expected = normalizeOtpDigits(String(secret.otp ?? ''));
-          if (expected.length === 4) {
-            otpCacheRef.current[order.orderId] = expected;
+      if (!expected) {
+        try {
+          const otpSnap = await getDoc(otpRef);
+          if (otpSnap.exists()) {
+            const secret = otpSnap.data() as OrderOtpSecret;
+            expected = normalizeOtpDigits(String(secret.otp ?? ''));
+            if (expected.length === 4) {
+              otpCacheRef.current[order.orderId] = expected;
+            }
+          } else {
+            notify('এই অর্ডারের জন্য OTP পাওয়া যায়নি।', 'error');
+            return;
           }
-        } else {
-          notify('এই অর্ডারের জন্য OTP পাওয়া যায়নি।', 'error');
-          return;
-        }
-      } catch (firstErr) {
+        } catch (firstErr) {
         const code1 = (firstErr as { code?: string })?.code || '';
         lastErrCode = code1 || (firstErr instanceof Error ? firstErr.message : 'unknown');
         console.warn('OTP primary read failed, retrying with refreshed token:', lastErrCode);
@@ -1072,6 +1105,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
             expected = otpCacheRef.current[order.orderId];
           }
         }
+      }
       }
 
       if (!expected) {

@@ -2,7 +2,7 @@ import { CustomerPhotoCategory } from '../types';
 
 export const ALLOWED_IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
 export const MAX_RAW_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB raw upload limit
-export const MAX_COMPRESSED_DATA_URL_LENGTH = 260_000; // Fits 3 photos safely under Firestore 1 MB doc limit
+export const MAX_COMPRESSED_DATA_URL_LENGTH = 36_000; // ~26 KB JPEG max to keep Firestore read units minimal
 
 export function getPrivatePhotoPath(uid: string, category: CustomerPhotoCategory): string {
   return `customerPrivate/${uid}/photos/${category}`;
@@ -119,7 +119,7 @@ export async function compressPrivateImage(
       el.src = objectUrl;
     });
 
-    const maxDim = 800;
+    const maxDim = 500;
     const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
     const targetW = Math.max(1, Math.round(img.width * scale));
     const targetH = Math.max(1, Math.round(img.height * scale));
@@ -131,15 +131,26 @@ export async function compressPrivateImage(
     if (!ctx) throw new Error('Canvas image processing is unavailable in this browser.');
     ctx.drawImage(img, 0, 0, targetW, targetH);
 
-    let quality = 0.76;
+    let quality = 0.66;
     let dataUrl = canvas.toDataURL('image/jpeg', quality);
-    while (dataUrl.length > MAX_COMPRESSED_DATA_URL_LENGTH && quality > 0.42) {
-      quality -= 0.1;
+    while (dataUrl.length > MAX_COMPRESSED_DATA_URL_LENGTH && quality > 0.34) {
+      quality -= 0.08;
       dataUrl = canvas.toDataURL('image/jpeg', quality);
     }
 
     if (dataUrl.length > MAX_COMPRESSED_DATA_URL_LENGTH) {
-      throw new Error('Compressed image is still too large. Choose a simpler or smaller photo.');
+      const shrinkScale = 0.72;
+      canvas.width = Math.max(1, Math.round(targetW * shrinkScale));
+      canvas.height = Math.max(1, Math.round(targetH * shrinkScale));
+      const shrinkCtx = canvas.getContext('2d');
+      if (shrinkCtx) {
+        shrinkCtx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        dataUrl = canvas.toDataURL('image/jpeg', 0.48);
+      }
+    }
+
+    if (dataUrl.length > MAX_COMPRESSED_DATA_URL_LENGTH) {
+      throw new Error('ছবিটি অনেক বড়। আরও ছোট বা কম রেজোলিউশনের ছবি দিন।');
     }
 
     const base64Part = dataUrl.split(',')[1] || '';
@@ -171,8 +182,8 @@ export async function compressCatalogImage(
     throw new Error('ছবির সাইজ সর্বোচ্চ ৫ MB হতে পারে।');
   }
 
-  const maxDim = options?.maxDim ?? 900;
-  const maxLength = options?.maxLength ?? MAX_COMPRESSED_DATA_URL_LENGTH;
+  const maxDim = options?.maxDim ?? 400;
+  const maxLength = options?.maxLength ?? 28_000;
 
   const objectUrl = URL.createObjectURL(file);
   try {
@@ -194,22 +205,21 @@ export async function compressCatalogImage(
     if (!ctx) throw new Error('Image processing is unavailable in this browser.');
     ctx.drawImage(img, 0, 0, targetW, targetH);
 
-    let quality = 0.78;
+    let quality = 0.68;
     let dataUrl = canvas.toDataURL('image/jpeg', quality);
-    while (dataUrl.length > maxLength && quality > 0.36) {
+    while (dataUrl.length > maxLength && quality > 0.32) {
       quality -= 0.08;
       dataUrl = canvas.toDataURL('image/jpeg', quality);
     }
 
     if (dataUrl.length > maxLength) {
-      // Final downscale pass for busy high-resolution photos inside 4-photo variants
-      const shrinkScale = 0.72;
+      const shrinkScale = 0.7;
       canvas.width = Math.max(1, Math.round(targetW * shrinkScale));
       canvas.height = Math.max(1, Math.round(targetH * shrinkScale));
       const shrinkCtx = canvas.getContext('2d');
       if (shrinkCtx) {
         shrinkCtx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        dataUrl = canvas.toDataURL('image/jpeg', 0.62);
+        dataUrl = canvas.toDataURL('image/jpeg', 0.48);
       }
     }
 
@@ -222,14 +232,14 @@ export async function compressCatalogImage(
   }
 }
 
-/** Compact variant photo compressor so 4 variant photos fit well inside Firestore's 1 MiB doc limit. */
+/** Compact variant photo compressor (~13 KB JPEG) to keep Firestore read units tiny. */
 export async function compressVariantImage(file: File): Promise<string> {
-  return compressCatalogImage(file, { maxDim: 640, maxLength: 165_000 });
+  return compressCatalogImage(file, { maxDim: 300, maxLength: 18_000 });
 }
 
 /**
- * Compresses a header logo image (max 360px, <= 120 KB) preserving PNG/WebP transparency when possible.
- * Ensures all 3 portal logos fit safely inside one Firestore document.
+ * Compresses a header logo image (max 220px, ~18 KB) preserving PNG/WebP transparency when possible.
+ * Ensures all 3 portal logos stay compact inside one Firestore document.
  */
 export async function compressLogoImage(file: File): Promise<string> {
   if (!ALLOWED_IMAGE_MIME_TYPES.includes(file.type as (typeof ALLOWED_IMAGE_MIME_TYPES)[number])) {
@@ -239,8 +249,8 @@ export async function compressLogoImage(file: File): Promise<string> {
     throw new Error('ছবির সাইজ সর্বোচ্চ ৫ MB হতে পারে।');
   }
 
-  const maxDim = 360;
-  const maxLength = 120_000;
+  const maxDim = 220;
+  const maxLength = 24_000;
   const objectUrl = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {

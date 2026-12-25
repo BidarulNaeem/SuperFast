@@ -10,7 +10,7 @@ import {
   setDoc,
   where,
 } from 'firebase/firestore';
-import { Bell, ShoppingBag } from 'lucide-react';
+import { Bell, RefreshCw, ShoppingBag } from 'lucide-react';
 import {
   AppLang,
   AppNotification,
@@ -44,7 +44,7 @@ import { DEFAULT_PLATFORM_SETTINGS } from './lib/pricing';
 import { getProductVariants, resolveProductForVariant } from './lib/units';
 import { AuthProvider, PortalAuthScope, usePortalAuth } from './context/AuthContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { ToastProvider } from './components/Toast';
+import { ToastProvider, useToast } from './components/Toast';
 import { SuperFastLogo } from './components/Logo';
 import { NotificationsDrawer } from './components/NotificationsDrawer';
 import { NotificationCenterBridge } from './components/NotificationCenterBridge';
@@ -82,7 +82,7 @@ const STORAGE_HERO_SLIDES_KEY = 'superfast_hero_slides_v1';
 const STORAGE_BRANDING_KEY = 'superfast_portal_branding_v1';
 const STORAGE_CATALOG_TS_KEY = 'superfast_catalog_fetched_at_v1';
 const CATALOG_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7-day permanent fallback cache for returning devices
-const CATALOG_VERSION_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000; // Same-day re-opens cost 0 reads; check 1-read version marker once per day
+const CATALOG_VERSION_CHECK_INTERVAL_MS = 60 * 1000; // Re-check tiny 1-read version marker after 1 min so new products show up quickly
 const IDB_FULL_CATALOG_KEY = 'catalog_full_v2';
 const IDB_RIDER_META_KEY = 'catalog_rider_meta_v1';
 const IDB_MEDIA_CACHE_KEY = 'catalog_media_v1';
@@ -324,9 +324,11 @@ function SuperFastShell() {
     }
   }, []);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [refreshingCatalog, setRefreshingCatalog] = useState(false);
   const [requestedAuthMode, setRequestedAuthMode] = useState<'register' | 'signin' | null>(null);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [focusRiderOrderId, setFocusRiderOrderId] = useState<string | null>(null);
+  const { notify } = useToast();
 
   const prevPortalRef = useRef<PortalView>(portal);
   const lastCatalogFetchRef = useRef<number>(0);
@@ -1019,6 +1021,49 @@ function SuperFastShell() {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            {portal === 'customer' && (
+              <button
+                type="button"
+                disabled={refreshingCatalog}
+                onClick={() => {
+                  if (refreshingCatalog) return;
+                  setRefreshingCatalog(true);
+                  void (async () => {
+                    try {
+                      const cached = await idbGet<{
+                        ts?: number;
+                        catalogVersion?: number | null;
+                      }>(IDB_FULL_CATALOG_KEY);
+                      const remoteVersion = await fetchRemoteCatalogVersion(db);
+                      if (
+                        cached &&
+                        remoteVersion !== null &&
+                        cached.catalogVersion === remoteVersion
+                      ) {
+                        lastCatalogFetchRef.current = Date.now();
+                        notify(
+                          lang === 'bn' ? 'সব তথ্য আপ-টু-ডেট আছে।' : 'Everything is up to date.',
+                          'info'
+                        );
+                        return;
+                      }
+                      await loadCatalog(() => false, 'customer', remoteVersion);
+                      notify(
+                        lang === 'bn' ? 'নতুন পণ্য ও তথ্য আপডেট হয়েছে।' : 'Catalog refreshed.',
+                        'success'
+                      );
+                    } finally {
+                      setRefreshingCatalog(false);
+                    }
+                  })();
+                }}
+                title={lang === 'bn' ? 'রিফ্রেশ করুন' : 'Refresh'}
+                aria-label={lang === 'bn' ? 'রিফ্রেশ করুন' : 'Refresh'}
+                className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200 transition-colors cursor-pointer shrink-0 disabled:opacity-60"
+              >
+                <RefreshCw className={`w-4 h-4 ${refreshingCatalog ? 'animate-spin' : ''}`} />
+              </button>
+            )}
             {activeAuth.user && (portal !== 'customer' || customerIsActive) && (
               <button
                 type="button"
