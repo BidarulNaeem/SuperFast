@@ -13,6 +13,7 @@ import {
 } from 'firebase/firestore';
 import { Check, CheckCheck, Lock, MessageSquare, Send, X } from 'lucide-react';
 import { handleFirestoreError, OperationType } from '../lib/firebase';
+import { playNotificationSound } from '../lib/notifications';
 import { ChatMessage, Order } from '../types';
 import { useAuth } from '../context/AuthContext';
 
@@ -37,11 +38,15 @@ export const OrderChatModal: React.FC<OrderChatModalProps> = ({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const seenMsgIdsRef = useRef<Set<string>>(new Set());
+  const msgSeededRef = useRef(false);
 
   const chatIsOpen = !readOnlyMonitor && ACTIVE_CHAT_STATUSES.includes(order.status);
 
   useEffect(() => {
     if (!user) return;
+    seenMsgIdsRef.current.clear();
+    msgSeededRef.current = false;
     const msgPath = `conversations/${order.orderId}/messages`;
     const q = query(collection(db, msgPath), orderBy('createdAt', 'asc'), limit(150));
     const unsubscribe = onSnapshot(
@@ -49,6 +54,22 @@ export const OrderChatModal: React.FC<OrderChatModalProps> = ({
       (snap) => {
         const list = snap.docs.map((d) => d.data() as ChatMessage);
         setMessages(list);
+
+        if (!msgSeededRef.current) {
+          for (const msg of list) seenMsgIdsRef.current.add(msg.messageId);
+          msgSeededRef.current = true;
+        } else if (!readOnlyMonitor) {
+          let hasIncoming = false;
+          for (const msg of list) {
+            if (!seenMsgIdsRef.current.has(msg.messageId)) {
+              seenMsgIdsRef.current.add(msg.messageId);
+              if (msg.senderId !== user.uid) hasIncoming = true;
+            }
+          }
+          if (hasIncoming) {
+            playNotificationSound('chat', true);
+          }
+        }
 
         // Mark unread messages from the other party as read
         if (!readOnlyMonitor) {
@@ -66,7 +87,7 @@ export const OrderChatModal: React.FC<OrderChatModalProps> = ({
       }
     );
     return unsubscribe;
-  }, [order.orderId, user, readOnlyMonitor]);
+  }, [order.orderId, user, readOnlyMonitor, db]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });

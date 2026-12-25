@@ -1189,8 +1189,8 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
             await setDoc(doc(db, 'notifications', rNotifId), {
               notificationId: rNotifId,
               recipientId: r.riderId,
-              title: `New delivery request (${orderId})`,
-              body: `${group.shop.name} · ${locationLabel} · ${formatKg(breakdown.totalWeightKg)} · Your fee: ${formatBDT(breakdown.riderAllocation)}`,
+              title: `নতুন অর্ডার এসেছে! (${orderId})`,
+              body: `${group.shop.name} · ${locationLabel} · ${formatKg(breakdown.totalWeightKg)} · আপনার ফি: ${formatBDT(breakdown.riderAllocation)}`,
               type: 'order_request',
               orderId,
               isRead: false,

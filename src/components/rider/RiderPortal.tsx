@@ -259,8 +259,10 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     const locs = authLocsKey.split(',').filter(Boolean).slice(0, 10);
     const byLoc = new Map<string, Order[]>();
     const CLOCK_SKEW_GRACE_MS = 60 * 60 * 1000;
+    const seenOrderIds = new Set<string>();
+    let seededLocations = new Set<string>();
 
-    const rebuildAvailable = () => {
+    const rebuildAvailable = (triggerAlertsForNew: boolean) => {
       const now = Date.now();
       const merged = new Map<string, Order>();
       byLoc.forEach((ordersForLoc) => {
@@ -276,6 +278,30 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       });
       const list = Array.from(merged.values());
       list.sort((a, b) => b.orderId.localeCompare(a.orderId));
+
+      if (!triggerAlertsForNew) {
+        for (const o of list) seenOrderIds.add(o.orderId);
+      } else {
+        for (const o of list) {
+          if (!seenOrderIds.has(o.orderId)) {
+            seenOrderIds.add(o.orderId);
+            window.dispatchEvent(
+              new CustomEvent('superfast:sticky-alert', {
+                detail: {
+                  notificationId: `LIVE-ORD-${o.orderId}`,
+                  recipientId: user.uid,
+                  title: `নতুন অর্ডার এসেছে! (${o.orderId})`,
+                  body: `${o.shopName} · ${o.locationLabel} · ${formatKg(o.totalWeightKg)} · আপনার ফি: ${formatBDT(o.riderAllocation)}`,
+                  type: 'order_request',
+                  orderId: o.orderId,
+                  isRead: false,
+                },
+              })
+            );
+          }
+        }
+      }
+
       setAvailableOrders(list);
     };
 
@@ -293,12 +319,14 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       onSnapshot(
         q,
         (snap) => {
+          const isInitialForLoc = !seededLocations.has(locId);
+          seededLocations.add(locId);
           byLoc.set(
             locId,
             snap.docs.map((d) => d.data() as Order)
           );
           setOrdersSyncError('');
-          rebuildAvailable();
+          rebuildAvailable(!isInitialForLoc);
         },
         (err) => {
           const code = (err as { code?: string })?.code || '';
@@ -327,7 +355,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
             console.warn(`Available rider orders refresh (${locId}):`, code);
           }
         })
-      ).then(() => rebuildAvailable());
+      ).then(() => rebuildAvailable(true));
     };
 
     let hiddenAt = 0;
@@ -484,42 +512,43 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       setRiderReviews([]);
       return;
     }
-    const cacheKey = `superfast_rider_reviews_${user.uid}`;
-    const TTL_MS = 15 * 60 * 1000;
+    const riderTargetId = rider?.riderId || user.uid;
+    const cacheKey = `superfast_rider_reviews_${riderTargetId}`;
     try {
       const raw = localStorage.getItem(cacheKey);
       if (raw) {
         const parsed = JSON.parse(raw) as { ts: number; items: RiderReview[] };
         if (Array.isArray(parsed.items)) {
           setRiderReviews(parsed.items);
-          if (Date.now() - Number(parsed.ts || 0) < TTL_MS) return;
         }
       }
     } catch {
       // Ignore cache error
     }
-    let active = true;
     const q = query(
       collection(db, 'riderReviews'),
-      where('riderId', '==', user.uid),
+      where('riderId', '==', riderTargetId),
       limit(40)
     );
-    void getDocs(q)
-      .then((snap) => {
-        if (!active) return;
+    // Live listener so customer ratings appear immediately on the rider's dashboard
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
         const list = snap.docs.map((d) => d.data() as RiderReview);
+        list.sort((a, b) => b.reviewId.localeCompare(a.reviewId));
         setRiderReviews(list);
         try {
           localStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), items: list }));
         } catch {
           // Ignore quota error
         }
-      })
-      .catch((err) => console.warn('Rider reviews fetch:', err instanceof Error ? err.message : err));
+      },
+      (err) => console.warn('Rider reviews listener:', err instanceof Error ? err.message : err)
+    );
     return () => {
-      active = false;
+      unsub();
     };
-  }, [authReady, user, isRiderRole]);
+  }, [authReady, user, isRiderRole, rider?.riderId]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -1512,13 +1541,44 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
           <p className="text-xs text-slate-500">{lang === 'bn' ? 'ক্রেতাদের রেটিং' : 'Customer rating'}</p>
           <p className="text-2xl font-bold font-mono text-amber-600 tabular-nums mt-1 flex items-center gap-1.5">
             <Star className="w-5 h-5 fill-amber-400 text-amber-400" />
-            {ratingStats.count > 0 ? ratingStats.avg.toFixed(1) : 'New'}
+            {ratingStats.count > 0 ? ratingStats.avg.toFixed(1) : '0.0'}
           </p>
           <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
             {lang === 'bn' ? `${ratingStats.count}টি রিভিউ` : `${ratingStats.count} review${ratingStats.count === 1 ? '' : 's'}`}
           </p>
         </div>
       </div>
+
+      {riderReviews.length > 0 && (
+        <div className="border border-amber-200 bg-amber-50/50 rounded-xl p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+              <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
+              {lang === 'bn' ? 'সর্বশেষ কাস্টমার রেটিং ও মতামত' : 'Latest Customer Ratings'}
+            </p>
+            <span className="text-[11px] font-mono text-amber-800 font-semibold">
+              {ratingStats.avg.toFixed(1)} / 5 ({ratingStats.count})
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {riderReviews.slice(0, 3).map((rev) => (
+              <div key={rev.reviewId} className="bg-white border border-amber-100 rounded-lg p-3 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-800 truncate">{rev.customerName}</span>
+                  <span className="inline-flex items-center gap-0.5 text-[11px] font-mono font-bold text-amber-600 shrink-0">
+                    <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                    {rev.rating}.0
+                  </span>
+                </div>
+                {rev.comment && (
+                  <p className="text-xs text-slate-600 line-clamp-2">{rev.comment}</p>
+                )}
+                <p className="text-[10px] font-mono text-slate-400">{rev.orderId}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {(() => {
         const isOrderOpenForRider = (ord: Order) =>
@@ -1780,25 +1840,36 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
             const contact = privateContacts[ord.orderId];
             const dPhotos = deliveryPhotos[ord.orderId];
             return (
-              <div key={ord.orderId} className="border border-slate-200 rounded-xl p-5 bg-white space-y-4">
+              <div
+                key={ord.orderId}
+                className={`rounded-xl p-5 bg-white space-y-4 border-2 ${
+                  ord.status === 'Delivered'
+                    ? 'border-emerald-300'
+                    : ord.status === 'Cancelled' || ord.status === 'Returned'
+                      ? 'border-red-300'
+                      : 'border-slate-200'
+                }`}
+              >
                 <div className="flex flex-wrap justify-between gap-2 pb-3 border-b border-slate-100">
                   <div>
                     <div className="flex flex-wrap items-center gap-2 mb-1">
                       <p className="text-xs font-mono text-slate-500">{ord.orderId}</p>
                       <span
-                        className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${
+                        className={`text-[11px] font-bold px-2.5 py-0.5 rounded border ${
                           ord.status === 'Delivered'
-                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                            : ord.status === 'Returned'
-                              ? 'bg-red-50 border-red-200 text-red-800'
+                            ? 'bg-emerald-600 border-emerald-700 text-white'
+                            : ord.status === 'Cancelled' || ord.status === 'Returned'
+                              ? 'bg-red-600 border-red-700 text-white'
                               : 'bg-slate-100 border-slate-200 text-slate-700'
                         }`}
                       >
                         {ord.status === 'Delivered'
-                          ? 'কাস্টমার ডেলিভার্ড'
-                          : ord.status === 'Returned'
-                            ? 'সম্পূর্ণ ফেরত'
-                            : ord.status}
+                          ? lang === 'bn' ? 'কাস্টমার ডেলিভার্ড (সম্পন্ন)' : 'Delivered'
+                          : ord.status === 'Cancelled'
+                            ? lang === 'bn' ? 'ক্যানসেল হয়েছে' : 'Cancelled'
+                            : ord.status === 'Returned'
+                              ? lang === 'bn' ? 'সম্পূর্ণ ফেরত' : 'Returned'
+                              : ord.status}
                       </span>
                       {ord.shopPaymentStatus === 'due' && ord.subtotal > 0 && (
                         <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900">

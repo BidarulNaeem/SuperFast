@@ -121,11 +121,6 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
     }
   }, [user, profile, fullName, phone, address]);
 
-  const locationCheck = useMemo(() => {
-    if (!locationChain.neighborhoodId) return null;
-    return resolveLocationChain(locationChain, locations);
-  }, [locationChain, locations]);
-
   // If user is suspended, show clean locked message
   if (user && profile && profile.status === 'suspended') {
     return (
@@ -206,7 +201,7 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
     }
     const locCheck = resolveLocationChain(locationChain, locations);
     if (!locCheck.valid) {
-      setFormError(locCheck.reason || 'অ্যাডমিন কর্তৃক চালু করা একটি সক্রিয় ডেলিভারি লোকেশন নির্বাচন করুন।');
+      setFormError('অনুগ্রহ করে সম্পূর্ণ বাজার নির্বাচন করুন।');
       return;
     }
     if (!roadSidePhoto1 || !roadSidePhoto2) {
@@ -547,7 +542,10 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
               lang={lang}
               locations={locations}
               value={locationChain}
-              onChange={(next) => setLocationChain(next)}
+              onChange={(next) => {
+                setLocationChain(next);
+                if (formError) setFormError('');
+              }}
               activeOnly
               loading={locationsLoading}
             />
