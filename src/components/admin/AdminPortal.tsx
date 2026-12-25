@@ -31,6 +31,7 @@ import {
   KeyRound,
   LayoutDashboard,
   Lock,
+  LogOut,
   MapPin,
   MessageSquare,
   Package,
@@ -62,6 +63,7 @@ import {
   PortalBranding,
   Product,
   ReturnRequest,
+  RiderFeeApproval,
   RiderReport,
   RiderReportStatus,
   RiderReview,
@@ -166,7 +168,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   branding,
   onBrandingUpdated,
 }) => {
-  const { user, isSuperAdmin, changeAccountPassword } = useAuth();
+  const { user, isSuperAdmin, changeAccountPassword, signOut } = useAuth();
   const { notify } = useToast();
 
   const [section, setSectionState] = useState<AdminSection>(getAdminSectionFromUrl);
@@ -254,6 +256,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   }>({ order: null, loading: false });
 
   const [draftSettings, setDraftSettings] = useState<PlatformSettings>(settings);
+  const [feeApproveInputs, setFeeApproveInputs] = useState<Record<string, string>>({});
+  const [approvingFeeRiderId, setApprovingFeeRiderId] = useState<string | null>(null);
   const [adminCurrentPassword, setAdminCurrentPassword] = useState('');
   const [adminNewPassword, setAdminNewPassword] = useState('');
   const [adminConfirmPassword, setAdminConfirmPassword] = useState('');
@@ -957,17 +961,25 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanTimeout = Math.max(1, Math.min(120, Number(draftSettings.orderTimeoutMinutes) || 10));
+    const cleanWhatsApp = (draftSettings.supportWhatsApp || '').trim().slice(0, 300);
+    const cleanFacebook = (draftSettings.facebookPageUrl || '').trim().slice(0, 300);
+    const nextSettings: PlatformSettings = {
+      ...draftSettings,
+      orderTimeoutMinutes: cleanTimeout,
+      supportWhatsApp: cleanWhatsApp,
+      facebookPageUrl: cleanFacebook,
+      settingsId: 'global',
+    };
     try {
       await setDoc(doc(db, 'platformSettings', 'global'), {
-        ...draftSettings,
-        orderTimeoutMinutes: cleanTimeout,
-        settingsId: 'global',
+        ...nextSettings,
         updatedAt: serverTimestamp(),
       });
+      setDraftSettings(nextSettings);
       await recordAudit(
         'update_pricing',
         'platformSettings/global',
-        `Tax=${draftSettings.statutoryTaxPercent}%, timeout=${cleanTimeout}m`
+        `Tax=${draftSettings.statutoryTaxPercent}%, timeout=${cleanTimeout}m, support updated`
       );
       notify('সেটিংস সাথে সাথেই সংরক্ষণ হয়েছে।', 'success');
     } catch (err) {
@@ -1024,6 +1036,69 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       notify(`${r.fullName} marked ${status}.`, 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `deliveryPersonnel/${r.riderId}`);
+    }
+  };
+
+  const handleApproveRiderPlatformFee = async (
+    r: DeliveryPersonnel,
+    approveDeliveries: number,
+    platformFeeAmount: number
+  ) => {
+    const cleanCount = Math.max(1, Math.floor(Number(approveDeliveries) || 0));
+    const cleanFee = Math.max(0, Math.round(Number(platformFeeAmount) || 0));
+    if (cleanCount <= 0) {
+      notify('অন্তত ১টি ডেলিভারি সংখ্যা দিন।', 'error');
+      return;
+    }
+    setApprovingFeeRiderId(r.riderId);
+    try {
+      const nowMs = Date.now();
+      const nextApprovedCount = Math.max(0, (Number(r.approvedDeliveredCount) || 0) + cleanCount);
+      const nextPaidFee = Math.max(0, (Number(r.paidPlatformFeeTotal) || 0) + cleanFee);
+      const newEntry: RiderFeeApproval = {
+        approvalId: `FEE-${nowMs}`,
+        deliveries: cleanCount,
+        platformFee: cleanFee,
+        approvedAtMs: nowMs,
+      };
+      const prevApprovals = Array.isArray(r.feeApprovals) ? r.feeApprovals : [];
+      const nextApprovals = [newEntry, ...prevApprovals].slice(0, 20);
+
+      // Single document write (0 extra reads, no catalog bundle rebuild)
+      await updateDoc(doc(db, 'deliveryPersonnel', r.riderId), {
+        approvedDeliveredCount: nextApprovedCount,
+        paidPlatformFeeTotal: nextPaidFee,
+        lastFeeApprovedAtMs: nowMs,
+        feeApprovals: nextApprovals,
+        updatedAt: serverTimestamp(),
+      });
+
+      const updatedRiders = riders.map((item) =>
+        item.riderId === r.riderId
+          ? {
+              ...item,
+              approvedDeliveredCount: nextApprovedCount,
+              paidPlatformFeeTotal: nextPaidFee,
+              lastFeeApprovedAtMs: nowMs,
+              feeApprovals: nextApprovals,
+            }
+          : item
+      );
+      setRiders(updatedRiders);
+      void idbSet('admin_col_riders_v1', { ts: nowMs, data: updatedRiders });
+      setFeeApproveInputs((prev) => {
+        const next = { ...prev };
+        delete next[r.riderId];
+        return next;
+      });
+      notify(
+        `${r.fullName}-এর ${cleanCount}টি ডেলিভারি (প্ল্যাটফর্ম ফি ${formatBDT(cleanFee)}) পেইড হিসেবে এপ্রুভ হয়েছে।`,
+        'success'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `deliveryPersonnel/${r.riderId}`);
+    } finally {
+      setApprovingFeeRiderId(null);
     }
   };
 
@@ -1238,6 +1313,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           <p className="text-[10px] text-slate-500 px-1">
             All draft locations start inactive. No fake shops or riders are added.
           </p>
+          <button
+            type="button"
+            onClick={() => void signOut()}
+            className="w-full py-2 px-3 text-xs font-semibold border border-red-200 text-red-700 bg-white rounded-lg hover:bg-red-50 cursor-pointer inline-flex items-center justify-center gap-1.5"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            সাইন আউট
+          </button>
         </div>
       </aside>
 
@@ -1444,6 +1527,113 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           </div>
                         )}
                       </div>
+                      {/* Platform Fee Approval (Paid / Pending) */}
+                      {(() => {
+                        const completedOrders = orders
+                          .filter(
+                            (o) =>
+                              o.riderId === r.riderId &&
+                              (o.status === 'Delivered' ||
+                                (o.status === 'Returned' && o.paymentStatus === 'collected'))
+                          )
+                          .sort((a, b) => {
+                            const ta = Number(a.deliveredAtMs) || 0;
+                            const tb = Number(b.deliveredAtMs) || 0;
+                            if (ta !== tb) return ta - tb;
+                            return a.orderId.localeCompare(b.orderId);
+                          });
+                        const totalDelivered = completedOrders.length;
+                        const approvedCount = Math.max(0, Number(r.approvedDeliveredCount) || 0);
+                        const pendingCount = Math.max(0, totalDelivered - approvedCount);
+                        const defaultUnitFee = Number(settings.weightTiers?.[0]?.platformFee) || 5;
+                        const rawInput = feeApproveInputs[r.riderId];
+                        const parsedInput =
+                          rawInput !== undefined && rawInput !== ''
+                            ? Math.max(0, Math.floor(Number(rawInput) || 0))
+                            : pendingCount;
+                        const nextSlice = completedOrders.slice(
+                          approvedCount,
+                          approvedCount + parsedInput
+                        );
+                        const computedFee =
+                          nextSlice.length > 0
+                            ? nextSlice.reduce(
+                                (sum, ord) => sum + (Number(ord.platformFee) || defaultUnitFee),
+                                0
+                              ) +
+                              Math.max(0, parsedInput - nextSlice.length) * defaultUnitFee
+                            : parsedInput * defaultUnitFee;
+                        const pendingFeeTotal = completedOrders
+                          .slice(approvedCount)
+                          .reduce(
+                            (sum, ord) => sum + (Number(ord.platformFee) || defaultUnitFee),
+                            0
+                          );
+                        const lastApprovedLabel = r.lastFeeApprovedAtMs
+                          ? new Date(r.lastFeeApprovedAtMs).toLocaleDateString('en-GB', {
+                              day: '2-digit',
+                              month: 'short',
+                              year: 'numeric',
+                            })
+                          : '';
+
+                        return (
+                          <div className="pt-3 border-t border-slate-100">
+                            <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
+                              <div className="space-y-0.5 text-xs">
+                                <p className="font-semibold text-slate-900">
+                                  প্ল্যাটফর্ম ফি এপ্রুভাল (প্রতি ডেলিভারি {formatBDT(defaultUnitFee)})
+                                </p>
+                                <p className="text-slate-600 font-mono tabular-nums">
+                                  মোট সম্পন্ন: <strong>{totalDelivered}</strong> ·{' '}
+                                  <span className="text-emerald-700 font-semibold">
+                                    পেইড: {approvedCount} ({formatBDT(Number(r.paidPlatformFeeTotal) || 0)})
+                                  </span>{' '}
+                                  ·{' '}
+                                  <span className="text-amber-700 font-semibold">
+                                    পেন্ডিং: {pendingCount} ({formatBDT(pendingFeeTotal)})
+                                  </span>
+                                </p>
+                                {lastApprovedLabel && (
+                                  <p className="text-[11px] text-slate-500">
+                                    সর্বশেষ এপ্রুভ: {lastApprovedLabel}
+                                  </p>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <label className="text-[11px] text-slate-600">ডেলিভারি সংখ্যা</label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  placeholder={String(Math.max(1, pendingCount))}
+                                  value={rawInput !== undefined ? rawInput : pendingCount > 0 ? String(pendingCount) : ''}
+                                  onChange={(e) =>
+                                    setFeeApproveInputs((prev) => ({
+                                      ...prev,
+                                      [r.riderId]: e.target.value,
+                                    }))
+                                  }
+                                  className="w-20 px-2.5 py-1.5 text-xs font-mono border border-slate-300 bg-white rounded-lg"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={
+                                    approvingFeeRiderId === r.riderId || parsedInput <= 0
+                                  }
+                                  onClick={() =>
+                                    void handleApproveRiderPlatformFee(r, parsedInput, computedFee)
+                                  }
+                                  className="px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                                >
+                                  {approvingFeeRiderId === r.riderId
+                                    ? 'এপ্রুভ হচ্ছে...'
+                                    : `এপ্রুভ করুন (পেইড · ${formatBDT(computedFee)})`}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
                       {/* Customer Ratings & Reviews for this rider */}
                       {(() => {
                         const rReviews = riderReviews.filter((rev) => rev.riderId === r.riderId);
@@ -2020,8 +2210,54 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 Multi-shop checkout
               </label>
             </div>
+            <div className="pt-4 border-t border-slate-200 space-y-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">হেল্প ও সাপোর্ট এবং ফেসবুক পেজ</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  কাস্টমারের বাম পাশের থ্রি-লাইন মেনুতে এই WhatsApp সাপোর্ট ও ফেসবুক পেজ লিংক দেখানো হবে।
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="text-xs font-medium text-slate-700">
+                    WhatsApp সাপোর্ট নম্বর বা লিংক
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="যেমন: 8801712345678 অথবা https://wa.me/8801712345678"
+                    value={draftSettings.supportWhatsApp || ''}
+                    maxLength={300}
+                    onChange={(e) =>
+                      setDraftSettings({
+                        ...draftSettings,
+                        supportWhatsApp: e.target.value,
+                      })
+                    }
+                    className="w-full mt-1 px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-700">
+                    ফেসবুক পেজ লিংক
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="যেমন: https://facebook.com/yourpage"
+                    value={draftSettings.facebookPageUrl || ''}
+                    maxLength={300}
+                    onChange={(e) =>
+                      setDraftSettings({
+                        ...draftSettings,
+                        facebookPageUrl: e.target.value,
+                      })
+                    }
+                    className="w-full mt-1 px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+            </div>
             <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-3">
-              Voluntary return charges no longer use a fixed ৳20 fee. Returns are automatically calculated on the backend from the exact returned product weight: <strong>0–30 kg = ৳20</strong>, <strong>&gt;30–60 kg = ৳40</strong>, <strong>&gt;60–80 kg = ৳50</strong>, <strong>&gt;80 kg = ৳80</strong> (separate from refund amount).
+              ডেলিভারি চার্জ ডিফল্ট: <strong>0–30 kg = ৳25</strong> (রাইডার ৳20 + প্ল্যাটফর্ম ফি ৳5)। Voluntary return charges are calculated separately on the backend from returned product weight: <strong>0–30 kg = ৳20</strong>, <strong>&gt;30–60 kg = ৳40</strong>, <strong>&gt;60–80 kg = ৳50</strong>, <strong>&gt;80 kg = ৳80</strong>.
             </p>
             <button type="submit" className="px-6 py-2.5 bg-emerald-700 text-white text-sm font-semibold rounded-lg hover:bg-emerald-800 cursor-pointer">
               Save System Settings

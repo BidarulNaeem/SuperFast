@@ -623,7 +623,9 @@ export const RiderProfileModal: React.FC<RiderProfileModalProps> = ({
                       className="border border-slate-200 rounded-xl p-3.5 bg-white space-y-1.5"
                     >
                       <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <p className="text-xs font-bold text-slate-900">{rev.customerName}</p>
+                        <p className="text-xs font-semibold text-slate-600">
+                          {lang === 'bn' ? 'যাচাইকৃত রেটিং' : 'Verified Rating'}
+                        </p>
                         <div className="flex items-center gap-0.5">
                           {[1, 2, 3, 4, 5].map((s) => (
                             <Star
@@ -643,7 +645,6 @@ export const RiderProfileModal: React.FC<RiderProfileModalProps> = ({
                       {rev.comment && (
                         <p className="text-xs text-slate-700 leading-relaxed">{rev.comment}</p>
                       )}
-                      <p className="text-[10px] font-mono text-slate-400">{rev.orderId}</p>
                     </div>
                   ))}
                 </div>

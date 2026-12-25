@@ -111,8 +111,8 @@ export const HeroBannerManagementSection: React.FC<HeroBannerManagementSectionPr
     setUploading(true);
     try {
       const compressed = await compressCatalogImage(file, {
-        maxDim: 720,
-        maxLength: 48_000,
+        maxDim: 480,
+        maxLength: 13_000,
       });
       setImageUrl(compressed);
       notify('ব্যানার ছবি সফলভাবে প্রস্তুত হয়েছে।', 'success');

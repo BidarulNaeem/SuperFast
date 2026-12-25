@@ -10,7 +10,19 @@ import {
   setDoc,
   where,
 } from 'firebase/firestore';
-import { Bell, RefreshCw, ShoppingBag } from 'lucide-react';
+import {
+  Bell,
+  ExternalLink,
+  HelpCircle,
+  LogOut,
+  Menu,
+  Package,
+  RefreshCw,
+  ShoppingBag,
+  Store,
+  User as UserIcon,
+  X,
+} from 'lucide-react';
 import {
   AppLang,
   AppNotification,
@@ -324,6 +336,7 @@ function SuperFastShell() {
     }
   }, []);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [customerMenuOpen, setCustomerMenuOpen] = useState(false);
   const [refreshingCatalog, setRefreshingCatalog] = useState(false);
   const [requestedAuthMode, setRequestedAuthMode] = useState<'register' | 'signin' | null>(null);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
@@ -444,16 +457,26 @@ function SuperFastShell() {
     if (bundle) {
       let mediaMap: Record<string, string> = {};
       if (bundle.mediaChunks > 0) {
-        const cachedMedia = await idbGet<{ mediaVersion?: string; map?: Record<string, string> }>(
-          IDB_MEDIA_CACHE_KEY
-        );
+        const cachedMedia = await idbGet<{
+          mediaVersion?: string;
+          map?: Record<string, string>;
+          chunkVersions?: Record<string, string>;
+          chunksData?: Record<string, Record<string, string>>;
+        }>(IDB_MEDIA_CACHE_KEY);
         if (cachedMedia && cachedMedia.mediaVersion === bundle.mediaVersion && cachedMedia.map) {
           mediaMap = cachedMedia.map;
         } else {
-          mediaMap = await fetchCatalogMediaMap(db, bundle.mediaChunks);
+          const synced = await fetchCatalogMediaMap(db, bundle.mediaChunks, {
+            remoteChunkVersions: bundle.mediaChunkVersions,
+            cachedChunkVersions: cachedMedia?.chunkVersions,
+            cachedChunksData: cachedMedia?.chunksData,
+          });
+          mediaMap = synced.map;
           await idbSet(IDB_MEDIA_CACHE_KEY, {
             mediaVersion: bundle.mediaVersion,
-            map: mediaMap,
+            map: synced.map,
+            chunkVersions: synced.chunkVersions,
+            chunksData: synced.chunksData,
           });
         }
       }
@@ -996,28 +1019,58 @@ function SuperFastShell() {
         ? 'bg-blue-50/75 border-blue-200'
         : 'bg-white/95 border-emerald-200/80';
 
+  const resolveWhatsAppHref = (raw?: string): string => {
+    const clean = (raw || '').trim();
+    if (!clean) return '';
+    if (/^https:\/\/(wa\.me|api\.whatsapp\.com)\//i.test(clean)) return clean;
+    const digits = clean.replace(/\D/g, '');
+    if (!digits) return '';
+    const bdDigits = digits.startsWith('01') && digits.length === 11 ? `88${digits}` : digits;
+    return `https://wa.me/${bdDigits}`;
+  };
+
+  const resolveFacebookHref = (raw?: string): string => {
+    const clean = (raw || '').trim();
+    if (!clean) return '';
+    if (/^https?:\/\//i.test(clean)) return clean;
+    return `https://${clean}`;
+  };
+
+  const whatsappHref = resolveWhatsAppHref(settings.supportWhatsApp);
+  const facebookHref = resolveFacebookHref(settings.facebookPageUrl);
+
   return (
     <div data-portal={portal} className="min-h-screen flex flex-col bg-white text-slate-900">
       {/* Dedicated Route Header (/ = Customer Green | /rider = Delivery Red | /admin = Admin Blue) */}
       <header className={`sticky top-0 z-40 backdrop-blur border-b transition-colors ${headerThemeClass}`}>
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            {portal === 'customer' && customerIsActive && (
+              <button
+                type="button"
+                onClick={() => setCustomerMenuOpen(true)}
+                aria-label={lang === 'bn' ? 'মেনু খুলুন' : 'Open menu'}
+                className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200 bg-white text-slate-800 hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200 transition-colors cursor-pointer shrink-0"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setPortal(portal)}
+              onClick={() => {
+                if (portal === 'customer') {
+                  setCustomerTab('browse');
+                }
+                setPortal(portal);
+              }}
               className="cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 rounded-md"
-              aria-label="SuperFast Home"
+              aria-label="Home"
             >
               <SuperFastLogo
                 logoUrl={activeHeaderLogoUrl}
-                showText={portalBranding.showBrandText !== false}
+                showText={false}
               />
             </button>
-            {portal !== 'customer' && (
-              <span className="px-2.5 py-1 rounded-md bg-emerald-100/80 border border-emerald-200 text-emerald-800 text-xs font-semibold whitespace-nowrap shrink-0">
-                {portal === 'rider' ? t.riderPortal : t.adminPortal}
-              </span>
-            )}
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
@@ -1092,15 +1145,7 @@ function SuperFastShell() {
                 </span>
               </button>
             )}
-            {activeAuth.user && (portal !== 'customer' || customerIsActive) ? (
-              <button
-                type="button"
-                onClick={() => void activeAuth.signOut()}
-                className="px-4 py-2 text-xs font-semibold text-slate-800 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {t.signOut}
-              </button>
-            ) : (
+            {!(activeAuth.user && (portal !== 'customer' || customerIsActive)) && (
               <button
                 type="button"
                 onClick={() => {
@@ -1121,6 +1166,170 @@ function SuperFastShell() {
           </div>
         </div>
       </header>
+
+      {/* Customer Left-Side Slide-Out Navigation Drawer */}
+      {portal === 'customer' && customerIsActive && customerMenuOpen && (
+        <div
+          className="fixed inset-0 z-[75] bg-slate-900/40 flex"
+          onClick={() => setCustomerMenuOpen(false)}
+        >
+          <aside
+            onClick={(e) => e.stopPropagation()}
+            className="w-72 max-w-[85vw] bg-white h-full border-r border-slate-200 shadow-2xl flex flex-col"
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2 bg-emerald-50/60">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-slate-900 truncate">
+                  {profile?.displayName || user?.displayName || (lang === 'bn' ? 'কাস্টমার' : 'Customer')}
+                </p>
+                {profile?.phone && (
+                  <p className="text-xs font-mono text-emerald-800 truncate">{profile.phone}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setCustomerMenuOpen(false)}
+                aria-label="Close menu"
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-white cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <nav className="flex-1 overflow-y-auto p-3 space-y-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setCustomerTab('browse');
+                  setCustomerMenuOpen(false);
+                }}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                  customerTab === 'browse'
+                    ? 'bg-emerald-700 text-white'
+                    : 'text-slate-800 hover:bg-slate-100'
+                }`}
+              >
+                <Store className="w-4 h-4 shrink-0" />
+                {lang === 'bn' ? 'দোকানসমূহ (হোম)' : 'Shops (Home)'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setCustomerTab('account');
+                  setCustomerMenuOpen(false);
+                }}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                  customerTab === 'account'
+                    ? 'bg-emerald-700 text-white'
+                    : 'text-slate-800 hover:bg-slate-100'
+                }`}
+              >
+                <UserIcon className="w-4 h-4 shrink-0" />
+                {lang === 'bn' ? 'অ্যাকাউন্ট' : 'Account'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setCustomerTab('orders');
+                  setCustomerMenuOpen(false);
+                }}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                  customerTab === 'orders'
+                    ? 'bg-emerald-700 text-white'
+                    : 'text-slate-800 hover:bg-slate-100'
+                }`}
+              >
+                <Package className="w-4 h-4 shrink-0" />
+                {lang === 'bn' ? 'আমার অর্ডার' : 'My Orders'}
+              </button>
+
+              <div className="my-2 border-t border-slate-200" />
+
+              {whatsappHref ? (
+                <a
+                  href={whatsappHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setCustomerMenuOpen(false)}
+                  className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-sm font-medium text-emerald-800 hover:bg-emerald-50 transition-colors"
+                >
+                  <span className="flex items-center gap-3">
+                    <HelpCircle className="w-4 h-4 shrink-0 text-emerald-700" />
+                    {lang === 'bn' ? 'হেল্প ও সাপোর্ট (WhatsApp)' : 'Help & Support (WhatsApp)'}
+                  </span>
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomerMenuOpen(false);
+                    notify(
+                      lang === 'bn'
+                        ? 'সাপোর্ট WhatsApp নম্বর এখনো যোগ করা হয়নি।'
+                        : 'WhatsApp support contact is not configured yet.',
+                      'info'
+                    );
+                  }}
+                  className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                >
+                  <HelpCircle className="w-4 h-4 shrink-0 text-emerald-700" />
+                  {lang === 'bn' ? 'হেল্প ও সাপোর্ট (WhatsApp)' : 'Help & Support (WhatsApp)'}
+                </button>
+              )}
+
+              {facebookHref ? (
+                <a
+                  href={facebookHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setCustomerMenuOpen(false)}
+                  className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-sm font-medium text-blue-800 hover:bg-blue-50 transition-colors"
+                >
+                  <span className="flex items-center gap-3">
+                    <ExternalLink className="w-4 h-4 shrink-0 text-blue-600" />
+                    {lang === 'bn' ? 'ফেসবুক পেজ' : 'Facebook Page'}
+                  </span>
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomerMenuOpen(false);
+                    notify(
+                      lang === 'bn'
+                        ? 'ফেসবুক পেজের লিংক এখনো যোগ করা হয়নি।'
+                        : 'Facebook page URL is not configured yet.',
+                      'info'
+                    );
+                  }}
+                  className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                >
+                  <ExternalLink className="w-4 h-4 shrink-0 text-blue-600" />
+                  {lang === 'bn' ? 'ফেসবুক পেজ' : 'Facebook Page'}
+                </button>
+              )}
+            </nav>
+
+            <div className="p-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => {
+                  setCustomerMenuOpen(false);
+                  void activeAuth.signOut();
+                }}
+                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm font-semibold hover:bg-red-100 transition-colors cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                {lang === 'bn' ? 'সাইন আউট' : 'Sign Out'}
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
 
       <PortalAuthScope portal={portal}>
         <NotificationCenterBridge

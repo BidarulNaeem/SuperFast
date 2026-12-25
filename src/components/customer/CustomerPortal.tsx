@@ -1190,7 +1190,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
               notificationId: rNotifId,
               recipientId: r.riderId,
               title: `নতুন অর্ডার এসেছে! (${orderId})`,
-              body: `${group.shop.name} · ${locationLabel} · ${formatKg(breakdown.totalWeightKg)} · আপনার ফি: ${formatBDT(breakdown.riderAllocation)}`,
+              body: `${group.shop.name} · ${locationLabel} · ${formatKg(breakdown.totalWeightKg)}`,
               type: 'order_request',
               orderId,
               isRead: false,
@@ -1408,59 +1408,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6">
-      {/* Sub-navigation & Permanent Customer Profile + Locked Location Bar */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 mb-6 border-b border-slate-200">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-full bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
-            <UserIcon className="w-5 h-5 text-emerald-700" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-sm font-semibold text-slate-900 truncate">
-              {profile?.displayName || user?.displayName || 'Customer'}
-            </p>
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600">
-              <span className="inline-flex items-center gap-1 font-medium text-emerald-800 truncate">
-                <MapPin className="w-3.5 h-3.5 shrink-0" />
-                {locationLabel}
-              </span>
-              <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
-                <Lock className="w-3 h-3" />
-                {lang === 'bn' ? 'স্থায়ী লোকেশন' : 'Saved location'}
-              </span>
-              <span className="text-slate-300">·</span>
-              <span className="text-slate-500 font-mono tabular-nums">
-                {locationShops.length} shops · {eligibleRiders.length} riders
-              </span>
-            </div>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
-          {(['browse', 'orders', 'account'] as const).map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              onClick={() => setActiveTab(tab)}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === tab
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {tab === 'browse'
-                ? lang === 'bn'
-                  ? 'দোকান ও পণ্য'
-                  : 'Browse'
-                : tab === 'orders'
-                  ? activeOrdersCount > 0
-                    ? `${t.myOrders} (${activeOrdersCount})`
-                    : t.myOrders
-                  : t.account}
-            </button>
-          ))}
-        </div>
-      </div>
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-6">
 
       {/* BROWSE VIEW */}
       {activeTab === 'browse' && (
@@ -1473,64 +1421,14 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
             </div>
           )}
 
-          {!selectedShop && (
-            <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-              {heroSlides.length > 0 && (
-                <div className="lg:col-span-8">
-                  <HeroBannerSlider
-                    slides={heroSlides}
-                    locationLabel={locationLabel}
-                    lang={lang}
-                    onSelectCategory={handleHeroCategoryClick}
-                  />
-                </div>
-              )}
-
-              <div
-                className={`${
-                  heroSlides.length > 0 ? 'lg:col-span-4' : 'lg:col-span-12'
-                } border border-slate-200 rounded-xl p-5 bg-slate-50 flex flex-col justify-between`}
-              >
-                <div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-                    <h2 className="text-sm font-bold text-slate-900">
-                      {lang === 'bn' ? 'ওজন-ভিত্তিক ডেলিভারি চার্জ' : 'Delivery fee schedule'}
-                    </h2>
-                    {heroSlides.length === 0 && (
-                      <p className="text-[11px] font-medium text-emerald-700">{locationLabel}</p>
-                    )}
-                  </div>
-                  <div
-                    className={
-                      heroSlides.length > 0
-                        ? 'divide-y divide-slate-200 text-xs'
-                        : 'grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs'
-                    }
-                  >
-                    {settings.weightTiers.map((tier) => (
-                      <div
-                        key={tier.id}
-                        className={
-                          heroSlides.length > 0
-                            ? 'py-2 flex items-center justify-between'
-                            : 'px-3 py-2.5 bg-white border border-slate-200 rounded-lg flex items-center justify-between gap-2'
-                        }
-                      >
-                        <span className="text-slate-700">{tier.label}</span>
-                        <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                          {formatBDT(tier.customerCharge)}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-                <p className="text-[11px] text-slate-500 mt-3 flex items-center gap-1.5">
-                  <Clock className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                  {lang === 'bn'
-                    ? `অর্ডার রেসপন্স সময়সীমা: ${Math.max(1, Number(settings.orderTimeoutMinutes) || 10)} মিনিট`
-                    : `Rider response window: ${Math.max(1, Number(settings.orderTimeoutMinutes) || 10)} min`}
-                </p>
-              </div>
+          {!selectedShop && heroSlides.length > 0 && (
+            <section>
+              <HeroBannerSlider
+                slides={heroSlides}
+                locationLabel={locationLabel}
+                lang={lang}
+                onSelectCategory={handleHeroCategoryClick}
+              />
             </section>
           )}
 
@@ -1956,6 +1854,14 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       {/* ORDERS TAB */}
       {activeTab === 'orders' && (
         <section className="space-y-4">
+          <button
+            type="button"
+            onClick={() => setActiveTab('browse')}
+            className="inline-flex items-center gap-1.5 text-sm font-semibold text-emerald-700 hover:underline cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            {lang === 'bn' ? 'সব দোকানে ফিরে যান' : 'Back to shops'}
+          </button>
           {!user ? (
             <div className="border border-slate-200 rounded-xl p-10 text-center">
               <p className="text-sm text-slate-600">
@@ -2093,10 +1999,12 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                         </ul>
                       </div>
                       <div className="font-mono text-xs space-y-1 text-slate-600 tabular-nums">
-                        <p>Subtotal: {formatBDT(ord.subtotal)}</p>
-                        <p>Delivery ({formatKg(ord.totalWeightKg)}): {formatBDT(ord.deliveryCharge)}</p>
-                        <p>Platform fee: {formatBDT(ord.platformFee)} · Tax: {formatBDT(ord.statutoryTax)}</p>
-                        <p className="font-semibold text-slate-900 text-sm">Total: {formatBDT(ord.finalAmount)}</p>
+                        <p>{lang === 'bn' ? 'পণ্যের দাম:' : 'Subtotal:'} {formatBDT(ord.subtotal)}</p>
+                        <p>{lang === 'bn' ? 'ডেলিভারি চার্জ:' : 'Delivery:'} {formatBDT(ord.deliveryCharge)}</p>
+                        {ord.statutoryTax > 0 && (
+                          <p>{lang === 'bn' ? 'ভ্যাট / ট্যাক্স:' : 'Tax:'} {formatBDT(ord.statutoryTax)}</p>
+                        )}
+                        <p className="font-semibold text-slate-900 text-sm">{lang === 'bn' ? 'সর্বমোট:' : 'Total:'} {formatBDT(ord.finalAmount)}</p>
                       </div>
                       <div>
                         <p className="text-xs text-slate-500">Delivery Rider</p>
@@ -2229,7 +2137,16 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
       {/* ACCOUNT TAB */}
       {activeTab === 'account' && (
-        <section className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <section className="space-y-4">
+          <button
+            type="button"
+            onClick={() => setActiveTab('browse')}
+            className="inline-flex items-center gap-1.5 text-sm font-semibold text-emerald-700 hover:underline cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            {lang === 'bn' ? 'সব দোকানে ফিরে যান' : 'Back to shops'}
+          </button>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 border border-slate-200 rounded-xl p-5 sm:p-6 bg-white space-y-4">
             <h2 className="text-lg font-semibold text-slate-900">
               {lang === 'bn' ? 'প্রোফাইল ও অ্যাকাউন্ট সেটিংস' : 'Customer Profile & Account Settings'}
@@ -2293,6 +2210,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                 </button>
               </form>
             )}
+          </div>
           </div>
         </section>
       )}
@@ -2472,10 +2390,6 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                       {p && !shopMismatch && (
                         <div className="text-xs text-slate-600 bg-slate-50 rounded-lg p-3 space-y-1 font-mono tabular-nums">
                           <div className="flex justify-between">
-                            <span>{t.totalWeight} ({p.tierLabel})</span>
-                            <span>{formatKg(p.totalWeightKg)}</span>
-                          </div>
-                          <div className="flex justify-between">
                             <span>{t.subtotal}</span>
                             <span>{formatBDT(p.subtotal)}</span>
                           </div>
@@ -2483,14 +2397,12 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                             <span>{t.deliveryFee}</span>
                             <span>{formatBDT(p.deliveryCharge)}</span>
                           </div>
-                          <div className="flex justify-between text-slate-500">
-                            <span>{t.riderAllocation} / {t.platformFee}</span>
-                            <span>{formatBDT(p.riderAllocation)} / {formatBDT(p.platformFee)}</span>
-                          </div>
-                          <div className="flex justify-between">
-                            <span>{t.statutoryTax} ({p.statutoryTaxPercent}%)</span>
-                            <span>{formatBDT(p.statutoryTax)}</span>
-                          </div>
+                          {p.statutoryTax > 0 && (
+                            <div className="flex justify-between">
+                              <span>{t.statutoryTax} ({p.statutoryTaxPercent}%)</span>
+                              <span>{formatBDT(p.statutoryTax)}</span>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>

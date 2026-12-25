@@ -2,7 +2,7 @@ import { CustomerPhotoCategory } from '../types';
 
 export const ALLOWED_IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
 export const MAX_RAW_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB raw upload limit
-export const MAX_COMPRESSED_DATA_URL_LENGTH = 36_000; // ~26 KB JPEG max to keep Firestore read units minimal
+export const MAX_COMPRESSED_DATA_URL_LENGTH = 26_000; // ~19 KB max to keep Firestore read units minimal
 
 export function getPrivatePhotoPath(uid: string, category: CustomerPhotoCategory): string {
   return `customerPrivate/${uid}/photos/${category}`;
@@ -168,8 +168,8 @@ export async function compressPrivateImage(
 }
 
 /**
- * Validates and compresses a shop or product photo into a compact JPEG data URL
- * so Admins can upload directly from disk/camera with a single click.
+ * Validates and compresses a shop or product photo into an ultra-compact WebP/JPEG data URL
+ * (~3–8 KB) so Firestore chunks stay tiny (1–10 KB) and read units stay minimal.
  */
 export async function compressCatalogImage(
   file: File,
@@ -182,8 +182,8 @@ export async function compressCatalogImage(
     throw new Error('ছবির সাইজ সর্বোচ্চ ৫ MB হতে পারে।');
   }
 
-  const maxDim = options?.maxDim ?? 400;
-  const maxLength = options?.maxLength ?? 28_000;
+  const maxDim = options?.maxDim ?? 240;
+  const maxLength = options?.maxLength ?? 10_500;
 
   const objectUrl = URL.createObjectURL(file);
   try {
@@ -194,35 +194,7 @@ export async function compressCatalogImage(
       el.src = objectUrl;
     });
 
-    const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-    const targetW = Math.max(1, Math.round(img.width * scale));
-    const targetH = Math.max(1, Math.round(img.height * scale));
-
-    const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Image processing is unavailable in this browser.');
-    ctx.drawImage(img, 0, 0, targetW, targetH);
-
-    let quality = 0.68;
-    let dataUrl = canvas.toDataURL('image/jpeg', quality);
-    while (dataUrl.length > maxLength && quality > 0.32) {
-      quality -= 0.08;
-      dataUrl = canvas.toDataURL('image/jpeg', quality);
-    }
-
-    if (dataUrl.length > maxLength) {
-      const shrinkScale = 0.7;
-      canvas.width = Math.max(1, Math.round(targetW * shrinkScale));
-      canvas.height = Math.max(1, Math.round(targetH * shrinkScale));
-      const shrinkCtx = canvas.getContext('2d');
-      if (shrinkCtx) {
-        shrinkCtx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        dataUrl = canvas.toDataURL('image/jpeg', 0.48);
-      }
-    }
-
+    const dataUrl = encodeCanvasToBudget(img, maxDim, maxLength);
     if (dataUrl.length > maxLength) {
       throw new Error('ছবিটি অনেক বড়। অনুগ্রহ করে ছোট বা কম রেজোলিউশনের ছবি দিন।');
     }
@@ -232,14 +204,93 @@ export async function compressCatalogImage(
   }
 }
 
-/** Compact variant photo compressor (~13 KB JPEG) to keep Firestore read units tiny. */
+/** Compact variant photo compressor (~3–6 KB WebP) to keep Firestore read units tiny. */
 export async function compressVariantImage(file: File): Promise<string> {
-  return compressCatalogImage(file, { maxDim: 300, maxLength: 18_000 });
+  return compressCatalogImage(file, { maxDim: 180, maxLength: 7_500 });
 }
 
 /**
- * Compresses a header logo image (max 220px, ~18 KB) preserving PNG/WebP transparency when possible.
- * Ensures all 3 portal logos stay compact inside one Firestore document.
+ * Encodes an HTMLImageElement into WebP (preferred) or JPEG under maxLength bytes.
+ */
+function encodeCanvasToBudget(
+  img: HTMLImageElement,
+  initialMaxDim: number,
+  maxLength: number,
+  preserveTransparency = false
+): string {
+  const canvas = document.createElement('canvas');
+  let curMaxDim = initialMaxDim;
+
+  const renderAt = (dim: number) => {
+    const scale = Math.min(1, dim / Math.max(img.width || 1, img.height || 1));
+    canvas.width = Math.max(1, Math.round((img.width || dim) * scale));
+    canvas.height = Math.max(1, Math.round((img.height || dim) * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Image processing is unavailable in this browser.');
+    if (!preserveTransparency) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  };
+
+  renderAt(curMaxDim);
+  let best = '';
+  const mimes: Array<'image/webp' | 'image/jpeg'> = preserveTransparency
+    ? ['image/webp', 'image/jpeg']
+    : ['image/webp', 'image/jpeg'];
+
+  for (let pass = 0; pass < 3; pass += 1) {
+    for (const mime of mimes) {
+      let quality = pass === 0 ? 0.62 : pass === 1 ? 0.46 : 0.34;
+      while (quality >= 0.22) {
+        const candidate = canvas.toDataURL(mime, quality);
+        if (candidate.startsWith(`data:${mime}`) && (!best || candidate.length < best.length)) {
+          best = candidate;
+        }
+        if (candidate.startsWith(`data:${mime}`) && candidate.length <= maxLength) {
+          return candidate;
+        }
+        quality -= 0.1;
+      }
+    }
+    curMaxDim = Math.max(96, Math.round(curMaxDim * 0.72));
+    renderAt(curMaxDim);
+  }
+  return best;
+}
+
+/**
+ * Re-compresses an existing inline base64 data URL (e.g. legacy 50-150 KB image from Firestore)
+ * down to ~2–10 KB WebP/JPEG without requiring the Admin to manually re-upload every photo.
+ */
+export async function shrinkExistingDataUrl(
+  dataUrl: string,
+  options?: { maxDim?: number; maxLength?: number; preserveTransparency?: boolean }
+): Promise<string> {
+  if (!dataUrl || !dataUrl.startsWith('data:image/')) return dataUrl;
+  const maxDim = options?.maxDim ?? 220;
+  const maxLength = options?.maxLength ?? 9_500;
+  if (dataUrl.length <= maxLength) return dataUrl;
+  if (typeof document === 'undefined' || typeof Image === 'undefined') return dataUrl;
+
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Invalid image'));
+      el.src = dataUrl;
+    });
+    const shrunk = encodeCanvasToBudget(img, maxDim, maxLength, Boolean(options?.preserveTransparency));
+    return shrunk && shrunk.length < dataUrl.length ? shrunk : dataUrl;
+  } catch {
+    return dataUrl;
+  }
+}
+
+/**
+ * Compresses a header logo image (max 180px, ~6–8 KB) preserving PNG/WebP transparency when possible.
+ * Ensures all 3 portal logos stay ultra-compact inside Firestore.
  */
 export async function compressLogoImage(file: File): Promise<string> {
   if (!ALLOWED_IMAGE_MIME_TYPES.includes(file.type as (typeof ALLOWED_IMAGE_MIME_TYPES)[number])) {
@@ -249,8 +300,8 @@ export async function compressLogoImage(file: File): Promise<string> {
     throw new Error('ছবির সাইজ সর্বোচ্চ ৫ MB হতে পারে।');
   }
 
-  const maxDim = 220;
-  const maxLength = 24_000;
+  const maxDim = 180;
+  const maxLength = 9_500;
   const objectUrl = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -260,35 +311,8 @@ export async function compressLogoImage(file: File): Promise<string> {
       el.src = objectUrl;
     });
 
-    const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-    const targetW = Math.max(1, Math.round(img.width * scale));
-    const targetH = Math.max(1, Math.round(img.height * scale));
-
-    const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Image processing is unavailable in this browser.');
-    ctx.drawImage(img, 0, 0, targetW, targetH);
-
-    // Keep transparent PNG/WebP if small enough for crisp logo edges
-    if (file.type === 'image/png' || file.type === 'image/webp') {
-      const webpUrl = canvas.toDataURL('image/webp', 0.88);
-      if (webpUrl.startsWith('data:image/webp') && webpUrl.length <= maxLength) {
-        return webpUrl;
-      }
-      const pngUrl = canvas.toDataURL('image/png');
-      if (pngUrl.length <= maxLength) {
-        return pngUrl;
-      }
-    }
-
-    let quality = 0.86;
-    let dataUrl = canvas.toDataURL('image/jpeg', quality);
-    while (dataUrl.length > maxLength && quality > 0.45) {
-      quality -= 0.08;
-      dataUrl = canvas.toDataURL('image/jpeg', quality);
-    }
+    const preserve = file.type === 'image/png' || file.type === 'image/webp';
+    const dataUrl = encodeCanvasToBudget(img, maxDim, maxLength, preserve);
     if (dataUrl.length > maxLength) {
       throw new Error('লোগো ছবিটি অনেক বড়। ছোট বা সাধারণ ছবি নির্বাচন করুন।');
     }

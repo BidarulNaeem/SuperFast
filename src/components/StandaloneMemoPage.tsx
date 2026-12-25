@@ -233,15 +233,9 @@ export const StandaloneMemoPage: React.FC = () => {
                 <span className="font-mono">{formatBDT(order.subtotal)}</span>
               </div>
               <div className="flex justify-between text-slate-700">
-                <span>ডেলিভারি চার্জ ({formatKg(order.totalWeightKg)})</span>
+                <span>ডেলিভারি চার্জ</span>
                 <span className="font-mono">{formatBDT(order.deliveryCharge)}</span>
               </div>
-              {order.platformFee > 0 && (
-                <div className="flex justify-between text-slate-600">
-                  <span>প্ল্যাটফর্ম ফি</span>
-                  <span className="font-mono">{formatBDT(order.platformFee)}</span>
-                </div>
-              )}
               {order.statutoryTax > 0 && (
                 <div className="flex justify-between text-slate-600">
                   <span>ভ্যাট / ট্যাক্স</span>

@@ -209,6 +209,13 @@ export interface Product {
   updatedAt?: unknown;
 }
 
+export interface RiderFeeApproval {
+  approvalId: string;
+  deliveries: number;
+  platformFee: number;
+  approvedAtMs: number;
+}
+
 export interface DeliveryPersonnel {
   riderId: string;
   uid: string;
@@ -226,6 +233,10 @@ export interface DeliveryPersonnel {
   rating: number;
   completedDeliveries: number;
   totalEarnings: number;
+  approvedDeliveredCount?: number;
+  paidPlatformFeeTotal?: number;
+  lastFeeApprovedAtMs?: number;
+  feeApprovals?: RiderFeeApproval[];
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -441,6 +452,8 @@ export interface PlatformSettings {
   taxLabel: string;
   multiShopCheckoutEnabled: boolean;
   orderTimeoutMinutes?: number;
+  supportWhatsApp?: string;
+  facebookPageUrl?: string;
   paymentMethods: PaymentMethodConfig[];
   updatedAt?: unknown;
 }

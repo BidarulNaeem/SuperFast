@@ -718,11 +718,13 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
           <div>
             <p className="text-xs font-semibold text-slate-500 flex items-center gap-1">
               <MapPin className="w-3.5 h-3.5 text-emerald-700" />
-              {lang === 'bn' ? 'স্থায়ী ডেলিভারি লোকেশন' : 'Permanent Delivery Location'}
+              {lang === 'bn' ? 'বাজার লোকেশন' : 'Market Location'}
             </p>
             <p className="text-sm text-slate-900 mt-0.5">{locationLabel}</p>
             <p className="text-[11px] text-slate-500 mt-0.5">
-              Changing location requires confirmation and revalidates your shopping cart and active shops.
+              {lang === 'bn'
+                ? 'বাজার পরিবর্তন করলে দোকান, পণ্য ও কার্ট পুনরায় যাচাই করা হবে।'
+                : 'Changing market location requires confirmation and revalidates your shopping cart and active shops.'}
             </p>
           </div>
           <button

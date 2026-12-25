@@ -376,6 +376,8 @@ service cloud.firestore {
         data.weightTiers is list && data.weightTiers.size() >= 1 && data.weightTiers.size() <= 10 &&
         (!('voluntaryReturnFee' in data) || (data.voluntaryReturnFee is number && data.voluntaryReturnFee >= 0)) &&
         (!('orderTimeoutMinutes' in data) || (data.orderTimeoutMinutes is number && data.orderTimeoutMinutes >= 1 && data.orderTimeoutMinutes <= 120)) &&
+        (!('supportWhatsApp' in data) || (data.supportWhatsApp is string && data.supportWhatsApp.size() <= 300)) &&
+        (!('facebookPageUrl' in data) || (data.facebookPageUrl is string && data.facebookPageUrl.size() <= 300)) &&
         data.statutoryTaxPercent is number && data.statutoryTaxPercent >= 0 && data.statutoryTaxPercent <= 50 &&
         data.multiShopCheckoutEnabled is bool;
     }
@@ -592,11 +594,12 @@ service cloud.firestore {
         ) ||
         (
           docId == 'bundle' &&
-          incoming().keys().hasOnly(['version', 'mediaVersion', 'mediaChunks', 'payloadJson', 'updatedAt']) &&
+          incoming().keys().hasOnly(['version', 'mediaVersion', 'mediaChunks', 'mediaChunkVersions', 'payloadJson', 'updatedAt']) &&
           incoming().version is int &&
           incoming().version >= 1 &&
           incoming().mediaVersion is string &&
           incoming().mediaChunks is int &&
+          (!('mediaChunkVersions' in incoming()) || incoming().mediaChunkVersions is map) &&
           incoming().payloadJson is string &&
           incoming().payloadJson.size() <= 920000
         ) ||
@@ -750,7 +753,11 @@ service cloud.firestore {
           incoming().approvalStatus == 'pending' &&
           incoming().isOnline == false &&
           incoming().completedDeliveries == 0 &&
-          incoming().totalEarnings == 0
+          incoming().totalEarnings == 0 &&
+          !('approvedDeliveredCount' in incoming()) &&
+          !('paidPlatformFeeTotal' in incoming()) &&
+          !('lastFeeApprovedAtMs' in incoming()) &&
+          !('feeApprovals' in incoming())
         )
       );
       allow update: if isValidId(riderId) && isSignedIn() && isValidRider(incoming()) && (

@@ -363,8 +363,7 @@ function renderMemoToCanvas(
     );
   }
   drawSummaryRow('পণ্যের নেট মূল্য', formatBDT(order.subtotal));
-  drawSummaryRow(`ডেলিভারি চার্জ (${formatKg(order.totalWeightKg)})`, formatBDT(order.deliveryCharge));
-  if (order.platformFee > 0) drawSummaryRow('প্ল্যাটফর্ম ফি', formatBDT(order.platformFee));
+  drawSummaryRow('ডেলিভারি চার্জ', formatBDT(order.deliveryCharge));
   if (order.statutoryTax > 0) drawSummaryRow('ভ্যাট / ট্যাক্স', formatBDT(order.statutoryTax));
 
   ctx.strokeStyle = '#0f172a';
@@ -671,7 +670,6 @@ function renderThermalReceiptCanvas(
   const extraTotals =
     (order.originalSubtotal && order.originalSubtotal > order.subtotal ? 1 : 0) +
     (order.returnedSubtotal && order.returnedSubtotal > 0 ? 1 : 0) +
-    (order.platformFee > 0 ? 1 : 0) +
     (order.statutoryTax > 0 ? 1 : 0);
 
   const totalH =
@@ -794,8 +792,7 @@ function renderThermalReceiptCanvas(
     drawKv('ফেরত বাদ', `-${formatBDT(order.returnedSubtotal)}`);
   }
   drawKv('পণ্যের নেট দাম', formatBDT(order.subtotal));
-  drawKv(`ডেলিভারি (${formatKg(order.totalWeightKg)})`, formatBDT(order.deliveryCharge));
-  if (order.platformFee > 0) drawKv('প্ল্যাটফর্ম ফি', formatBDT(order.platformFee));
+  drawKv('ডেলিভারি চার্জ', formatBDT(order.deliveryCharge));
   if (order.statutoryTax > 0) drawKv('ভ্যাট/ট্যাক্স', formatBDT(order.statutoryTax));
   drawDashed();
 
@@ -983,8 +980,7 @@ export function printThermalReceipt(
       ${order.originalSubtotal && order.originalSubtotal > order.subtotal ? `<div class="sf-kv"><span>মূল দাম</span><span>${escapeHtml(formatBDT(order.originalSubtotal))}</span></div>` : ''}
       ${order.returnedSubtotal && order.returnedSubtotal > 0 ? `<div class="sf-kv"><span>ফেরত বাদ</span><span>-${escapeHtml(formatBDT(order.returnedSubtotal))}</span></div>` : ''}
       <div class="sf-kv"><span>পণ্যের নেট দাম</span><span>${escapeHtml(formatBDT(order.subtotal))}</span></div>
-      <div class="sf-kv"><span>ডেলিভারি (${escapeHtml(formatKg(order.totalWeightKg))})</span><span>${escapeHtml(formatBDT(order.deliveryCharge))}</span></div>
-      ${order.platformFee > 0 ? `<div class="sf-kv"><span>প্ল্যাটফর্ম ফি</span><span>${escapeHtml(formatBDT(order.platformFee))}</span></div>` : ''}
+      <div class="sf-kv"><span>ডেলিভারি চার্জ</span><span>${escapeHtml(formatBDT(order.deliveryCharge))}</span></div>
       ${order.statutoryTax > 0 ? `<div class="sf-kv"><span>ভ্যাট/ট্যাক্স</span><span>${escapeHtml(formatBDT(order.statutoryTax))}</span></div>` : ''}
       <div class="sf-hr"></div>
       <div class="sf-kv sf-bold sf-md">

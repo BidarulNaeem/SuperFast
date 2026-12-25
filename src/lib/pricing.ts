@@ -3,7 +3,7 @@ import { CartItem, FaultType, OrderItem, PlatformSettings, ReturnItem, WeightTie
 export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   settingsId: 'global',
   weightTiers: [
-    { id: 't1', label: '0–30 kg', minKg: 0, maxKg: 30, customerCharge: 20, riderAllocation: 15, platformFee: 5 },
+    { id: 't1', label: '0–30 kg', minKg: 0, maxKg: 30, customerCharge: 25, riderAllocation: 20, platformFee: 5 },
     { id: 't2', label: 'Above 30–60 kg', minKg: 30, maxKg: 60, customerCharge: 40, riderAllocation: 30, platformFee: 10 },
     { id: 't3', label: 'Above 60–80 kg', minKg: 60, maxKg: 80, customerCharge: 50, riderAllocation: 38, platformFee: 12 },
     { id: 't4', label: 'Above 80 kg', minKg: 80, maxKg: null, customerCharge: 80, riderAllocation: 60, platformFee: 20 },

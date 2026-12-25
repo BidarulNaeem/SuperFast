@@ -23,6 +23,7 @@ import {
   Check,
   FileText,
   Lock,
+  LogOut,
   MessageSquare,
   Minus,
   Package,
@@ -96,7 +97,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   onClearFocusOrder,
 }) => {
   const t = COPY[lang];
-  const { user, profile, authReady } = useAuth();
+  const { user, profile, authReady, signOut } = useAuth();
   const { notify } = useToast();
   const isRiderRole = Boolean(user && profile && profile.role === 'rider');
 
@@ -292,7 +293,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                   notificationId: `LIVE-ORD-${o.orderId}`,
                   recipientId: user.uid,
                   title: `নতুন অর্ডার এসেছে! (${o.orderId})`,
-                  body: `${o.shopName} · ${o.locationLabel} · ${formatKg(o.totalWeightKg)} · আপনার ফি: ${formatBDT(o.riderAllocation)}`,
+                  body: `${o.shopName} · ${o.locationLabel} · ${formatKg(o.totalWeightKg)}`,
                   type: 'order_request',
                   orderId: o.orderId,
                   isRead: false,
@@ -834,19 +835,56 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     };
   }, [authReady, user, myOrders]);
 
-  const earnings = useMemo(() => {
-    const delivered = myOrders.filter(
-      (o) => o.status === 'Delivered' || (o.status === 'Returned' && o.paymentStatus === 'collected')
-    );
-    const pending = myOrders.filter((o) =>
+  const feeSettlement = useMemo(() => {
+    const delivered = myOrders
+      .filter(
+        (o) =>
+          o.status === 'Delivered' ||
+          (o.status === 'Returned' && o.paymentStatus === 'collected')
+      )
+      .slice()
+      .sort((a, b) => {
+        const ta = Number(a.deliveredAtMs) || 0;
+        const tb = Number(b.deliveredAtMs) || 0;
+        if (ta !== tb) return ta - tb;
+        return a.orderId.localeCompare(b.orderId);
+      });
+    const approvedCount = Math.max(0, Math.floor(Number(rider?.approvedDeliveredCount) || 0));
+    const paidOrderIds = new Set<string>();
+    delivered.slice(0, approvedCount).forEach((o) => paidOrderIds.add(o.orderId));
+    const pendingDelivered = delivered.filter((o) => !paidOrderIds.has(o.orderId));
+    const paidDelivered = delivered.filter((o) => paidOrderIds.has(o.orderId));
+    const activeOrders = myOrders.filter((o) =>
       ['Accepted', 'Shopping / Preparing', 'Picked Up', 'On The Way'].includes(o.status)
     );
+    const pendingPlatformFee = pendingDelivered.reduce(
+      (s, o) => s + (Number(o.platformFee) > 0 ? Number(o.platformFee) : 5),
+      0
+    );
+    const paidPlatformFee = Number(rider?.paidPlatformFeeTotal) ||
+      paidDelivered.reduce(
+        (s, o) => s + (Number(o.platformFee) > 0 ? Number(o.platformFee) : 5),
+        0
+      );
     return {
       completedCount: delivered.length,
-      total: delivered.reduce((s, o) => s + o.riderAllocation, 0),
-      pending: pending.reduce((s, o) => s + o.riderAllocation, 0),
+      approvedCount,
+      paidDeliveredCount: paidDelivered.length,
+      pendingDeliveredCount: pendingDelivered.length,
+      paidOrderIds,
+      paidEarnings: paidDelivered.reduce((s, o) => s + (Number(o.riderAllocation) || 0), 0),
+      pendingEarnings:
+        pendingDelivered.reduce((s, o) => s + (Number(o.riderAllocation) || 0), 0) +
+        activeOrders.reduce((s, o) => s + (Number(o.riderAllocation) || 0), 0),
+      pendingDeliveredEarnings: pendingDelivered.reduce(
+        (s, o) => s + (Number(o.riderAllocation) || 0),
+        0
+      ),
+      pendingPlatformFee,
+      paidPlatformFee,
+      approvals: Array.isArray(rider?.feeApprovals) ? rider!.feeApprovals : [],
     };
-  }, [myOrders]);
+  }, [myOrders, rider]);
 
   const ratingStats = useMemo(() => {
     if (riderReviews.length === 0) return { avg: 0, count: 0 };
@@ -1536,19 +1574,29 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
           </p>
           <h1 className="font-display text-2xl font-bold text-slate-900">{rider.fullName}</h1>
         </div>
-        {rider.approvalStatus === 'approved' && (
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {rider.approvalStatus === 'approved' && (
+            <button
+              type="button"
+              onClick={() => void toggleOnline()}
+              className={`px-5 py-2.5 rounded-lg text-sm font-semibold cursor-pointer ${
+                rider.isOnline
+                  ? 'bg-emerald-700 text-white hover:bg-emerald-800'
+                  : 'bg-slate-200 text-slate-800 hover:bg-slate-300'
+              }`}
+            >
+              {rider.isOnline ? t.online : t.offline}
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => void toggleOnline()}
-            className={`px-5 py-2.5 rounded-lg text-sm font-semibold cursor-pointer ${
-              rider.isOnline
-                ? 'bg-emerald-700 text-white hover:bg-emerald-800'
-                : 'bg-slate-200 text-slate-800 hover:bg-slate-300'
-            }`}
+            onClick={() => void signOut()}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg text-sm font-semibold border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 cursor-pointer"
           >
-            {rider.isOnline ? t.online : t.offline}
+            <LogOut className="w-4 h-4" />
+            {lang === 'bn' ? 'সাইন আউট' : 'Sign Out'}
           </button>
-        )}
+        </div>
       </div>
 
       {rider.approvalStatus !== 'approved' && (
@@ -1559,19 +1607,47 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       )}
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="border border-slate-200 rounded-xl p-5">
-          <p className="text-xs text-slate-500">Completed deliveries</p>
-          <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums mt-1">{earnings.completedCount}</p>
+        <div className="border border-slate-200 rounded-xl p-4 sm:p-5 bg-white">
+          <p className="text-xs text-slate-500">{lang === 'bn' ? 'সম্পন্ন ডেলিভারি' : 'Completed deliveries'}</p>
+          <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums mt-1">{feeSettlement.completedCount}</p>
+          <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+            <span className="text-emerald-700 font-semibold">
+              {lang === 'bn' ? `পেইড: ${feeSettlement.paidDeliveredCount}` : `Paid: ${feeSettlement.paidDeliveredCount}`}
+            </span>
+            {' · '}
+            <span className="text-amber-700 font-semibold">
+              {lang === 'bn' ? `পেন্ডিং: ${feeSettlement.pendingDeliveredCount}` : `Pending: ${feeSettlement.pendingDeliveredCount}`}
+            </span>
+          </p>
         </div>
-        <div className="border border-slate-200 rounded-xl p-5">
-          <p className="text-xs text-slate-500">Total rider earnings</p>
-          <p className="text-2xl font-bold font-mono text-emerald-700 tabular-nums mt-1">{formatBDT(earnings.total)}</p>
+        <div className="border border-amber-200 bg-amber-50/40 rounded-xl p-4 sm:p-5">
+          <p className="text-xs text-amber-900 font-medium">{lang === 'bn' ? 'ইনকাম (পেন্ডিং)' : 'Earnings (Pending)'}</p>
+          <p className="text-2xl font-bold font-mono text-amber-800 tabular-nums mt-1">{formatBDT(feeSettlement.pendingEarnings)}</p>
+          <p className="text-[11px] text-emerald-700 font-semibold mt-1 tabular-nums">
+            {lang === 'bn' ? `পেইড আয়: ${formatBDT(feeSettlement.paidEarnings)}` : `Paid: ${formatBDT(feeSettlement.paidEarnings)}`}
+          </p>
         </div>
-        <div className="border border-slate-200 rounded-xl p-5">
-          <p className="text-xs text-slate-500">Pending earnings (active)</p>
-          <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums mt-1">{formatBDT(earnings.pending)}</p>
+        <div className="border border-slate-200 rounded-xl p-4 sm:p-5 bg-white">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs text-slate-500">{lang === 'bn' ? 'প্ল্যাটফর্ম ফি (৳5/ডেলিভারি)' : 'Platform fee (৳5/order)'}</p>
+            <span
+              className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                feeSettlement.pendingPlatformFee > 0
+                  ? 'bg-amber-100 border-amber-300 text-amber-900'
+                  : 'bg-emerald-100 border-emerald-300 text-emerald-900'
+              }`}
+            >
+              {feeSettlement.pendingPlatformFee > 0
+                ? lang === 'bn' ? 'পেন্ডিং' : 'Pending'
+                : lang === 'bn' ? 'পেইড' : 'Paid'}
+            </span>
+          </div>
+          <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums mt-1">{formatBDT(feeSettlement.pendingPlatformFee)}</p>
+          <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+            {lang === 'bn' ? `এপ্রুভড পেইড ফি: ${formatBDT(feeSettlement.paidPlatformFee)}` : `Approved paid: ${formatBDT(feeSettlement.paidPlatformFee)}`}
+          </p>
         </div>
-        <div className="border border-slate-200 rounded-xl p-5">
+        <div className="border border-slate-200 rounded-xl p-4 sm:p-5 bg-white">
           <p className="text-xs text-slate-500">{lang === 'bn' ? 'ক্রেতাদের রেটিং' : 'Customer rating'}</p>
           <p className="text-2xl font-bold font-mono text-amber-600 tabular-nums mt-1 flex items-center gap-1.5">
             <Star className="w-5 h-5 fill-amber-400 text-amber-400" />
@@ -1582,6 +1658,33 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
           </p>
         </div>
       </div>
+
+      {feeSettlement.approvals.length > 0 && (
+        <div className="border border-emerald-200 bg-emerald-50/50 rounded-xl p-4 space-y-2">
+          <p className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
+            <Wallet className="w-4 h-4 text-emerald-700" />
+            {lang === 'bn' ? 'প্ল্যাটফর্ম ফি এপ্রুভাল হিস্ট্রি (পেইড)' : 'Platform Fee Approvals (Paid)'}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {feeSettlement.approvals.slice(0, 8).map((ap) => (
+              <div
+                key={ap.approvalId}
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white border border-emerald-200 text-xs"
+              >
+                <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold">
+                  {lang === 'bn' ? 'পেইড' : 'Paid'}
+                </span>
+                <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                  {lang === 'bn' ? `${ap.deliveries} ডেলিভারি` : `${ap.deliveries} orders`} · {formatBDT(ap.platformFee)}
+                </span>
+                <span className="text-[10px] text-slate-500">
+                  {new Date(ap.approvedAtMs).toLocaleDateString(lang === 'bn' ? 'bn-BD' : 'en-GB')}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {riderReviews.length > 0 && (
         <div className="border border-amber-200 bg-amber-50/50 rounded-xl p-4 space-y-2.5">
@@ -1730,9 +1833,12 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                     <p className="text-xs text-slate-600 truncate">{ord.locationLabel}</p>
                   </div>
                   <div className="text-right shrink-0">
-                    <p className="text-xs text-slate-500">{lang === 'bn' ? 'আপনার ফি' : 'Your fee'}</p>
+                    <p className="text-xs text-slate-500">{lang === 'bn' ? 'ডেলিভারি চার্জ' : 'Delivery'}</p>
                     <p className="font-mono font-bold text-emerald-700 text-lg tabular-nums">
-                      {formatBDT(ord.riderAllocation)}
+                      {formatBDT(ord.deliveryCharge)}
+                    </p>
+                    <p className="text-[10px] font-mono text-slate-500 tabular-nums">
+                      {lang === 'bn' ? `প্ল্যাটফর্ম ফি: ${formatBDT(ord.platformFee || 5)}` : `Platform fee: ${formatBDT(ord.platformFee || 5)}`}
                     </p>
                   </div>
                 </div>
@@ -1905,6 +2011,17 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                               ? lang === 'bn' ? 'সম্পূর্ণ ফেরত' : 'Returned'
                               : ord.status}
                       </span>
+                      {(ord.status === 'Delivered' || (ord.status === 'Returned' && ord.paymentStatus === 'collected')) && (
+                        feeSettlement.paidOrderIds.has(ord.orderId) ? (
+                          <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-emerald-100 border border-emerald-300 text-emerald-900">
+                            {lang === 'bn' ? 'ইনকাম: পেইড' : 'Earnings: Paid'}
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900">
+                            {lang === 'bn' ? 'ইনকাম: পেন্ডিং' : 'Earnings: Pending'}
+                          </span>
+                        )
+                      )}
                       {ord.shopPaymentStatus === 'due' && ord.subtotal > 0 && (
                         <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900">
                           দোকানের ডিউ: {formatBDT(ord.subtotal)}
@@ -1967,7 +2084,9 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                   <div className="text-right font-mono tabular-nums">
                     <p className="text-xs text-slate-500">Collect ({ord.paymentMethod.toUpperCase()})</p>
                     <p className="text-base font-bold text-slate-900">{formatBDT(ord.finalAmount)}</p>
-                    <p className="text-xs text-emerald-700">Your fee: {formatBDT(ord.riderAllocation)}</p>
+                    <p className="text-[11px] text-slate-600">
+                      {lang === 'bn' ? `প্ল্যাটফর্ম ফি: ${formatBDT(ord.platformFee || 5)}` : `Platform fee: ${formatBDT(ord.platformFee || 5)}`}
+                    </p>
                   </div>
                 </div>
 
@@ -2305,7 +2424,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
             <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums bg-slate-50 p-3 rounded-lg">
               <span>{lang === 'bn' ? 'মোট বিল:' : 'Order total:'} <strong>{formatBDT(previewOrder.finalAmount)}</strong></span>
               <span>{lang === 'bn' ? 'ডেলিভারি চার্জ:' : 'Delivery charge:'} <strong>{formatBDT(previewOrder.deliveryCharge)}</strong></span>
-              <span>{lang === 'bn' ? 'আপনার ফি:' : 'Your fee:'} <strong className="text-emerald-700">{formatBDT(previewOrder.riderAllocation)}</strong></span>
+              <span>{lang === 'bn' ? 'প্ল্যাটফর্ম ফি:' : 'Platform fee:'} <strong className="text-slate-900">{formatBDT(previewOrder.platformFee || 5)}</strong></span>
               <span>{lang === 'bn' ? 'মোট ওজন:' : 'Weight:'} <strong>{formatKg(previewOrder.totalWeightKg)}</strong></span>
             </div>
 

@@ -23,13 +23,18 @@ import {
   Shop,
 } from '../types';
 
+import { shrinkExistingDataUrl } from './photos';
+import { idbGet, idbSet } from './catalogCache';
+
 export const CATALOG_META_COLLECTION = 'catalogMeta';
 export const CATALOG_VERSION_DOC_ID = 'version';
 export const CATALOG_BUNDLE_DOC_ID = 'bundle';
 export const RIDER_BUNDLE_DOC_ID = 'riderBundle';
 
-const MAX_MEDIA_CHUNK_BYTES = 350_000; // Safely below Firestore's 1 MiB doc limit
-const MAX_MEDIA_CHUNKS_TO_CLEAN = 12;
+const TARGET_MEDIA_CHUNK_BYTES = 10_000; // 1–10 KB target chunk size so updates cost 1–3 read units!
+const MAX_MEDIA_CHUNK_DOCS = 95; // Safely under media_[0-9]{1,2} (0..99)
+const MAX_MEDIA_CHUNKS_TO_CLEAN = 100;
+const IDB_ADMIN_MEDIA_LAYOUT_KEY = 'admin_media_layout_v1';
 
 const CATALOG_AFFECTING_PREFIXES = [
   'products',
@@ -40,7 +45,6 @@ const CATALOG_AFFECTING_PREFIXES = [
   'portalBranding',
   'platformSettings',
   'publicRiders',
-  'deliveryPersonnel',
 ];
 
 export function isCatalogAffectingPath(targetPath: string): boolean {
@@ -51,6 +55,7 @@ export interface CatalogBundleData {
   version: number;
   mediaVersion: string;
   mediaChunks: number;
+  mediaChunkVersions?: Record<string, string>;
   locations: LocationNode[];
   categories: Category[];
   publicRiders: PublicRiderDispatch[];
@@ -131,6 +136,7 @@ export async function fetchCatalogBundle(db: Firestore): Promise<CatalogBundleDa
       version?: number;
       mediaVersion?: string;
       mediaChunks?: number;
+      mediaChunkVersions?: Record<string, string>;
       payloadJson?: string;
     };
     if (!data?.payloadJson || typeof data.payloadJson !== 'string') return null;
@@ -139,6 +145,10 @@ export async function fetchCatalogBundle(db: Firestore): Promise<CatalogBundleDa
       version: typeof data.version === 'number' ? data.version : 1,
       mediaVersion: typeof data.mediaVersion === 'string' ? data.mediaVersion : '',
       mediaChunks: typeof data.mediaChunks === 'number' ? data.mediaChunks : 0,
+      mediaChunkVersions:
+        data.mediaChunkVersions && typeof data.mediaChunkVersions === 'object'
+          ? data.mediaChunkVersions
+          : undefined,
       locations: Array.isArray(parsed.locations) ? parsed.locations : [],
       categories: Array.isArray(parsed.categories) ? parsed.categories : [],
       publicRiders: Array.isArray(parsed.publicRiders) ? parsed.publicRiders : [],
@@ -176,33 +186,74 @@ export async function fetchRiderBundle(db: Firestore): Promise<RiderBundleData |
 }
 
 /**
- * Downloads chunked legacy base64 image maps ONLY when mediaVersion changes.
- * Once saved to IndexedDB on the user's device, returning visits spend 0 reads on images.
+ * Downloads chunked compact base64 image maps INCREMENTALLY using per-chunk version hashes.
+ * When Admin adds 1 new product (~3–8 KB), returning customers download ONLY that single
+ * changed 1–10 KB chunk (~1–3 read units!) instead of re-downloading all catalog images.
  */
 export async function fetchCatalogMediaMap(
   db: Firestore,
-  chunkCount: number
-): Promise<Record<string, string>> {
+  chunkCount: number,
+  options?: {
+    remoteChunkVersions?: Record<string, string>;
+    cachedChunkVersions?: Record<string, string>;
+    cachedChunksData?: Record<string, Record<string, string>>;
+  }
+): Promise<{
+  map: Record<string, string>;
+  chunkVersions: Record<string, string>;
+  chunksData: Record<string, Record<string, string>>;
+}> {
   const merged: Record<string, string> = {};
-  if (!chunkCount || chunkCount <= 0) return merged;
+  const nextChunkVersions: Record<string, string> = {};
+  const nextChunksData: Record<string, Record<string, string>> = {};
+  if (!chunkCount || chunkCount <= 0) {
+    return { map: merged, chunkVersions: nextChunkVersions, chunksData: nextChunksData };
+  }
   const count = Math.min(MAX_MEDIA_CHUNKS_TO_CLEAN, Math.max(0, Math.floor(chunkCount)));
-  const snaps = await Promise.all(
-    Array.from({ length: count }, (_, idx) =>
-      getDoc(doc(db, CATALOG_META_COLLECTION, `media_${idx}`)).catch(() => null)
-    )
-  );
-  for (const snap of snaps) {
-    if (!snap || !snap.exists()) continue;
-    const raw = snap.data()?.imagesJson;
-    if (typeof raw !== 'string') continue;
-    try {
-      const part = JSON.parse(raw) as Record<string, string>;
-      Object.assign(merged, part);
-    } catch {
-      // Ignore malformed chunk
+  const remoteVers = options?.remoteChunkVersions;
+  const cachedVers = options?.cachedChunkVersions;
+  const cachedData = options?.cachedChunksData;
+
+  const toFetchIndices: number[] = [];
+  for (let idx = 0; idx < count; idx += 1) {
+    const key = String(idx);
+    const remoteVer = remoteVers?.[key];
+    const cachedVer = cachedVers?.[key];
+    const existingPart = cachedData?.[key];
+    if (remoteVer && cachedVer && remoteVer === cachedVer && existingPart) {
+      nextChunkVersions[key] = remoteVer;
+      nextChunksData[key] = existingPart;
+      Object.assign(merged, existingPart);
+    } else {
+      toFetchIndices.push(idx);
     }
   }
-  return merged;
+
+  if (toFetchIndices.length > 0) {
+    const snaps = await Promise.all(
+      toFetchIndices.map((idx) =>
+        getDoc(doc(db, CATALOG_META_COLLECTION, `media_${idx}`)).catch(() => null)
+      )
+    );
+    for (let i = 0; i < toFetchIndices.length; i += 1) {
+      const idx = toFetchIndices[i];
+      const key = String(idx);
+      const snap = snaps[i];
+      if (!snap || !snap.exists()) continue;
+      const raw = snap.data()?.imagesJson;
+      if (typeof raw !== 'string') continue;
+      try {
+        const part = JSON.parse(raw) as Record<string, string>;
+        nextChunksData[key] = part;
+        nextChunkVersions[key] = remoteVers?.[key] || computeSimpleHash(raw);
+        Object.assign(merged, part);
+      } catch {
+        // Ignore malformed chunk
+      }
+    }
+  }
+
+  return { map: merged, chunkVersions: nextChunkVersions, chunksData: nextChunksData };
 }
 
 /**
@@ -426,34 +477,145 @@ export async function publishCatalogBundle(
         a.slideId.localeCompare(b.slideId)
     );
 
-  // Pack legacy inline base64 images into <= 350 KB chunks
-  const mediaChunksList: Array<Record<string, string>> = [];
-  let currentChunk: Record<string, string> = {};
-  let currentBytes = 2;
-  let totalMediaBytes = 0;
+  // Auto-compress oversized legacy inline base64 images down to ~2–10 KB WebP in small parallel batches
+  const rawKeys = Object.keys(mediaEntries).sort();
+  const BATCH_SIZE = 6;
+  for (let i = 0; i < rawKeys.length; i += BATCH_SIZE) {
+    const batch = rawKeys.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      batch.map(async (key) => {
+        const val = mediaEntries[key];
+        const isSlide = key.startsWith('slide:');
+        const isLogo = key.startsWith('logo:');
+        const isVar = key.startsWith('var:');
+        const targetOpts = isSlide
+          ? { maxDim: 480, maxLength: 12_000 }
+          : isLogo
+            ? { maxDim: 160, maxLength: 8_000, preserveTransparency: true }
+            : isVar
+              ? { maxDim: 180, maxLength: 6_500 }
+              : { maxDim: 220, maxLength: 8_500 };
+        mediaEntries[key] = await shrinkExistingDataUrl(val, targetOpts);
+      })
+    );
+  }
 
-  for (const key of Object.keys(mediaEntries).sort()) {
+  // Choose chunk budget: target 1–10 KB per chunk so single uploads only change 1 tiny chunk!
+  // Only expand budget if total compressed media exceeds 95 * 10 KB (~950 KB) to stay within media_0..94.
+  const totalEstimatedBytes = Object.entries(mediaEntries).reduce(
+    (sum, [k, v]) => sum + k.length + v.length + 8,
+    0
+  );
+  const effectiveChunkBytes = Math.max(
+    TARGET_MEDIA_CHUNK_BYTES,
+    Math.ceil((totalEstimatedBytes * 1.15) / MAX_MEDIA_CHUNK_DOCS)
+  );
+
+  // Load previous Admin chunk layout so existing images stay in their exact chunks (delta updates!)
+  const prevLayout = await idbGet<{
+    keyToChunk?: Record<string, number>;
+    chunkHashes?: Record<string, string>;
+    prevChunkCount?: number;
+  }>(IDB_ADMIN_MEDIA_LAYOUT_KEY);
+
+  const mediaChunksList: Array<Record<string, string>> = [];
+  const chunkSizes: number[] = [];
+  const nextKeyToChunk: Record<string, number> = {};
+
+  const ensureChunk = (idx: number) => {
+    while (mediaChunksList.length <= idx) {
+      mediaChunksList.push({});
+      chunkSizes.push(2);
+    }
+  };
+
+  // First pass: place existing keys back in their previous chunk if they still fit
+  const unplacedKeys: string[] = [];
+  const oldAssign =
+    prevLayout?.keyToChunk && effectiveChunkBytes === TARGET_MEDIA_CHUNK_BYTES
+      ? prevLayout.keyToChunk
+      : {};
+  for (const key of rawKeys) {
     const val = mediaEntries[key];
     const entryBytes = key.length + val.length + 8;
-    totalMediaBytes += entryBytes;
-    if (currentBytes + entryBytes > MAX_MEDIA_CHUNK_BYTES && Object.keys(currentChunk).length > 0) {
-      mediaChunksList.push(currentChunk);
-      currentChunk = {};
-      currentBytes = 2;
+    const prevIdx = oldAssign[key];
+    if (
+      typeof prevIdx === 'number' &&
+      prevIdx >= 0 &&
+      prevIdx < MAX_MEDIA_CHUNK_DOCS &&
+      entryBytes <= effectiveChunkBytes
+    ) {
+      ensureChunk(prevIdx);
+      if (chunkSizes[prevIdx] + entryBytes <= effectiveChunkBytes || Object.keys(mediaChunksList[prevIdx]).length === 0) {
+        mediaChunksList[prevIdx][key] = val;
+        chunkSizes[prevIdx] += entryBytes;
+        nextKeyToChunk[key] = prevIdx;
+        continue;
+      }
     }
-    currentChunk[key] = val;
-    currentBytes += entryBytes;
+    unplacedKeys.push(key);
   }
-  if (Object.keys(currentChunk).length > 0) {
-    mediaChunksList.push(currentChunk);
+
+  // Second pass: pack new/unplaced keys into the first chunk with room (or append a new chunk)
+  for (const key of unplacedKeys) {
+    const val = mediaEntries[key];
+    const entryBytes = key.length + val.length + 8;
+    let placed = -1;
+    for (let i = 0; i < mediaChunksList.length; i += 1) {
+      if (chunkSizes[i] + entryBytes <= effectiveChunkBytes) {
+        placed = i;
+        break;
+      }
+    }
+    if (placed === -1) {
+      placed = mediaChunksList.length;
+      ensureChunk(placed);
+    }
+    mediaChunksList[placed][key] = val;
+    chunkSizes[placed] += entryBytes;
+    nextKeyToChunk[key] = placed;
+  }
+
+  // Drop trailing empty chunks if items were deleted
+  while (
+    mediaChunksList.length > 0 &&
+    Object.keys(mediaChunksList[mediaChunksList.length - 1]).length === 0
+  ) {
+    mediaChunksList.pop();
+  }
+
+  // Strictly guarantee <= MAX_MEDIA_CHUNK_DOCS (matches firestore.rules ^media_[0-9]{1,2}$)
+  while (mediaChunksList.length > MAX_MEDIA_CHUNK_DOCS) {
+    const overflow = mediaChunksList.pop()!;
+    chunkSizes.pop();
+    for (const [k, v] of Object.entries(overflow)) {
+      let bestIdx = 0;
+      for (let i = 1; i < chunkSizes.length; i += 1) {
+        if (chunkSizes[i] < chunkSizes[bestIdx]) bestIdx = i;
+      }
+      mediaChunksList[bestIdx][k] = v;
+      chunkSizes[bestIdx] += k.length + v.length + 8;
+      nextKeyToChunk[k] = bestIdx;
+    }
+  }
+
+  const mediaChunkVersions: Record<string, string> = {};
+  let totalMediaBytes = 0;
+  const serializedChunks: string[] = [];
+
+  for (let i = 0; i < mediaChunksList.length; i += 1) {
+    const json = JSON.stringify(mediaChunksList[i]);
+    serializedChunks.push(json);
+    totalMediaBytes += json.length;
+    mediaChunkVersions[String(i)] = computeSimpleHash(json);
   }
 
   const mediaVersion =
     mediaChunksList.length > 0
       ? computeSimpleHash(
-          Object.keys(mediaEntries)
+          Object.keys(mediaChunkVersions)
             .sort()
-            .map((k) => `${k}:${mediaEntries[k].length}`)
+            .map((k) => `${k}:${mediaChunkVersions[k]}`)
             .join('|')
         )
       : '';
@@ -480,10 +642,13 @@ export async function publishCatalogBundle(
     throw new Error('Catalog text bundle exceeds 900 KB limit. Trim inactive or oversized descriptions.');
   }
 
-  // Write media chunks first so customers reading the new bundle always find matching chunks
-  for (let i = 0; i < mediaChunksList.length; i += 1) {
+  // Write ONLY media chunks whose hash changed (saves writes AND keeps updates fast!)
+  const prevHashes = prevLayout?.chunkHashes || {};
+  for (let i = 0; i < serializedChunks.length; i += 1) {
+    const key = String(i);
+    if (prevHashes[key] === mediaChunkVersions[key]) continue;
     await setDoc(doc(db, CATALOG_META_COLLECTION, `media_${i}`), {
-      imagesJson: JSON.stringify(mediaChunksList[i]),
+      imagesJson: serializedChunks[i],
       updatedAt: serverTimestamp(),
     });
   }
@@ -493,7 +658,8 @@ export async function publishCatalogBundle(
     setDoc(doc(db, CATALOG_META_COLLECTION, CATALOG_BUNDLE_DOC_ID), {
       version: nextVersion,
       mediaVersion,
-      mediaChunks: mediaChunksList.length,
+      mediaChunks: serializedChunks.length,
+      mediaChunkVersions,
       payloadJson,
       updatedAt: serverTimestamp(),
     }),
@@ -510,16 +676,26 @@ export async function publishCatalogBundle(
     updatedAt: serverTimestamp(),
   });
 
-  // Clean up any leftover old media chunks if images were reduced/migrated to URLs
-  for (let i = mediaChunksList.length; i < MAX_MEDIA_CHUNKS_TO_CLEAN; i += 1) {
+  // Clean up only previously existing trailing chunks instead of issuing 90 blind deletes
+  const cleanUpTo = Math.min(
+    MAX_MEDIA_CHUNKS_TO_CLEAN,
+    Math.max(Number(prevLayout?.prevChunkCount) || 16, serializedChunks.length)
+  );
+  for (let i = serializedChunks.length; i < cleanUpTo; i += 1) {
     await deleteDoc(doc(db, CATALOG_META_COLLECTION, `media_${i}`)).catch(() => {});
   }
+
+  await idbSet(IDB_ADMIN_MEDIA_LAYOUT_KEY, {
+    keyToChunk: nextKeyToChunk,
+    chunkHashes: mediaChunkVersions,
+    prevChunkCount: serializedChunks.length,
+  });
 
   return {
     version: nextVersion,
     bundleBytes: payloadJson.length,
     riderBundleBytes: riderPayloadJson.length,
-    mediaChunks: mediaChunksList.length,
+    mediaChunks: serializedChunks.length,
     mediaBytes: totalMediaBytes,
   };
 }
