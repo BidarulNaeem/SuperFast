@@ -19,11 +19,15 @@ import {
 } from 'firebase/firestore';
 import {
   AlertTriangle,
+  ArrowLeft,
   Bike,
   Check,
+  Clock,
+  ExternalLink,
   FileText,
+  History,
+  ImagePlus,
   Lock,
-  LogOut,
   MessageSquare,
   Minus,
   Package,
@@ -48,6 +52,9 @@ import {
   OrderPrivateContact,
   Product,
   ReturnedOrderItemSummary,
+  RiderFeePaymentMethod,
+  RiderFeeSubmission,
+  RiderPortalTab,
   RiderReview,
   SelectedLocationChain,
   ShopPaymentMethod,
@@ -66,17 +73,68 @@ import { OrderChatModal } from '../OrderChatModal';
 import { OrderMemoModal } from '../OrderMemoModal';
 import { SearchableLocationSelect } from '../SearchableLocationSelect';
 import { EmailPasswordSignInCard } from '../auth/EmailPasswordSignInCard';
+import { compressCatalogImage } from '../../lib/photos';
 import {
   formatShopPaymentMethod,
   isMemoAvailableForOrder,
   SHOP_PAYMENT_METHODS,
 } from '../../lib/memoExport';
 
+const FEE_METHOD_LABELS: Record<RiderFeePaymentMethod, { bn: string; en: string }> = {
+  cash: { bn: 'ক্যাশ', en: 'Cash' },
+  bkash: { bn: 'বিকাশ', en: 'bKash' },
+  nagad: { bn: 'নগদ', en: 'Nagad' },
+  rocket: { bn: 'রকেট', en: 'Rocket' },
+  other: { bn: 'অন্যান্য', en: 'Other' },
+};
+
+type IncomePeriod = 'daily' | 'weekly' | 'monthly' | 'yearly' | 'all';
+
+const getPeriodStartMs = (period: IncomePeriod, nowMs: number): number => {
+  if (period === 'all') return 0;
+  const d = new Date(nowMs);
+  if (period === 'daily') {
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  }
+  if (period === 'weekly') {
+    d.setHours(0, 0, 0, 0);
+    const day = d.getDay();
+    d.setDate(d.getDate() - day);
+    return d.getTime();
+  }
+  if (period === 'monthly') {
+    return new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+  }
+  return new Date(d.getFullYear(), 0, 1).getTime();
+};
+
+const formatDateTime = (ms: number, lang: AppLang): string => {
+  if (!ms) return '';
+  return new Date(ms).toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+};
+
+const buildWhatsAppWithMessage = (baseHref: string, message: string): string => {
+  if (!baseHref) return '';
+  const sep = baseHref.includes('?') ? '&' : '?';
+  return `${baseHref}${sep}text=${encodeURIComponent(message)}`;
+};
+
 interface RiderPortalProps {
   lang: AppLang;
   locations: LocationNode[];
   focusOrderId?: string | null;
   onClearFocusOrder?: () => void;
+  activeTab?: RiderPortalTab;
+  setActiveTab?: (tab: RiderPortalTab) => void;
+  supportWhatsApp?: string;
+  whatsappHref?: string;
 }
 
 /** Converts Bengali (০-৯) and Arabic-Indic (٠-٩) numerals to ASCII 0-9 and strips non-digits. */
@@ -95,9 +153,13 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   locations,
   focusOrderId,
   onClearFocusOrder,
+  activeTab,
+  setActiveTab,
+  supportWhatsApp,
+  whatsappHref = '',
 }) => {
   const t = COPY[lang];
-  const { user, profile, authReady, signOut } = useAuth();
+  const { user, profile, authReady } = useAuth();
   const { notify } = useToast();
   const isRiderRole = Boolean(user && profile && profile.role === 'rider');
 
@@ -127,14 +189,24 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   const [shopClosedNote, setShopClosedNote] = useState('');
   const [shopClosedBusy, setShopClosedBusy] = useState(false);
 
-  // URL-synced tabs for Rider Portal (/rider?tab=requests|active|history)
-  const getRiderTabFromUrl = (): 'requests' | 'active' | 'history' => {
+  // URL-synced tabs for Rider Portal (/rider?tab=requests|active|history|earnings|payoutHistory|reviews)
+  const getRiderTabFromUrl = (): RiderPortalTab => {
     if (typeof window === 'undefined') return 'requests';
     const p = new URLSearchParams(window.location.search).get('tab');
-    if (p === 'active' || p === 'history' || p === 'requests') return p;
+    if (
+      p === 'active' ||
+      p === 'history' ||
+      p === 'earnings' ||
+      p === 'payoutHistory' ||
+      p === 'reviews' ||
+      p === 'requests'
+    ) {
+      return p;
+    }
     return 'requests';
   };
-  const [riderTab, setRiderTabState] = useState<'requests' | 'active' | 'history'>(getRiderTabFromUrl);
+  const [internalTab, setInternalTab] = useState<RiderPortalTab>(getRiderTabFromUrl);
+  const riderTab: RiderPortalTab = activeTab ?? internalTab;
   type OrderHistoryFilter = 'all' | 'ongoing' | 'completed' | 'cancelled' | 'returned';
   const getHistoryFilterFromUrl = (): OrderHistoryFilter => {
     if (typeof window === 'undefined') return 'all';
@@ -147,8 +219,22 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   const [historyFilter, setHistoryFilterState] = useState<OrderHistoryFilter>(getHistoryFilterFromUrl);
   const otpCacheRef = useRef<Record<string, string>>({});
 
-  const setRiderTab = (next: 'requests' | 'active' | 'history') => {
-    setRiderTabState(next);
+  // Income & platform-fee submission states
+  const [incomePeriod, setIncomePeriod] = useState<IncomePeriod>('daily');
+  const [feeMethod, setFeeMethod] = useState<RiderFeePaymentMethod>('bkash');
+  const [feeDeliveriesInput, setFeeDeliveriesInput] = useState<string>('');
+  const [feeProofNote, setFeeProofNote] = useState<string>('');
+  const [feeProofImage, setFeeProofImage] = useState<string>('');
+  const [feeUploadingProof, setFeeUploadingProof] = useState<boolean>(false);
+  const [feeSubmitting, setFeeSubmitting] = useState<boolean>(false);
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
+
+  const setRiderTab = (next: RiderPortalTab) => {
+    if (setActiveTab) {
+      setActiveTab(next);
+    } else {
+      setInternalTab(next);
+    }
     if (typeof window !== 'undefined') {
       const target =
         next === 'requests'
@@ -175,13 +261,22 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   useEffect(() => {
     const onPopState = () => {
       if (window.location.pathname.startsWith('/rider')) {
-        setRiderTabState(getRiderTabFromUrl());
+        const nextTab = getRiderTabFromUrl();
+        if (setActiveTab) setActiveTab(nextTab);
+        else setInternalTab(nextTab);
         setHistoryFilterState(getHistoryFilterFromUrl());
       }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [setActiveTab]);
+
+  useEffect(() => {
+    if (rider?.pendingFeeSubmission?.status !== 'ongoing') return;
+    setNowTickMs(Date.now());
+    const id = window.setInterval(() => setNowTickMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [rider?.pendingFeeSubmission?.status]);
 
   // Live Memo, Shop Due Settlement, and Doorstep Delivery-Charge-Only Return states
   const [memoOrderId, setMemoOrderId] = useState<string | null>(null);
@@ -852,39 +947,177 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     const approvedCount = Math.max(0, Math.floor(Number(rider?.approvedDeliveredCount) || 0));
     const paidOrderIds = new Set<string>();
     delivered.slice(0, approvedCount).forEach((o) => paidOrderIds.add(o.orderId));
+
+    const pendingSub = rider?.pendingFeeSubmission ?? null;
+    const isOngoingSub = pendingSub?.status === 'ongoing';
+    const ongoingCount = isOngoingSub ? Math.max(0, Math.floor(Number(pendingSub.deliveries) || 0)) : 0;
+    const ongoingOrderIds = new Set<string>();
+    if (ongoingCount > 0) {
+      delivered
+        .slice(approvedCount, approvedCount + ongoingCount)
+        .forEach((o) => ongoingOrderIds.add(o.orderId));
+    }
+
     const pendingDelivered = delivered.filter((o) => !paidOrderIds.has(o.orderId));
     const paidDelivered = delivered.filter((o) => paidOrderIds.has(o.orderId));
     const activeOrders = myOrders.filter((o) =>
       ['Accepted', 'Shopping / Preparing', 'Picked Up', 'On The Way'].includes(o.status)
     );
-    const pendingPlatformFee = pendingDelivered.reduce(
-      (s, o) => s + (Number(o.platformFee) > 0 ? Number(o.platformFee) : 5),
+    const getOrderRiderIncome = (o: Order) =>
+      Number(o.riderAllocation) > 0 ? Number(o.riderAllocation) : 20;
+    const getOrderPlatformFee = (o: Order) =>
+      Number(o.platformFee) > 0 ? Number(o.platformFee) : 5;
+
+    const pendingPlatformFee = pendingDelivered.reduce((s, o) => s + getOrderPlatformFee(o), 0);
+    const paidPlatformFee =
+      Number(rider?.paidPlatformFeeTotal) ||
+      paidDelivered.reduce((s, o) => s + getOrderPlatformFee(o), 0);
+    const approvals = Array.isArray(rider?.feeApprovals) ? rider!.feeApprovals : [];
+    const totalApprovedIncome = approvals.reduce(
+      (s, ap) =>
+        s +
+        (Number(ap.riderIncome) > 0
+          ? Number(ap.riderIncome)
+          : Math.max(0, Number(ap.deliveries) || 0) * 20),
       0
     );
-    const paidPlatformFee = Number(rider?.paidPlatformFeeTotal) ||
-      paidDelivered.reduce(
-        (s, o) => s + (Number(o.platformFee) > 0 ? Number(o.platformFee) : 5),
-        0
-      );
+
     return {
       completedCount: delivered.length,
       approvedCount,
       paidDeliveredCount: paidDelivered.length,
       pendingDeliveredCount: pendingDelivered.length,
+      pendingDeliveredOrders: pendingDelivered,
       paidOrderIds,
-      paidEarnings: paidDelivered.reduce((s, o) => s + (Number(o.riderAllocation) || 0), 0),
+      ongoingOrderIds,
+      pendingSub,
+      isOngoingSub,
+      paidEarnings: totalApprovedIncome || paidDelivered.length * 20,
       pendingEarnings:
-        pendingDelivered.reduce((s, o) => s + (Number(o.riderAllocation) || 0), 0) +
-        activeOrders.reduce((s, o) => s + (Number(o.riderAllocation) || 0), 0),
+        pendingDelivered.reduce((s, o) => s + getOrderRiderIncome(o), 0) +
+        activeOrders.reduce((s, o) => s + getOrderRiderIncome(o), 0),
       pendingDeliveredEarnings: pendingDelivered.reduce(
-        (s, o) => s + (Number(o.riderAllocation) || 0),
+        (s, o) => s + getOrderRiderIncome(o),
         0
       ),
       pendingPlatformFee,
       paidPlatformFee,
-      approvals: Array.isArray(rider?.feeApprovals) ? rider!.feeApprovals : [],
+      approvals,
+      getOrderRiderIncome,
+      getOrderPlatformFee,
     };
   }, [myOrders, rider]);
+
+  const filteredApprovals = useMemo(() => {
+    const startMs = getPeriodStartMs(incomePeriod, nowTickMs);
+    const rows = feeSettlement.approvals.filter(
+      (ap) => (Number(ap.approvedAtMs) || 0) >= startMs
+    );
+    const totalDeliveries = rows.reduce((s, ap) => s + Math.max(0, Number(ap.deliveries) || 0), 0);
+    const totalIncome = rows.reduce(
+      (s, ap) =>
+        s +
+        (Number(ap.riderIncome) > 0
+          ? Number(ap.riderIncome)
+          : Math.max(0, Number(ap.deliveries) || 0) * 20),
+      0
+    );
+    const totalFee = rows.reduce((s, ap) => s + Math.max(0, Number(ap.platformFee) || 0), 0);
+    return { rows, totalDeliveries, totalIncome, totalFee };
+  }, [feeSettlement.approvals, incomePeriod, nowTickMs]);
+
+  const handleUploadFeeProof = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setFeeUploadingProof(true);
+    try {
+      const compressed = await compressCatalogImage(file, {
+        maxDim: 360,
+        maxLength: 22_000,
+      });
+      setFeeProofImage(compressed);
+    } catch (err) {
+      notify(
+        err instanceof Error
+          ? err.message
+          : lang === 'bn'
+            ? 'প্রুফ ছবি প্রসেস করা যায়নি।'
+            : 'Could not process proof image.',
+        'error'
+      );
+    } finally {
+      setFeeUploadingProof(false);
+    }
+  };
+
+  const handleSubmitFeeProof = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !rider) return;
+    if (feeSettlement.pendingDeliveredCount <= 0) {
+      notify(
+        lang === 'bn'
+          ? 'সাবমিট করার মতো কোনো পেন্ডিং ডেলিভারি নেই।'
+          : 'No pending deliveries to submit.',
+        'info'
+      );
+      return;
+    }
+    const maxCount = feeSettlement.pendingDeliveredCount;
+    const rawCount = feeDeliveriesInput.trim() === '' ? maxCount : Math.floor(Number(feeDeliveriesInput) || 0);
+    const cleanCount = Math.max(1, Math.min(maxCount, rawCount));
+    const slice = feeSettlement.pendingDeliveredOrders.slice(0, cleanCount);
+    const platformFee = slice.reduce((s, o) => s + feeSettlement.getOrderPlatformFee(o), 0);
+    const riderIncome = slice.reduce((s, o) => s + feeSettlement.getOrderRiderIncome(o), 0);
+    const cleanNote = feeProofNote.trim().slice(0, 300);
+
+    if (feeMethod !== 'cash' && !cleanNote && !feeProofImage) {
+      notify(
+        lang === 'bn'
+          ? 'বিকাশ/নগদ/রকেট বা অন্যান্য মেথডে TrxID/নম্বর অথবা প্রুফ স্ক্রিনশট দিন।'
+          : 'Please provide a TrxID/sender note or proof screenshot.',
+        'error'
+      );
+      return;
+    }
+
+    setFeeSubmitting(true);
+    try {
+      const nowMs = Date.now();
+      const submission: RiderFeeSubmission = {
+        submissionId: `SUB-${nowMs}`,
+        deliveries: cleanCount,
+        platformFee,
+        riderIncome,
+        method: feeMethod,
+        proofNote: cleanNote || (feeMethod === 'cash' ? 'ক্যাশ হ্যান্ডওভার' : ''),
+        ...(feeProofImage ? { proofImageDataUrl: feeProofImage } : {}),
+        submittedAtMs: nowMs,
+        status: 'ongoing',
+      };
+      await updateDoc(doc(db, 'deliveryPersonnel', rider.riderId), {
+        pendingFeeSubmission: submission,
+        updatedAt: serverTimestamp(),
+      });
+      setRider((prev) =>
+        prev ? { ...prev, pendingFeeSubmission: submission } : prev
+      );
+      setFeeDeliveriesInput('');
+      setFeeProofNote('');
+      setFeeProofImage('');
+      setNowTickMs(nowMs);
+      notify(
+        lang === 'bn'
+          ? 'পেমেন্ট প্রুফ সাবমিট হয়েছে! স্ট্যাটাস এখন অনগোয়িং। ৩০ মিনিটের মধ্যে অ্যাডমিন রিভিউ করবেন।'
+          : 'Payment proof submitted! Status is now Ongoing for admin review within 30 minutes.',
+        'success'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `deliveryPersonnel/${rider.riderId}`);
+    } finally {
+      setFeeSubmitting(false);
+    }
+  };
 
   const ratingStats = useMemo(() => {
     if (riderReviews.length === 0) return { avg: 0, count: 0 };
@@ -1561,25 +1794,72 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     );
   }
 
+  const subElapsedMin = feeSettlement.isOngoingSub && feeSettlement.pendingSub
+    ? Math.max(0, Math.floor((nowTickMs - (Number(feeSettlement.pendingSub.submittedAtMs) || nowTickMs)) / 60_000))
+    : 0;
+  const subOverdue = feeSettlement.isOngoingSub && subElapsedMin >= 30;
+  const riderWhatsAppHref = (() => {
+    if (!whatsappHref || !rider) return '';
+    const sub = feeSettlement.pendingSub;
+    const msg = sub && sub.status === 'ongoing'
+      ? `আসসালামু আলাইকুম, আমি রাইডার ${rider.fullName}। আমি ${sub.deliveries}টি ডেলিভারির প্ল্যাটফর্ম ফি ${formatBDT(sub.platformFee)} (${FEE_METHOD_LABELS[sub.method]?.bn || sub.method}) সাবমিট করেছি। ${subElapsedMin} মিনিট পার হয়েছে, অনুগ্রহ করে রিভিউ করে এপ্রুভ করুন।`
+      : `আসসালামু আলাইকুম, আমি রাইডার ${rider.fullName}। পেমেন্ট/ডেলিভারি বিষয়ে সহায়তা প্রয়োজন।`;
+    return buildWhatsAppWithMessage(whatsappHref, msg);
+  })();
+
+  const periodTabs: Array<{ id: IncomePeriod; label: string }> = [
+    { id: 'daily', label: lang === 'bn' ? 'দৈনিক' : 'Daily' },
+    { id: 'weekly', label: lang === 'bn' ? 'সাপ্তাহিক' : 'Weekly' },
+    { id: 'monthly', label: lang === 'bn' ? 'মাসিক' : 'Monthly' },
+    { id: 'yearly', label: lang === 'bn' ? 'বার্ষিক' : 'Yearly' },
+    { id: 'all', label: lang === 'bn' ? 'সব' : 'All' },
+  ];
+
+  const calcDeliveriesCount =
+    feeDeliveriesInput.trim() === ''
+      ? feeSettlement.pendingDeliveredCount
+      : Math.max(
+          1,
+          Math.min(
+            Math.max(1, feeSettlement.pendingDeliveredCount),
+            Math.floor(Number(feeDeliveriesInput) || 1)
+          )
+        );
+  const calcSlice = feeSettlement.pendingDeliveredOrders.slice(0, calcDeliveriesCount);
+  const calcFeeToSend = calcSlice.reduce((s, o) => s + feeSettlement.getOrderPlatformFee(o), 0);
+  const calcIncomeToUnlock = calcSlice.reduce((s, o) => s + feeSettlement.getOrderRiderIncome(o), 0);
+
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200">
-        <div>
-          <p className="text-xs text-slate-500">
-            Delivery Portal · {rider.vehicleType} · Assigned locations:{' '}
-            <strong className="text-slate-800">
-              {authorizedLocationIds.map(resolveLocName).join(', ')}
-            </strong>{' '}
-            · Status: <strong>{rider.approvalStatus}</strong>
+    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+      {/* Compact Rider Header Strip (all secondary sections live in the left menu drawer) */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200">
+        <div className="min-w-0">
+          <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 truncate">
+            {rider.fullName}
+          </h1>
+          <p className="text-xs text-slate-500 mt-0.5 truncate">
+            {rider.vehicleType} · {authorizedLocationIds.map(resolveLocName).join(', ')} ·{' '}
+            {rider.approvalStatus === 'approved'
+              ? lang === 'bn' ? 'অনুমোদিত' : 'Approved'
+              : rider.approvalStatus}
           </p>
-          <h1 className="font-display text-2xl font-bold text-slate-900">{rider.fullName}</h1>
         </div>
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {riderTab !== 'requests' && (
+            <button
+              type="button"
+              onClick={() => setRiderTab('requests')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              {lang === 'bn' ? 'হোম' : 'Home'}
+            </button>
+          )}
           {rider.approvalStatus === 'approved' && (
             <button
               type="button"
               onClick={() => void toggleOnline()}
-              className={`px-5 py-2.5 rounded-lg text-sm font-semibold cursor-pointer ${
+              className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
                 rider.isOnline
                   ? 'bg-emerald-700 text-white hover:bg-emerald-800'
                   : 'bg-slate-200 text-slate-800 hover:bg-slate-300'
@@ -1588,133 +1868,568 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
               {rider.isOnline ? t.online : t.offline}
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => void signOut()}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg text-sm font-semibold border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" />
-            {lang === 'bn' ? 'সাইন আউট' : 'Sign Out'}
-          </button>
         </div>
       </div>
 
       {rider.approvalStatus !== 'approved' && (
         <div className="border border-amber-200 bg-amber-50 rounded-xl p-4 text-sm text-amber-900 flex items-center gap-2">
           <ShieldCheck className="w-5 h-5 shrink-0" />
-          Awaiting Super Admin approval and location authorization before order requests appear.
+          {lang === 'bn'
+            ? 'অ্যাডমিনের অনুমোদনের অপেক্ষায় আছেন। অনুমোদন হলেই অর্ডার রিকোয়েস্ট দেখা যাবে।'
+            : 'Awaiting Super Admin approval and location authorization before order requests appear.'}
         </div>
       )}
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="border border-slate-200 rounded-xl p-4 sm:p-5 bg-white">
-          <p className="text-xs text-slate-500">{lang === 'bn' ? 'সম্পন্ন ডেলিভারি' : 'Completed deliveries'}</p>
-          <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums mt-1">{feeSettlement.completedCount}</p>
-          <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
-            <span className="text-emerald-700 font-semibold">
-              {lang === 'bn' ? `পেইড: ${feeSettlement.paidDeliveredCount}` : `Paid: ${feeSettlement.paidDeliveredCount}`}
-            </span>
-            {' · '}
-            <span className="text-amber-700 font-semibold">
-              {lang === 'bn' ? `পেন্ডিং: ${feeSettlement.pendingDeliveredCount}` : `Pending: ${feeSettlement.pendingDeliveredCount}`}
-            </span>
-          </p>
-        </div>
-        <div className="border border-amber-200 bg-amber-50/40 rounded-xl p-4 sm:p-5">
-          <p className="text-xs text-amber-900 font-medium">{lang === 'bn' ? 'ইনকাম (পেন্ডিং)' : 'Earnings (Pending)'}</p>
-          <p className="text-2xl font-bold font-mono text-amber-800 tabular-nums mt-1">{formatBDT(feeSettlement.pendingEarnings)}</p>
-          <p className="text-[11px] text-emerald-700 font-semibold mt-1 tabular-nums">
-            {lang === 'bn' ? `পেইড আয়: ${formatBDT(feeSettlement.paidEarnings)}` : `Paid: ${formatBDT(feeSettlement.paidEarnings)}`}
-          </p>
-        </div>
-        <div className="border border-slate-200 rounded-xl p-4 sm:p-5 bg-white">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-xs text-slate-500">{lang === 'bn' ? 'প্ল্যাটফর্ম ফি (৳5/ডেলিভারি)' : 'Platform fee (৳5/order)'}</p>
-            <span
-              className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
-                feeSettlement.pendingPlatformFee > 0
-                  ? 'bg-amber-100 border-amber-300 text-amber-900'
-                  : 'bg-emerald-100 border-emerald-300 text-emerald-900'
+      {/* Quiet status link on Home when rider has ongoing payment or pending deliveries */}
+      {riderTab === 'requests' && (feeSettlement.isOngoingSub || feeSettlement.pendingDeliveredCount > 0) && (
+        <button
+          type="button"
+          onClick={() => setRiderTab('earnings')}
+          className={`w-full text-left flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-xl border transition-colors cursor-pointer ${
+            feeSettlement.isOngoingSub
+              ? subOverdue
+                ? 'border-amber-300 bg-amber-50 text-amber-950'
+                : 'border-sky-200 bg-sky-50 text-sky-950'
+              : 'border-slate-200 bg-slate-50 text-slate-900 hover:bg-slate-100'
+          }`}
+        >
+          <span className="text-xs sm:text-sm font-medium flex items-center gap-2">
+            <Wallet className="w-4 h-4 shrink-0" />
+            {feeSettlement.isOngoingSub
+              ? lang === 'bn'
+                ? `পেমেন্ট রিভিউ চলছে (অনগোয়িং) · ${subElapsedMin} মিনিট হয়েছে${subOverdue ? ' — WhatsApp করুন' : ''}`
+                : `Payment review ongoing · ${subElapsedMin} min elapsed`
+              : lang === 'bn'
+                ? `পেন্ডিং ডেলিভারি: ${feeSettlement.pendingDeliveredCount}টি · ফি পাঠাতে ক্লিক করুন`
+                : `Pending deliveries: ${feeSettlement.pendingDeliveredCount} — submit fee proof`}
+          </span>
+          <span className="text-xs font-semibold underline shrink-0">
+            {lang === 'bn' ? 'ইনকাম ও পেমেন্ট' : 'Open Income'}
+          </span>
+        </button>
+      )}
+
+      {/* DEDICATED INCOME & PAYMENT VIEW */}
+      {riderTab === 'earnings' && (
+        <section className="space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-xl font-bold text-slate-900">
+                {lang === 'bn' ? 'ইনকাম ও পেমেন্ট' : 'Income & Payment'}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {lang === 'bn'
+                  ? 'প্রতি ডেলিভারিতে কাস্টমার থেকে ৳২৫ আনলে প্ল্যাটফর্ম ফি ৳৫ ও আপনার ইনকাম ৳২০ (অ্যাডমিন এপ্রুভ হলে পেইড হবে)।'
+                  : 'Collect ৳25 per order (৳5 platform fee + ৳20 rider income unlocked on approval).'}
+              </p>
+            </div>
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start overflow-x-auto max-w-full">
+              {periodTabs.map((pt) => (
+                <button
+                  key={pt.id}
+                  type="button"
+                  onClick={() => setIncomePeriod(pt.id)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    incomePeriod === pt.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {pt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div className="border border-emerald-200 bg-emerald-50/40 rounded-xl p-4">
+              <p className="text-xs text-emerald-900 font-medium">
+                {lang === 'bn' ? 'অনুমোদিত ইনকাম (৳20/অর্ডার)' : 'Approved Income'}
+              </p>
+              <p className="text-2xl font-bold font-mono text-emerald-800 tabular-nums mt-1">
+                {formatBDT(filteredApprovals.totalIncome)}
+              </p>
+              <p className="text-[11px] text-emerald-700 mt-1 tabular-nums">
+                {lang === 'bn'
+                  ? `${filteredApprovals.totalDeliveries}টি ডেলিভারি · পেইড`
+                  : `${filteredApprovals.totalDeliveries} deliveries · Paid`}
+              </p>
+            </div>
+            <div className="border border-slate-200 bg-white rounded-xl p-4">
+              <p className="text-xs text-slate-500">
+                {lang === 'bn' ? 'পেন্ডিং ইনকাম (৳20/অর্ডার)' : 'Pending Income'}
+              </p>
+              <p className="text-2xl font-bold font-mono text-amber-700 tabular-nums mt-1">
+                {formatBDT(feeSettlement.pendingDeliveredEarnings)}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                {lang === 'bn'
+                  ? `${feeSettlement.pendingDeliveredCount}টি সম্পন্ন ডেলিভারি`
+                  : `${feeSettlement.pendingDeliveredCount} completed`}
+              </p>
+            </div>
+            <div className="border border-slate-200 bg-white rounded-xl p-4">
+              <p className="text-xs text-slate-500">
+                {lang === 'bn' ? 'পেন্ডিং প্ল্যাটফর্ম ফি (৳5)' : 'Pending Platform Fee'}
+              </p>
+              <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums mt-1">
+                {formatBDT(feeSettlement.pendingPlatformFee)}
+              </p>
+              <p className="text-[11px] font-semibold mt-1 text-amber-700">
+                {feeSettlement.isOngoingSub
+                  ? lang === 'bn' ? 'স্ট্যাটাস: অনগোয়িং' : 'Status: Ongoing'
+                  : feeSettlement.pendingPlatformFee > 0
+                    ? lang === 'bn' ? 'স্ট্যাটাস: পেন্ডিং' : 'Status: Pending'
+                    : lang === 'bn' ? 'স্ট্যাটাস: পেইড' : 'Status: Paid'}
+              </p>
+            </div>
+            <div className="border border-slate-200 bg-white rounded-xl p-4">
+              <p className="text-xs text-slate-500">
+                {lang === 'bn' ? 'মোট পরিশোধিত ফি' : 'Total Paid Fee'}
+              </p>
+              <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums mt-1">
+                {formatBDT(filteredApprovals.totalFee)}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                {lang === 'bn'
+                  ? `সর্বমোট পেইড আয়: ${formatBDT(feeSettlement.paidEarnings)}`
+                  : `Lifetime paid: ${formatBDT(feeSettlement.paidEarnings)}`}
+              </p>
+            </div>
+          </div>
+
+          {/* Active Ongoing Submission Status */}
+          {feeSettlement.isOngoingSub && feeSettlement.pendingSub && (
+            <div
+              className={`border rounded-xl p-5 space-y-4 ${
+                subOverdue
+                  ? 'border-amber-300 bg-amber-50/70'
+                  : 'border-sky-200 bg-sky-50/60'
               }`}
             >
-              {feeSettlement.pendingPlatformFee > 0
-                ? lang === 'bn' ? 'পেন্ডিং' : 'Pending'
-                : lang === 'bn' ? 'পেইড' : 'Paid'}
-            </span>
-          </div>
-          <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums mt-1">{formatBDT(feeSettlement.pendingPlatformFee)}</p>
-          <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
-            {lang === 'bn' ? `এপ্রুভড পেইড ফি: ${formatBDT(feeSettlement.paidPlatformFee)}` : `Approved paid: ${formatBDT(feeSettlement.paidPlatformFee)}`}
-          </p>
-        </div>
-        <div className="border border-slate-200 rounded-xl p-4 sm:p-5 bg-white">
-          <p className="text-xs text-slate-500">{lang === 'bn' ? 'ক্রেতাদের রেটিং' : 'Customer rating'}</p>
-          <p className="text-2xl font-bold font-mono text-amber-600 tabular-nums mt-1 flex items-center gap-1.5">
-            <Star className="w-5 h-5 fill-amber-400 text-amber-400" />
-            {ratingStats.count > 0 ? ratingStats.avg.toFixed(1) : '0.0'}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-            {lang === 'bn' ? `${ratingStats.count}টি রিভিউ` : `${ratingStats.count} review${ratingStats.count === 1 ? '' : 's'}`}
-          </p>
-        </div>
-      </div>
-
-      {feeSettlement.approvals.length > 0 && (
-        <div className="border border-emerald-200 bg-emerald-50/50 rounded-xl p-4 space-y-2">
-          <p className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
-            <Wallet className="w-4 h-4 text-emerald-700" />
-            {lang === 'bn' ? 'প্ল্যাটফর্ম ফি এপ্রুভাল হিস্ট্রি (পেইড)' : 'Platform Fee Approvals (Paid)'}
-          </p>
-          <div className="flex flex-wrap gap-2">
-            {feeSettlement.approvals.slice(0, 8).map((ap) => (
-              <div
-                key={ap.approvalId}
-                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white border border-emerald-200 text-xs"
-              >
-                <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold">
-                  {lang === 'bn' ? 'পেইড' : 'Paid'}
-                </span>
-                <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                  {lang === 'bn' ? `${ap.deliveries} ডেলিভারি` : `${ap.deliveries} orders`} · {formatBDT(ap.platformFee)}
-                </span>
-                <span className="text-[10px] text-slate-500">
-                  {new Date(ap.approvedAtMs).toLocaleDateString(lang === 'bn' ? 'bn-BD' : 'en-GB')}
-                </span>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <p className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-sky-700" />
+                    {lang === 'bn'
+                      ? 'আপনার পেমেন্ট সাবমিশন এখন অনগোয়িং অবস্থায় আছে'
+                      : 'Your fee submission is Ongoing (under review)'}
+                  </p>
+                  <p className="text-xs text-slate-600 tabular-nums">
+                    {FEE_METHOD_LABELS[feeSettlement.pendingSub.method]?.bn || feeSettlement.pendingSub.method} ·{' '}
+                    {feeSettlement.pendingSub.deliveries} ডেলিভারি · প্ল্যাটফর্ম ফি{' '}
+                    <strong className="font-mono text-slate-900">
+                      {formatBDT(feeSettlement.pendingSub.platformFee)}
+                    </strong>{' '}
+                    · ইনকাম{' '}
+                    <strong className="font-mono text-emerald-700">
+                      {formatBDT(feeSettlement.pendingSub.riderIncome)}
+                    </strong>
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    {lang === 'bn' ? 'সাবমিটের সময়:' : 'Submitted:'}{' '}
+                    {formatDateTime(feeSettlement.pendingSub.submittedAtMs, lang)}
+                  </p>
+                  {feeSettlement.pendingSub.proofNote && (
+                    <p className="text-xs text-slate-800 pt-1">
+                      <strong>{lang === 'bn' ? 'প্রুফ / TrxID:' : 'Proof:'}</strong>{' '}
+                      {feeSettlement.pendingSub.proofNote}
+                    </p>
+                  )}
+                </div>
+                {feeSettlement.pendingSub.proofImageDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setZoomedPhoto({
+                        label: lang === 'bn' ? 'পেমেন্ট প্রুফ' : 'Payment Proof',
+                        src: feeSettlement.pendingSub!.proofImageDataUrl!,
+                      })
+                    }
+                    className="w-20 h-20 rounded-lg overflow-hidden border border-slate-300 bg-white shrink-0 cursor-pointer"
+                  >
+                    <img
+                      src={feeSettlement.pendingSub.proofImageDataUrl}
+                      alt="Payment proof"
+                      className="w-full h-full object-cover"
+                    />
+                  </button>
+                )}
               </div>
-            ))}
-          </div>
-        </div>
+
+              <div className="pt-3 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs font-medium text-slate-800 tabular-nums">
+                  {subOverdue
+                    ? lang === 'bn'
+                      ? `৩০ মিনিটের বেশি (${subElapsedMin} মিনিট) পার হয়েছে। অনুগ্রহ করে অ্যাডমিনকে WhatsApp করুন।`
+                      : `${subElapsedMin} min elapsed (over 30 min SLA). Please contact admin on WhatsApp.`
+                    : lang === 'bn'
+                      ? `অ্যাডমিন ৩০ মিনিটের মধ্যে রিভিউ করবেন (বাকি আনুমানিক ${Math.max(1, 30 - subElapsedMin)} মিনিট)।`
+                      : `Admin will review within 30 minutes (~${Math.max(1, 30 - subElapsedMin)} min remaining).`}
+                </p>
+                {riderWhatsAppHref ? (
+                  <a
+                    href={riderWhatsAppHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                      subOverdue
+                        ? 'bg-emerald-700 text-white hover:bg-emerald-800'
+                        : 'border border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-50'
+                    }`}
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    {lang === 'bn' ? 'অ্যাডমিনকে WhatsApp করুন' : 'WhatsApp Admin'}
+                    {supportWhatsApp ? ` (${supportWhatsApp})` : ''}
+                  </a>
+                ) : (
+                  <span className="text-xs text-slate-500">
+                    {lang === 'bn'
+                      ? 'অ্যাডমিন WhatsApp নম্বর এখনো সেট করা হয়নি।'
+                      : 'Admin WhatsApp not configured yet.'}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Rejected Submission Notice */}
+          {feeSettlement.pendingSub?.status === 'rejected' && (
+            <div className="border border-red-200 bg-red-50 rounded-xl p-4 text-sm text-red-900 space-y-1">
+              <p className="font-bold">
+                {lang === 'bn'
+                  ? 'আপনার আগের পেমেন্ট সাবমিশনটি রিজেক্ট হয়েছে — অনুগ্রহ করে সঠিক তথ্য দিয়ে পুনরায় সাবমিট করুন।'
+                  : 'Your previous payment submission was rejected — please resubmit with accurate proof.'}
+              </p>
+              {feeSettlement.pendingSub.adminNote && (
+                <p className="text-xs">
+                  <strong>{lang === 'bn' ? 'কারণ:' : 'Note:'}</strong> {feeSettlement.pendingSub.adminNote}
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Platform Fee Proof Submission Form */}
+          {!feeSettlement.isOngoingSub && feeSettlement.pendingDeliveredCount > 0 && (
+            <form
+              onSubmit={handleSubmitFeeProof}
+              className="border border-slate-200 bg-white rounded-xl p-5 space-y-4"
+            >
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {lang === 'bn'
+                    ? 'অ্যাডমিনকে প্ল্যাটফর্ম ফি পাঠানোর প্রুফ সাবমিট করুন'
+                    : 'Submit Platform Fee Payment Proof'}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {lang === 'bn'
+                    ? 'সাবমিট করলে স্ট্যাটাস অনগোয়িং হবে। ৩০ মিনিটের মধ্যে অ্যাডমিন রিভিউ করে পেইড করবেন।'
+                    : 'Submitting marks your status Ongoing for admin review within 30 minutes.'}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    {lang === 'bn'
+                      ? `কয়টি অর্ডারের টাকা পাঠিয়েছেন (সর্বোচ্চ ${feeSettlement.pendingDeliveredCount})`
+                      : `Deliveries settled (max ${feeSettlement.pendingDeliveredCount})`}
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={feeSettlement.pendingDeliveredCount}
+                    value={feeDeliveriesInput !== '' ? feeDeliveriesInput : String(feeSettlement.pendingDeliveredCount)}
+                    onChange={(e) => setFeeDeliveriesInput(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                  <p className="text-[11px] text-slate-500">
+                    {lang === 'bn' ? 'প্ল্যাটফর্ম ফি (৳5 × অর্ডার)' : 'Platform fee to send'}
+                  </p>
+                  <p className="text-base font-bold font-mono text-slate-900 tabular-nums">
+                    {formatBDT(calcFeeToSend)}
+                  </p>
+                </div>
+                <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                  <p className="text-[11px] text-emerald-800">
+                    {lang === 'bn' ? 'এপ্রুভ হলে ইনকাম (৳20 × অর্ডার)' : 'Income unlocked on approval'}
+                  </p>
+                  <p className="text-base font-bold font-mono text-emerald-800 tabular-nums">
+                    {formatBDT(calcIncomeToUnlock)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-xs font-medium text-slate-700">
+                  {lang === 'bn' ? 'পেমেন্ট মেথড সিলেক্ট করুন' : 'Select payment method'}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {(Object.keys(FEE_METHOD_LABELS) as RiderFeePaymentMethod[]).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setFeeMethod(m)}
+                      className={`px-4 py-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                        feeMethod === m
+                          ? 'bg-red-700 text-white border-red-700'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {lang === 'bn' ? FEE_METHOD_LABELS[m].bn : FEE_METHOD_LABELS[m].en}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    {feeMethod === 'cash'
+                      ? lang === 'bn'
+                        ? 'কাকে/কখন ক্যাশ দিয়েছেন (নোট)'
+                        : 'Cash handover note'
+                      : lang === 'bn'
+                        ? 'TrxID / সেন্ডার নম্বর / প্রুফ নোট'
+                        : 'TrxID / Sender number / Proof note'}
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={300}
+                    value={feeProofNote}
+                    onChange={(e) => setFeeProofNote(e.target.value)}
+                    placeholder={
+                      feeMethod === 'cash'
+                        ? lang === 'bn'
+                          ? 'যেমন: অফিসে হাতে নগদ দেওয়া হয়েছে'
+                          : 'e.g., Handed cash at office'
+                        : lang === 'bn'
+                          ? 'যেমন: 017XXXXXXXX · TrxID: AB12CD34'
+                          : 'e.g., 017XXXXXXXX · TrxID: AB12CD34'
+                    }
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <label className="block text-xs font-medium text-slate-700">
+                    {lang === 'bn' ? 'প্রুফ স্ক্রিনশট / রসিদ (ঐচ্ছিক)' : 'Proof screenshot (optional)'}
+                  </label>
+                  <div className="flex items-center gap-3">
+                    <label className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium border border-slate-300 rounded-lg bg-white hover:bg-slate-50 cursor-pointer">
+                      <ImagePlus className="w-4 h-4 text-slate-600" />
+                      {feeUploadingProof
+                        ? lang === 'bn' ? 'প্রসেস হচ্ছে...' : 'Processing...'
+                        : lang === 'bn' ? 'ছবি যোগ করুন' : 'Attach image'}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        onChange={(e) => void handleUploadFeeProof(e)}
+                      />
+                    </label>
+                    {feeProofImage && (
+                      <div className="flex items-center gap-2">
+                        <img
+                          src={feeProofImage}
+                          alt="Proof preview"
+                          className="w-10 h-10 rounded-lg object-cover border border-slate-200"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setFeeProofImage('')}
+                          className="text-xs text-red-600 hover:underline cursor-pointer"
+                        >
+                          {lang === 'bn' ? 'মুছুন' : 'Remove'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+                <button
+                  type="submit"
+                  disabled={feeSubmitting || feeUploadingProof}
+                  className="px-6 py-2.5 bg-red-700 text-white text-sm font-semibold rounded-lg hover:bg-red-800 disabled:opacity-60 cursor-pointer"
+                >
+                  {feeSubmitting
+                    ? lang === 'bn' ? 'সাবমিট হচ্ছে...' : 'Submitting...'
+                    : lang === 'bn' ? 'সাবমিট করুন (অনগোয়িং)' : 'Submit Proof (Ongoing)'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRiderTab('payoutHistory')}
+                  className="text-xs font-semibold text-emerald-700 hover:underline cursor-pointer inline-flex items-center gap-1"
+                >
+                  <History className="w-3.5 h-3.5" />
+                  {lang === 'bn' ? 'অ্যাপ্রুভাল হিস্ট্রি দেখুন' : 'View approval history'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {!feeSettlement.isOngoingSub && feeSettlement.pendingDeliveredCount === 0 && (
+            <div className="border border-emerald-200 bg-emerald-50/40 rounded-xl p-6 text-center space-y-1">
+              <p className="text-sm font-semibold text-emerald-900">
+                {lang === 'bn'
+                  ? 'কোনো পেন্ডিং প্ল্যাটফর্ম ফি নেই — সব ডেলিভারি পরিশোধিত!'
+                  : 'No pending platform fees — all deliveries are settled.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => setRiderTab('payoutHistory')}
+                className="text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
+              >
+                {lang === 'bn' ? 'আগের অ্যাপ্রুভাল হিস্ট্রি দেখুন →' : 'View approval history →'}
+              </button>
+            </div>
+          )}
+        </section>
       )}
 
-      {riderReviews.length > 0 && (
-        <div className="border border-amber-200 bg-amber-50/50 rounded-xl p-4 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-              <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
-              {lang === 'bn' ? 'সর্বশেষ কাস্টমার রেটিং ও মতামত' : 'Latest Customer Ratings'}
-            </p>
-            <span className="text-[11px] font-mono text-amber-800 font-semibold">
-              {ratingStats.avg.toFixed(1)} / 5 ({ratingStats.count})
-            </span>
+      {/* DEDICATED APPROVAL & INCOME HISTORY VIEW */}
+      {riderTab === 'payoutHistory' && (
+        <section className="space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-xl font-bold text-slate-900">
+                {lang === 'bn' ? 'ইনকাম ও অ্যাপ্রুভাল হিস্ট্রি' : 'Income & Approval History'}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                {lang === 'bn'
+                  ? `মোট অনুমোদিত ডেলিভারি: ${filteredApprovals.totalDeliveries}টি · মোট ইনকাম: ${formatBDT(filteredApprovals.totalIncome)} (৳২০/অর্ডার) · ফি: ${formatBDT(filteredApprovals.totalFee)}`
+                  : `${filteredApprovals.totalDeliveries} deliveries · Income: ${formatBDT(filteredApprovals.totalIncome)} · Fee: ${formatBDT(filteredApprovals.totalFee)}`}
+              </p>
+            </div>
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start overflow-x-auto max-w-full">
+              {periodTabs.map((pt) => (
+                <button
+                  key={pt.id}
+                  type="button"
+                  onClick={() => setIncomePeriod(pt.id)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    incomePeriod === pt.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {pt.label}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {riderReviews.slice(0, 3).map((rev) => (
-              <div key={rev.reviewId} className="bg-white border border-amber-100 rounded-lg p-3 space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-slate-800 truncate">{rev.customerName}</span>
-                  <span className="inline-flex items-center gap-0.5 text-[11px] font-mono font-bold text-amber-600 shrink-0">
-                    <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
-                    {rev.rating}.0
-                  </span>
+
+          {filteredApprovals.rows.length === 0 ? (
+            <div className="border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
+              {lang === 'bn'
+                ? 'এই সময়ের মধ্যে কোনো অনুমোদিত পেমেন্ট রেকর্ড নেই।'
+                : 'No approved payout records found for this period.'}
+            </div>
+          ) : (
+            <div className="border border-slate-200 rounded-xl bg-white divide-y divide-slate-200">
+              {filteredApprovals.rows.map((ap) => {
+                const incomeAmt =
+                  Number(ap.riderIncome) > 0
+                    ? Number(ap.riderIncome)
+                    : Math.max(0, Number(ap.deliveries) || 0) * 20;
+                const methodLabel = ap.method
+                  ? lang === 'bn'
+                    ? FEE_METHOD_LABELS[ap.method]?.bn || ap.method
+                    : FEE_METHOD_LABELS[ap.method]?.en || ap.method
+                  : lang === 'bn'
+                    ? 'অ্যাডমিন এপ্রুভড'
+                    : 'Admin approved';
+                return (
+                  <div
+                    key={ap.approvalId}
+                    className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      <p className="text-sm font-semibold text-slate-900 tabular-nums">
+                        {lang === 'bn'
+                          ? `${ap.deliveries}টি ডেলিভারি · ${methodLabel}`
+                          : `${ap.deliveries} deliveries · ${methodLabel}`}
+                        <span className="mx-2 text-slate-300">·</span>
+                        <span className="text-emerald-700 font-bold">
+                          {lang === 'bn' ? 'পেইড' : 'Paid'}
+                        </span>
+                      </p>
+                      <p className="text-xs text-slate-500 tabular-nums">
+                        {lang === 'bn' ? 'অ্যাপ্রুভের সময়:' : 'Approved:'}{' '}
+                        {formatDateTime(ap.approvedAtMs, lang)}
+                        {ap.submittedAtMs
+                          ? ` · ${lang === 'bn' ? 'সাবমিট:' : 'Submitted:'} ${formatDateTime(ap.submittedAtMs, lang)}`
+                          : ''}
+                      </p>
+                      {ap.proofNote && (
+                        <p className="text-xs text-slate-600 break-words">
+                          {lang === 'bn' ? 'প্রুফ:' : 'Proof:'} {ap.proofNote}
+                        </p>
+                      )}
+                    </div>
+                    <div className="sm:text-right font-mono tabular-nums shrink-0">
+                      <p className="text-lg font-bold text-emerald-700">
+                        +{formatBDT(incomeAmt)}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        {lang === 'bn'
+                          ? `প্ল্যাটফর্ম ফি: ${formatBDT(ap.platformFee)}`
+                          : `Platform fee: ${formatBDT(ap.platformFee)}`}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* DEDICATED RATINGS & REVIEWS VIEW */}
+      {riderTab === 'reviews' && (
+        <section className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-xl font-bold text-slate-900">
+                {lang === 'bn' ? 'কাস্টমার রেটিং ও রিভিউ' : 'Customer Ratings & Reviews'}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                {lang === 'bn'
+                  ? `গড় রেটিং: ${ratingStats.count > 0 ? ratingStats.avg.toFixed(1) : '0.0'} / 5 · মোট ${ratingStats.count}টি রিভিউ`
+                  : `Average: ${ratingStats.count > 0 ? ratingStats.avg.toFixed(1) : '0.0'} / 5 · ${ratingStats.count} review(s)`}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 font-mono text-2xl font-bold text-amber-600">
+              <Star className="w-6 h-6 fill-amber-400 text-amber-400" />
+              {ratingStats.count > 0 ? ratingStats.avg.toFixed(1) : '0.0'}
+            </div>
+          </div>
+
+          {riderReviews.length === 0 ? (
+            <div className="border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
+              {lang === 'bn' ? 'এখনো কোনো রেটিং পাওয়া যায়নি।' : 'No customer ratings yet.'}
+            </div>
+          ) : (
+            <div className="border border-slate-200 rounded-xl bg-white divide-y divide-slate-200">
+              {riderReviews.map((rev) => (
+                <div key={rev.reviewId} className="p-4 sm:p-5 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-slate-900">{rev.customerName}</span>
+                    <span className="inline-flex items-center gap-1 text-xs font-mono font-bold text-amber-600 shrink-0">
+                      <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                      {rev.rating}.0
+                    </span>
+                  </div>
+                  {rev.comment && <p className="text-sm text-slate-600">{rev.comment}</p>}
+                  <p className="text-[11px] font-mono text-slate-400">{rev.orderId}</p>
                 </div>
-                {rev.comment && (
-                  <p className="text-xs text-slate-600 line-clamp-2">{rev.comment}</p>
-                )}
-                <p className="text-[10px] font-mono text-slate-400">{rev.orderId}</p>
-              </div>
-            ))}
-          </div>
-        </div>
+              ))}
+            </div>
+          )}
+        </section>
       )}
 
       {(() => {
@@ -1749,28 +2464,6 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         const displayedOrders = riderTab === 'history' ? filteredHistoryList : activeList;
         return (
           <>
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start w-fit max-w-full overflow-x-auto">
-              {(
-                [
-                  { id: 'requests', label: lang === 'bn' ? `নতুন রিকোয়েস্ট (${availableOrders.length})` : `Requests (${availableOrders.length})` },
-                  { id: 'active', label: lang === 'bn' ? `চলমান ডেলিভারি (${activeList.length})` : `Active (${activeList.length})` },
-                  { id: 'history', label: lang === 'bn' ? `অর্ডার হিস্ট্রি (${myOrders.length})` : `History (${myOrders.length})` },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setRiderTab(tab.id)}
-                  className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    riderTab === tab.id
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
 
             {ordersSyncError && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900">
@@ -1916,7 +2609,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       </section>
       )}
 
-      {riderTab !== 'requests' && (
+      {(riderTab === 'active' || riderTab === 'history') && (
       <section className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -2013,12 +2706,16 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                       </span>
                       {(ord.status === 'Delivered' || (ord.status === 'Returned' && ord.paymentStatus === 'collected')) && (
                         feeSettlement.paidOrderIds.has(ord.orderId) ? (
-                          <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-emerald-100 border border-emerald-300 text-emerald-900">
-                            {lang === 'bn' ? 'ইনকাম: পেইড' : 'Earnings: Paid'}
+                          <span className="text-[11px] font-semibold text-emerald-700">
+                            · {lang === 'bn' ? `ইনকাম: পেইড (${formatBDT(feeSettlement.getOrderRiderIncome(ord))})` : `Earnings: Paid (${formatBDT(feeSettlement.getOrderRiderIncome(ord))})`}
+                          </span>
+                        ) : feeSettlement.ongoingOrderIds.has(ord.orderId) ? (
+                          <span className="text-[11px] font-semibold text-sky-700">
+                            · {lang === 'bn' ? 'ইনকাম: অনগোয়িং' : 'Earnings: Ongoing'}
                           </span>
                         ) : (
-                          <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900">
-                            {lang === 'bn' ? 'ইনকাম: পেন্ডিং' : 'Earnings: Pending'}
+                          <span className="text-[11px] font-semibold text-amber-700">
+                            · {lang === 'bn' ? `ইনকাম: পেন্ডিং (${formatBDT(feeSettlement.getOrderRiderIncome(ord))})` : `Earnings: Pending (${formatBDT(feeSettlement.getOrderRiderIncome(ord))})`}
                           </span>
                         )
                       )}

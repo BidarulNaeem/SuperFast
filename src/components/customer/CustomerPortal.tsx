@@ -293,7 +293,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
   // Load customer's own private road side verification photos (cached in high-quota IndexedDB so 260 KB base64 images never re-download on every open!)
   useEffect(() => {
-    if (!authReady || !user) {
+    if (!authReady || !user || (!profile?.hasRoadSidePhoto1 && !profile?.hasRoadSidePhoto2)) {
       setPrivatePhotos({});
       return;
     }
@@ -334,7 +334,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     return () => {
       active = false;
     };
-  }, [authReady, user]);
+  }, [authReady, user, profile?.hasRoadSidePhoto1, profile?.hasRoadSidePhoto2]);
 
   // Cached one-time shop reviews fetch (6 hour TTL) to save daily Firestore read quota
   useEffect(() => {

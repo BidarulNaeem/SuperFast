@@ -238,6 +238,19 @@ service cloud.firestore {
         data.isOnline is bool;
     }
 
+    function isValidPendingFeeSubmission(sub) {
+      return sub is map &&
+        sub.submissionId is string && sub.submissionId.size() >= 1 && sub.submissionId.size() <= 128 &&
+        sub.deliveries is int && sub.deliveries >= 1 && sub.deliveries <= 1000 &&
+        sub.platformFee is number && sub.platformFee >= 0 && sub.platformFee <= 500000 &&
+        sub.riderIncome is number && sub.riderIncome >= 0 && sub.riderIncome <= 1000000 &&
+        sub.method in ['cash', 'bkash', 'nagad', 'rocket', 'other'] &&
+        sub.proofNote is string && sub.proofNote.size() <= 300 &&
+        sub.submittedAtMs is number && sub.submittedAtMs > 0 &&
+        sub.status == 'ongoing' &&
+        (!('proofImageDataUrl' in sub) || (sub.proofImageDataUrl is string && sub.proofImageDataUrl.size() <= 32000));
+    }
+
     function isValidPublicRider(data) {
       return data.riderId is string && data.riderId.size() <= 128 &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
@@ -757,6 +770,7 @@ service cloud.firestore {
           !('approvedDeliveredCount' in incoming()) &&
           !('paidPlatformFeeTotal' in incoming()) &&
           !('lastFeeApprovedAtMs' in incoming()) &&
+          !('pendingFeeSubmission' in incoming()) &&
           !('feeApprovals' in incoming())
         )
       );
@@ -768,7 +782,13 @@ service cloud.firestore {
           incoming().approvalStatus == existing().approvalStatus &&
           incoming().locationId == existing().locationId &&
           incoming().assignedLocationIds == existing().assignedLocationIds &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['isOnline', 'phone', 'vehicleType', 'presentAddress', 'emergencyContact', 'updatedAt'])
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['isOnline', 'phone', 'vehicleType', 'presentAddress', 'emergencyContact', 'updatedAt']) ||
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['pendingFeeSubmission', 'updatedAt']) &&
+              isValidPendingFeeSubmission(incoming().pendingFeeSubmission)
+            )
+          )
         )
       );
       allow delete: if isValidId(riderId) && isAdmin();

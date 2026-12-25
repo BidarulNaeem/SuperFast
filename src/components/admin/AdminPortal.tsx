@@ -64,6 +64,8 @@ import {
   Product,
   ReturnRequest,
   RiderFeeApproval,
+  RiderFeePaymentMethod,
+  RiderFeeSubmission,
   RiderReport,
   RiderReportStatus,
   RiderReview,
@@ -257,7 +259,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   const [draftSettings, setDraftSettings] = useState<PlatformSettings>(settings);
   const [feeApproveInputs, setFeeApproveInputs] = useState<Record<string, string>>({});
+  const [feeRejectNotes, setFeeRejectNotes] = useState<Record<string, string>>({});
   const [approvingFeeRiderId, setApprovingFeeRiderId] = useState<string | null>(null);
+  const [proofPreviewSrc, setProofPreviewSrc] = useState<{ label: string; src: string } | null>(null);
   const [adminCurrentPassword, setAdminCurrentPassword] = useState('');
   const [adminNewPassword, setAdminNewPassword] = useState('');
   const [adminConfirmPassword, setAdminConfirmPassword] = useState('');
@@ -1039,13 +1043,33 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   };
 
+  const feeMethodLabel = (m?: RiderFeePaymentMethod): string => {
+    if (m === 'cash') return 'ক্যাশ';
+    if (m === 'bkash') return 'বিকাশ';
+    if (m === 'nagad') return 'নগদ';
+    if (m === 'rocket') return 'রকেট';
+    if (m === 'other') return 'অন্যান্য';
+    return 'ক্যাশ / ম্যানুয়াল';
+  };
+
   const handleApproveRiderPlatformFee = async (
     r: DeliveryPersonnel,
     approveDeliveries: number,
-    platformFeeAmount: number
+    platformFeeAmount: number,
+    opts?: {
+      riderIncome?: number;
+      method?: RiderFeePaymentMethod;
+      proofNote?: string;
+      submittedAtMs?: number;
+      clearSubmission?: boolean;
+    }
   ) => {
     const cleanCount = Math.max(1, Math.floor(Number(approveDeliveries) || 0));
     const cleanFee = Math.max(0, Math.round(Number(platformFeeAmount) || 0));
+    const cleanIncome =
+      opts?.riderIncome !== undefined
+        ? Math.max(0, Math.round(Number(opts.riderIncome) || 0))
+        : cleanCount * 20;
     if (cleanCount <= 0) {
       notify('অন্তত ১টি ডেলিভারি সংখ্যা দিন।', 'error');
       return;
@@ -1059,10 +1083,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         approvalId: `FEE-${nowMs}`,
         deliveries: cleanCount,
         platformFee: cleanFee,
+        riderIncome: cleanIncome,
+        method: opts?.method || 'cash',
+        ...(opts?.proofNote ? { proofNote: opts.proofNote.slice(0, 300) } : {}),
+        ...(opts?.submittedAtMs ? { submittedAtMs: opts.submittedAtMs } : {}),
         approvedAtMs: nowMs,
       };
       const prevApprovals = Array.isArray(r.feeApprovals) ? r.feeApprovals : [];
-      const nextApprovals = [newEntry, ...prevApprovals].slice(0, 20);
+      const nextApprovals = [newEntry, ...prevApprovals].slice(0, 40);
 
       // Single document write (0 extra reads, no catalog bundle rebuild)
       await updateDoc(doc(db, 'deliveryPersonnel', r.riderId), {
@@ -1070,6 +1098,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         paidPlatformFeeTotal: nextPaidFee,
         lastFeeApprovedAtMs: nowMs,
         feeApprovals: nextApprovals,
+        ...(opts?.clearSubmission ? { pendingFeeSubmission: null } : {}),
         updatedAt: serverTimestamp(),
       });
 
@@ -1081,6 +1110,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               paidPlatformFeeTotal: nextPaidFee,
               lastFeeApprovedAtMs: nowMs,
               feeApprovals: nextApprovals,
+              ...(opts?.clearSubmission ? { pendingFeeSubmission: null } : {}),
             }
           : item
       );
@@ -1092,9 +1122,45 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         return next;
       });
       notify(
-        `${r.fullName}-এর ${cleanCount}টি ডেলিভারি (প্ল্যাটফর্ম ফি ${formatBDT(cleanFee)}) পেইড হিসেবে এপ্রুভ হয়েছে।`,
+        `${r.fullName}-এর ${cleanCount}টি ডেলিভারি (ইনকাম ${formatBDT(cleanIncome)} · ফি ${formatBDT(cleanFee)}) পেইড হিসেবে এপ্রুভ হয়েছে।`,
         'success'
       );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `deliveryPersonnel/${r.riderId}`);
+    } finally {
+      setApprovingFeeRiderId(null);
+    }
+  };
+
+  const handleRejectRiderFeeSubmission = async (r: DeliveryPersonnel) => {
+    const sub = r.pendingFeeSubmission;
+    if (!sub || sub.status !== 'ongoing') return;
+    setApprovingFeeRiderId(r.riderId);
+    try {
+      const nowMs = Date.now();
+      const note = (feeRejectNotes[r.riderId] || '').trim().slice(0, 300) || 'তথ্য/প্রুফ মেলেনি, পুনরায় যাচাই করে পাঠান।';
+      const rejectedSub: RiderFeeSubmission = {
+        ...sub,
+        status: 'rejected',
+        reviewedAtMs: nowMs,
+        adminNote: note,
+      };
+      delete rejectedSub.proofImageDataUrl;
+      await updateDoc(doc(db, 'deliveryPersonnel', r.riderId), {
+        pendingFeeSubmission: rejectedSub,
+        updatedAt: serverTimestamp(),
+      });
+      const updatedRiders = riders.map((item) =>
+        item.riderId === r.riderId ? { ...item, pendingFeeSubmission: rejectedSub } : item
+      );
+      setRiders(updatedRiders);
+      void idbSet('admin_col_riders_v1', { ts: nowMs, data: updatedRiders });
+      setFeeRejectNotes((prev) => {
+        const next = { ...prev };
+        delete next[r.riderId];
+        return next;
+      });
+      notify(`${r.fullName}-এর পেমেন্ট সাবমিশন রিজেক্ট করা হয়েছে।`, 'info');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `deliveryPersonnel/${r.riderId}`);
     } finally {
@@ -1569,20 +1635,120 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             (sum, ord) => sum + (Number(ord.platformFee) || defaultUnitFee),
                             0
                           );
+                        const pendingSub = r.pendingFeeSubmission;
+                        const isOngoingSub = pendingSub?.status === 'ongoing';
+                        const elapsedMin = isOngoingSub && pendingSub
+                          ? Math.max(0, Math.floor((Date.now() - (Number(pendingSub.submittedAtMs) || Date.now())) / 60_000))
+                          : 0;
                         const lastApprovedLabel = r.lastFeeApprovedAtMs
-                          ? new Date(r.lastFeeApprovedAtMs).toLocaleDateString('en-GB', {
+                          ? new Date(r.lastFeeApprovedAtMs).toLocaleString('bn-BD', {
                               day: '2-digit',
                               month: 'short',
                               year: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
                             })
                           : '';
+                        const computedIncome =
+                          nextSlice.length > 0
+                            ? nextSlice.reduce(
+                                (sum, ord) => sum + (Number(ord.riderAllocation) || 20),
+                                0
+                              ) +
+                              Math.max(0, parsedInput - nextSlice.length) * 20
+                            : parsedInput * 20;
 
                         return (
-                          <div className="pt-3 border-t border-slate-100">
+                          <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                            {isOngoingSub && pendingSub && (
+                              <div className="bg-sky-50 border border-sky-200 rounded-lg p-3.5 space-y-2.5">
+                                <div className="flex flex-wrap items-start justify-between gap-3">
+                                  <div className="space-y-0.5 text-xs">
+                                    <p className="font-bold text-sky-950">
+                                      অনগোয়িং পেমেন্ট রিভিউ · {feeMethodLabel(pendingSub.method)} · {pendingSub.deliveries} ডেলিভারি
+                                    </p>
+                                    <p className="text-slate-700 font-mono tabular-nums">
+                                      প্ল্যাটফর্ম ফি: <strong>{formatBDT(pendingSub.platformFee)}</strong> · রাইডার ইনকাম: <strong className="text-emerald-700">{formatBDT(pendingSub.riderIncome)}</strong>
+                                    </p>
+                                    <p className={`text-[11px] font-medium ${elapsedMin >= 30 ? 'text-red-700' : 'text-sky-800'}`}>
+                                      সাবমিট: {new Date(pendingSub.submittedAtMs).toLocaleString('bn-BD', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })} · {elapsedMin} মিনিট হয়েছে{elapsedMin >= 30 ? ' (৩০ মিনিট অতিক্রান্ত!)' : ''}
+                                    </p>
+                                    {pendingSub.proofNote && (
+                                      <p className="text-xs text-slate-800 pt-0.5">
+                                        <strong>প্রুফ / TrxID:</strong> {pendingSub.proofNote}
+                                      </p>
+                                    )}
+                                  </div>
+                                  {pendingSub.proofImageDataUrl && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setProofPreviewSrc({
+                                          label: `${r.fullName} — পেমেন্ট প্রুফ`,
+                                          src: pendingSub.proofImageDataUrl!,
+                                        })
+                                      }
+                                      className="w-16 h-16 rounded-lg overflow-hidden border border-sky-300 bg-white shrink-0 cursor-pointer"
+                                      title="বড় করে দেখুন"
+                                    >
+                                      <img
+                                        src={pendingSub.proofImageDataUrl}
+                                        alt="Rider payment proof"
+                                        className="w-full h-full object-cover"
+                                      />
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-sky-200/70">
+                                  <button
+                                    type="button"
+                                    disabled={approvingFeeRiderId === r.riderId}
+                                    onClick={() =>
+                                      void handleApproveRiderPlatformFee(
+                                        r,
+                                        pendingSub.deliveries,
+                                        pendingSub.platformFee,
+                                        {
+                                          riderIncome: pendingSub.riderIncome,
+                                          method: pendingSub.method,
+                                          proofNote: pendingSub.proofNote,
+                                          submittedAtMs: pendingSub.submittedAtMs,
+                                          clearSubmission: true,
+                                        }
+                                      )
+                                    }
+                                    className="px-3.5 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    এপ্রুভ করুন (পেইড · {formatBDT(pendingSub.riderIncome)} ইনকাম)
+                                  </button>
+                                  <input
+                                    type="text"
+                                    placeholder="রিজেক্ট কারণ (ঐচ্ছিক)"
+                                    value={feeRejectNotes[r.riderId] || ''}
+                                    onChange={(e) =>
+                                      setFeeRejectNotes((prev) => ({
+                                        ...prev,
+                                        [r.riderId]: e.target.value,
+                                      }))
+                                    }
+                                    className="px-2.5 py-1.5 text-xs border border-slate-300 bg-white rounded-lg w-44"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={approvingFeeRiderId === r.riderId}
+                                    onClick={() => void handleRejectRiderFeeSubmission(r)}
+                                    className="px-3 py-1.5 text-xs font-semibold border border-red-300 text-red-700 bg-white rounded-lg hover:bg-red-50 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    রিজেক্ট
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
                             <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
                               <div className="space-y-0.5 text-xs">
                                 <p className="font-semibold text-slate-900">
-                                  প্ল্যাটফর্ম ফি এপ্রুভাল (প্রতি ডেলিভারি {formatBDT(defaultUnitFee)})
+                                  প্ল্যাটফর্ম ফি এপ্রুভাল (প্রতি ডেলিভারি ফি {formatBDT(defaultUnitFee)} · রাইডার ইনকাম ৳20)
                                 </p>
                                 <p className="text-slate-600 font-mono tabular-nums">
                                   মোট সম্পন্ন: <strong>{totalDelivered}</strong> ·{' '}
@@ -1601,7 +1767,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                 )}
                               </div>
                               <div className="flex flex-wrap items-center gap-2">
-                                <label className="text-[11px] text-slate-600">ডেলিভারি সংখ্যা</label>
+                                <label className="text-[11px] text-slate-600">ম্যানুয়াল সংখ্যা</label>
                                 <input
                                   type="number"
                                   min={1}
@@ -1621,13 +1787,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                     approvingFeeRiderId === r.riderId || parsedInput <= 0
                                   }
                                   onClick={() =>
-                                    void handleApproveRiderPlatformFee(r, parsedInput, computedFee)
+                                    void handleApproveRiderPlatformFee(r, parsedInput, computedFee, {
+                                      riderIncome: computedIncome,
+                                      method: 'cash',
+                                      proofNote: 'অ্যাডমিন ম্যানুয়াল এপ্রুভাল',
+                                      clearSubmission: isOngoingSub,
+                                    })
                                   }
                                   className="px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
                                 >
                                   {approvingFeeRiderId === r.riderId
                                     ? 'এপ্রুভ হচ্ছে...'
-                                    : `এপ্রুভ করুন (পেইড · ${formatBDT(computedFee)})`}
+                                    : `এপ্রুভ করুন (${formatBDT(computedFee)})`}
                                 </button>
                               </div>
                             </div>
@@ -1701,6 +1872,34 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   );
                 })
               )}
+            </div>
+          </div>
+        )}
+
+        {proofPreviewSrc && (
+          <div
+            className="fixed inset-0 z-[90] bg-slate-900/75 flex items-center justify-center p-4"
+            onClick={() => setProofPreviewSrc(null)}
+          >
+            <div
+              className="bg-white rounded-xl max-w-lg w-full p-4 space-y-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm font-bold text-slate-900">{proofPreviewSrc.label}</p>
+                <button
+                  type="button"
+                  onClick={() => setProofPreviewSrc(null)}
+                  className="p-1 rounded-lg hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <img
+                src={proofPreviewSrc.src}
+                alt={proofPreviewSrc.label}
+                className="w-full max-h-[70vh] object-contain rounded-lg border border-slate-200 bg-slate-50"
+              />
             </div>
           </div>
         )}

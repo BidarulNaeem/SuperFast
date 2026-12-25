@@ -209,10 +209,38 @@ export interface Product {
   updatedAt?: unknown;
 }
 
+export type RiderFeePaymentMethod = 'cash' | 'bkash' | 'nagad' | 'rocket' | 'other';
+
+export type RiderPortalTab =
+  | 'requests'
+  | 'active'
+  | 'earnings'
+  | 'payoutHistory'
+  | 'history'
+  | 'reviews';
+
+export interface RiderFeeSubmission {
+  submissionId: string;
+  deliveries: number;
+  platformFee: number;
+  riderIncome: number;
+  method: RiderFeePaymentMethod;
+  proofNote: string;
+  proofImageDataUrl?: string;
+  submittedAtMs: number;
+  status: 'ongoing' | 'rejected';
+  reviewedAtMs?: number;
+  adminNote?: string;
+}
+
 export interface RiderFeeApproval {
   approvalId: string;
   deliveries: number;
   platformFee: number;
+  riderIncome?: number;
+  method?: RiderFeePaymentMethod;
+  proofNote?: string;
+  submittedAtMs?: number;
   approvedAtMs: number;
 }
 
@@ -236,6 +264,7 @@ export interface DeliveryPersonnel {
   approvedDeliveredCount?: number;
   paidPlatformFeeTotal?: number;
   lastFeeApprovedAtMs?: number;
+  pendingFeeSubmission?: RiderFeeSubmission | null;
   feeApprovals?: RiderFeeApproval[];
   createdAt?: unknown;
   updatedAt?: unknown;

@@ -12,15 +12,20 @@ import {
 } from 'firebase/firestore';
 import {
   Bell,
+  Bike,
+  ClipboardList,
   ExternalLink,
   HelpCircle,
+  History,
   LogOut,
   Menu,
   Package,
   RefreshCw,
   ShoppingBag,
+  Star,
   Store,
   User as UserIcon,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -35,6 +40,7 @@ import {
   PortalView,
   Product,
   PublicRiderDispatch,
+  RiderPortalTab,
   SelectedLocationChain,
   Shop,
 } from './types';
@@ -337,6 +343,31 @@ function SuperFastShell() {
   }, []);
   const [notifOpen, setNotifOpen] = useState(false);
   const [customerMenuOpen, setCustomerMenuOpen] = useState(false);
+  const [riderMenuOpen, setRiderMenuOpen] = useState(false);
+  const [riderTab, setRiderTabState] = useState<RiderPortalTab>(() => {
+    if (typeof window === 'undefined') return 'requests';
+    const p = new URLSearchParams(window.location.search).get('tab');
+    if (
+      p === 'active' ||
+      p === 'history' ||
+      p === 'earnings' ||
+      p === 'payoutHistory' ||
+      p === 'reviews' ||
+      p === 'requests'
+    ) {
+      return p;
+    }
+    return 'requests';
+  });
+  const setRiderTab = useCallback((tab: RiderPortalTab) => {
+    setRiderTabState(tab);
+    if (typeof window !== 'undefined' && getPortalFromPath(window.location.pathname) === 'rider') {
+      const nextUrl = tab === 'requests' ? '/rider' : `/rider?tab=${tab}`;
+      if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
+        window.history.pushState({ portal: 'rider', tab }, '', nextUrl);
+      }
+    }
+  }, []);
   const [refreshingCatalog, setRefreshingCatalog] = useState(false);
   const [requestedAuthMode, setRequestedAuthMode] = useState<'register' | 'signin' | null>(null);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
@@ -1045,12 +1076,20 @@ function SuperFastShell() {
       <header className={`sticky top-0 z-40 backdrop-blur border-b transition-colors ${headerThemeClass}`}>
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-            {portal === 'customer' && customerIsActive && (
+            {((portal === 'customer' && customerIsActive) ||
+              (portal === 'rider' && Boolean(user && profile?.role === 'rider'))) && (
               <button
                 type="button"
-                onClick={() => setCustomerMenuOpen(true)}
+                onClick={() => {
+                  if (portal === 'rider') setRiderMenuOpen(true);
+                  else setCustomerMenuOpen(true);
+                }}
                 aria-label={lang === 'bn' ? 'মেনু খুলুন' : 'Open menu'}
-                className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200 bg-white text-slate-800 hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200 transition-colors cursor-pointer shrink-0"
+                className={`inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200 bg-white text-slate-800 transition-colors cursor-pointer shrink-0 ${
+                  portal === 'rider'
+                    ? 'hover:bg-red-50 hover:text-red-700 hover:border-red-200'
+                    : 'hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200'
+                }`}
               >
                 <Menu className="w-5 h-5" />
               </button>
@@ -1060,6 +1099,8 @@ function SuperFastShell() {
               onClick={() => {
                 if (portal === 'customer') {
                   setCustomerTab('browse');
+                } else if (portal === 'rider') {
+                  setRiderTab('requests');
                 }
                 setPortal(portal);
               }}
@@ -1331,6 +1372,121 @@ function SuperFastShell() {
         </div>
       )}
 
+      {/* Rider Left-Side Slide-Out Navigation Drawer */}
+      {portal === 'rider' && Boolean(user && profile?.role === 'rider') && riderMenuOpen && (
+        <div
+          className="fixed inset-0 z-[75] bg-slate-900/40 flex"
+          onClick={() => setRiderMenuOpen(false)}
+        >
+          <aside
+            onClick={(e) => e.stopPropagation()}
+            className="w-72 max-w-[85vw] bg-white h-full border-r border-slate-200 shadow-2xl flex flex-col"
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2 bg-red-50/70">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-slate-900 truncate">
+                  {profile?.displayName || user?.displayName || (lang === 'bn' ? 'রাইডার' : 'Rider')}
+                </p>
+                {profile?.phone ? (
+                  <p className="text-xs font-mono text-red-700 truncate">{profile.phone}</p>
+                ) : (
+                  <p className="text-xs text-slate-500">
+                    {lang === 'bn' ? 'ডেলিভারি পার্টনার' : 'Delivery Partner'}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setRiderMenuOpen(false)}
+                aria-label="Close menu"
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-white cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <nav className="flex-1 overflow-y-auto p-3 space-y-1">
+              {(
+                [
+                  { id: 'requests' as RiderPortalTab, icon: Bike, label: lang === 'bn' ? 'নতুন রিকোয়েস্ট (হোম)' : 'Requests (Home)' },
+                  { id: 'active' as RiderPortalTab, icon: ClipboardList, label: lang === 'bn' ? 'চলমান ডেলিভারি' : 'Active Deliveries' },
+                  { id: 'earnings' as RiderPortalTab, icon: Wallet, label: lang === 'bn' ? 'ইনকাম ও পেমেন্ট' : 'Income & Payment' },
+                  { id: 'payoutHistory' as RiderPortalTab, icon: History, label: lang === 'bn' ? 'ইনকাম ও অ্যাপ্রুভাল হিস্ট্রি' : 'Approval History' },
+                  { id: 'history' as RiderPortalTab, icon: Package, label: lang === 'bn' ? 'অর্ডার হিস্ট্রি' : 'Order History' },
+                  { id: 'reviews' as RiderPortalTab, icon: Star, label: lang === 'bn' ? 'রেটিং ও রিভিউ' : 'Ratings & Reviews' },
+                ] as const
+              ).map(({ id, icon: Icon, label }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    setRiderTab(id);
+                    setRiderMenuOpen(false);
+                  }}
+                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                    riderTab === id
+                      ? 'bg-red-700 text-white'
+                      : 'text-slate-800 hover:bg-slate-100'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  {label}
+                </button>
+              ))}
+
+              <div className="my-2 border-t border-slate-200" />
+
+              {whatsappHref ? (
+                <a
+                  href={whatsappHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setRiderMenuOpen(false)}
+                  className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-sm font-medium text-emerald-800 hover:bg-emerald-50 transition-colors"
+                >
+                  <span className="flex items-center gap-3">
+                    <HelpCircle className="w-4 h-4 shrink-0 text-emerald-700" />
+                    {lang === 'bn' ? 'অ্যাডমিন সাপোর্ট (WhatsApp)' : 'Admin Support (WhatsApp)'}
+                  </span>
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRiderMenuOpen(false);
+                    notify(
+                      lang === 'bn'
+                        ? 'অ্যাডমিনের WhatsApp নম্বর এখনো যোগ করা হয়নি।'
+                        : 'Admin WhatsApp number is not configured yet.',
+                      'info'
+                    );
+                  }}
+                  className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                >
+                  <HelpCircle className="w-4 h-4 shrink-0 text-emerald-700" />
+                  {lang === 'bn' ? 'অ্যাডমিন সাপোর্ট (WhatsApp)' : 'Admin Support (WhatsApp)'}
+                </button>
+              )}
+            </nav>
+
+            <div className="p-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => {
+                  setRiderMenuOpen(false);
+                  void activeAuth.signOut();
+                }}
+                className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-semibold text-red-700 hover:bg-red-50 transition-colors cursor-pointer"
+              >
+                <LogOut className="w-4 h-4 shrink-0" />
+                {lang === 'bn' ? 'সাইন আউট' : 'Sign Out'}
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
+
       <PortalAuthScope portal={portal}>
         <NotificationCenterBridge
           lang={lang}
@@ -1395,6 +1551,10 @@ function SuperFastShell() {
                 locations={locations}
                 focusOrderId={focusRiderOrderId}
                 onClearFocusOrder={() => setFocusRiderOrderId(null)}
+                activeTab={riderTab}
+                setActiveTab={setRiderTab}
+                supportWhatsApp={settings.supportWhatsApp}
+                whatsappHref={whatsappHref}
               />
             </PortalAuthScope>
           )}

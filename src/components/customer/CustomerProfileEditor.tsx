@@ -11,28 +11,22 @@ import {
   AlertTriangle,
   CheckCircle2,
   KeyRound,
-  Lock,
   Mail,
   MapPin,
   Pencil,
   Phone,
   ShieldCheck,
-  Trash2,
   User as UserIcon,
   X,
 } from 'lucide-react';
 import {
   AppLang,
-  CustomerPhotoCategory,
   LocationNode,
   SelectedLocationChain,
 } from '../../types';
 import { customerDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
-  compressPrivateImage,
-  formatBytes,
   formatCustomerContact,
-  getPrivatePhotoPath,
   hashPhoneNumber,
   isSyntheticPhoneEmail,
   isValidBdPhone,
@@ -96,11 +90,6 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
-
-  // Photo upload busy & progress state
-  const [photoBusy, setPhotoBusy] = useState<CustomerPhotoCategory | null>(null);
-  const [photoProgress, setPhotoProgress] = useState<Partial<Record<CustomerPhotoCategory, number>>>({});
-  const [photoMeta, setPhotoMeta] = useState<Partial<Record<CustomerPhotoCategory, string>>>({});
 
   if (!user || !profile) return null;
 
@@ -343,120 +332,6 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
       setSaving(false);
     }
   };
-
-  const handleReplacePhoto = async (category: CustomerPhotoCategory, file: File | undefined) => {
-    if (!file) return;
-    resetFeedback();
-    setPhotoBusy(category);
-    setPhotoProgress((prev) => ({ ...prev, [category]: 20 }));
-    try {
-      const compressed = await compressPrivateImage(file, category);
-      setPhotoProgress((prev) => ({ ...prev, [category]: 60 }));
-
-      await setDoc(doc(db, 'customerPrivate', user.uid, 'photos', category), {
-        customerId: user.uid,
-        category,
-        dataUrl: compressed.dataUrl,
-        mimeType: compressed.mimeType,
-        sizeBytes: compressed.sizeBytes,
-        updatedAt: serverTimestamp(),
-      });
-      setPhotoProgress((prev) => ({ ...prev, [category]: 85 }));
-
-      const flagKey =
-        category === 'house'
-          ? 'hasHousePhoto'
-          : category === 'road1'
-            ? 'hasRoadSidePhoto1'
-            : 'hasRoadSidePhoto2';
-      const urlKey =
-        category === 'house'
-          ? 'housePhotoUrl'
-          : category === 'road1'
-            ? 'roadSidePhoto1Url'
-            : 'roadSidePhoto2Url';
-      const photoPath = getPrivatePhotoPath(user.uid, category);
-
-      await updateDoc(doc(db, 'users', user.uid), {
-        [flagKey]: true,
-        [urlKey]: photoPath,
-        updatedAt: serverTimestamp(),
-      });
-
-      setPhotoProgress((prev) => ({ ...prev, [category]: 100 }));
-      onPhotosChange({ ...privatePhotos, [category]: compressed.dataUrl });
-      setPhotoMeta((prev) => ({
-        ...prev,
-        [category]: `সংরক্ষিত (${formatBytes(compressed.sizeBytes)})`,
-      }));
-      setProfileState((prev) =>
-        prev ? { ...prev, [flagKey]: true, [urlKey]: photoPath } : prev
-      );
-      setStatusSuccess('ছবি সফলভাবে পরিবর্তন ও গোপনে সংরক্ষিত হয়েছে।');
-      notify('Private photo updated.', 'success');
-    } catch (err) {
-      setStatusError(err instanceof Error ? err.message : 'Unable to save photograph.');
-    } finally {
-      setPhotoBusy(null);
-      setTimeout(() => {
-        setPhotoProgress((prev) => {
-          const next = { ...prev };
-          delete next[category];
-          return next;
-        });
-      }, 1200);
-    }
-  };
-
-  const handleRemovePhoto = async (category: CustomerPhotoCategory) => {
-    resetFeedback();
-    setPhotoBusy(category);
-    try {
-      await deleteDoc(doc(db, 'customerPrivate', user.uid, 'photos', category));
-      const flagKey =
-        category === 'house'
-          ? 'hasHousePhoto'
-          : category === 'road1'
-            ? 'hasRoadSidePhoto1'
-            : 'hasRoadSidePhoto2';
-      const urlKey =
-        category === 'house'
-          ? 'housePhotoUrl'
-          : category === 'road1'
-            ? 'roadSidePhoto1Url'
-            : 'roadSidePhoto2Url';
-      await updateDoc(doc(db, 'users', user.uid), {
-        [flagKey]: false,
-        [urlKey]: '',
-        updatedAt: serverTimestamp(),
-      });
-      const next = { ...privatePhotos };
-      delete next[category];
-      onPhotosChange(next);
-      setProfileState((prev) =>
-        prev ? { ...prev, [flagKey]: false, [urlKey]: '' } : prev
-      );
-      setStatusSuccess('ছবি মুছে ফেলা হয়েছে। ডেলিভারির সুবিধার জন্য নতুন ছবি আপলোড করুন।');
-      notify('Photo removed.', 'info');
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `customerPrivate/${user.uid}/photos/${category}`);
-    } finally {
-      setPhotoBusy(null);
-    }
-  };
-
-  const photoCards: Array<{ key: CustomerPhotoCategory; title: string; note: string }> = [
-    {
-      key: 'road1',
-      title: 'রাস্তার পাশের ছবি ১ (Road Side Photo 1)',
-      note: 'বাড়ির সামনের রাস্তার এক পাশের ছবি',
-    },
-    {
-      key: 'road2',
-      title: 'রাস্তার পাশের ছবি ২ (Road Side Photo 2)',
-      note: 'বাড়ির সামনের রাস্তার বিপরীত পাশের ছবি',
-    },
-  ];
 
   return (
     <div className="space-y-5">
@@ -808,79 +683,9 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
         )}
       </div>
 
-      {/* Private Location Photographs Section (Road Side 1 & Road Side 2 only) */}
-      <div className="space-y-3 pt-1">
-        <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-          <Lock className="w-4 h-4 text-emerald-700" />
-          রাস্তার গোপন ছবি (Private Road Side Photos)
-        </h3>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {photoCards.map((card) => {
-            const src = privatePhotos[card.key];
-            const isBusy = photoBusy === card.key;
-            const prog = photoProgress[card.key];
-            return (
-              <div key={card.key} className="border border-slate-200 rounded-xl p-3 bg-white space-y-2.5">
-                <div className="h-28 rounded-lg overflow-hidden border border-slate-200 bg-slate-50 flex items-center justify-center">
-                  {src ? (
-                    <img src={src} alt={card.title} className="w-full h-full object-cover" />
-                  ) : (
-                    <div className="text-center text-[11px] text-slate-400">
-                      <Lock className="w-5 h-5 mx-auto mb-1" />
-                      কোনো ছবি নেই
-                    </div>
-                  )}
-                </div>
-                {typeof prog === 'number' && (
-                  <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-emerald-600 transition-all duration-200"
-                      style={{ width: `${prog}%` }}
-                    />
-                  </div>
-                )}
-                <div>
-                  <p className="text-xs font-semibold text-slate-900">{card.title}</p>
-                  <p className="text-[10px] text-slate-500">{card.note}</p>
-                  {photoMeta[card.key] && (
-                    <p className="text-[10px] text-emerald-700 font-medium mt-0.5">{photoMeta[card.key]}</p>
-                  )}
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <label className="flex-1 text-center px-2.5 py-1.5 text-[11px] font-semibold bg-slate-900 text-white rounded-md hover:bg-slate-800 cursor-pointer">
-                    {isBusy ? 'আপলোড হচ্ছে...' : src ? 'পরিবর্তন' : 'আপলোড'}
-                    <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      className="hidden"
-                      disabled={isBusy}
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        e.target.value = '';
-                        void handleReplacePhoto(card.key, file);
-                      }}
-                    />
-                  </label>
-                  {src && (
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleRemovePhoto(card.key)}
-                      aria-label={`Remove ${card.title}`}
-                      className="px-2 py-1.5 text-red-700 border border-red-200 rounded-md hover:bg-red-50 disabled:opacity-50 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-        <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
-          <X className="w-3 h-3 text-slate-400" />
-          Protected fields (Account ID, Role, Account Status, and Financial Ledger) cannot be modified by customers.
-        </div>
+      <div className="flex items-center gap-1.5 text-[11px] text-slate-500 pt-1">
+        <X className="w-3 h-3 text-slate-400" />
+        Protected fields (Account ID, Role, Account Status, and Financial Ledger) cannot be modified by customers.
       </div>
     </div>
   );

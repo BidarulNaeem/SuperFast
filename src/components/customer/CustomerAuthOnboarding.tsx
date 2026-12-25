@@ -9,7 +9,6 @@ import {
 import {
   AlertTriangle,
   CheckCircle2,
-  Lock,
   MapPin,
   ShieldCheck,
 } from 'lucide-react';
@@ -20,13 +19,10 @@ import {
   UserProfile,
 } from '../../types';
 import { customerDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
-import { idbSet } from '../../lib/catalogCache';
 import { getLocationLabel, resolveLocationChain } from '../../lib/locations';
 import {
-  CompressedPhotoResult,
   customerPinToAuthPassword,
   formatCustomerContact,
-  getPrivatePhotoPath,
   hashPhoneNumber,
   isValidBdPhone,
   normalizeBdPhone,
@@ -36,7 +32,6 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../Toast';
 import { SearchableLocationSelect } from '../SearchableLocationSelect';
-import { PrivatePhotoUpload } from './PrivatePhotoUpload';
 
 interface CustomerAuthOnboardingProps {
   lang: AppLang;
@@ -93,22 +88,13 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
   const [showLegacyPinFallback, setShowLegacyPinFallback] = useState(false);
   const [legacyPin, setLegacyPin] = useState('');
 
-  // Registration form (Phone number only + 2 Road Side photos — NO password/PIN, NO house photo)
+  // Registration form (Phone number only — NO password/PIN, NO photos)
   const [fullName, setFullName] = useState(profile?.displayName || user?.displayName || '');
   const [phone, setPhone] = useState(profile?.phone || '');
   const [address, setAddress] = useState(profile?.residentialAddress || '');
   const [locationChain, setLocationChain] = useState<SelectedLocationChain>(
     profile?.selectedLocation || EMPTY_CHAIN
   );
-
-  // Exactly 2 mandatory private road side location photos (NO house photo, NO face photo)
-  const [roadSidePhoto1, setRoadSidePhoto1] = useState<CompressedPhotoResult | null>(null);
-  const [roadSidePhoto2, setRoadSidePhoto2] = useState<CompressedPhotoResult | null>(null);
-
-  const [uploadProgress, setUploadProgress] = useState<{
-    road1: number | null;
-    road2: number | null;
-  }>({ road1: null, road2: null });
 
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
@@ -204,15 +190,8 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
       setFormError('অনুগ্রহ করে সম্পূর্ণ বাজার নির্বাচন করুন।');
       return;
     }
-    if (!roadSidePhoto1 || !roadSidePhoto2) {
-      setFormError(
-        'রেজিস্ট্রেশন সম্পন্ন করতে অবশ্যই রাস্তার ২টি ছবিই আপলোড করুন: রাস্তার পাশের ছবি ১ এবং রাস্তার পাশের ছবি ২।'
-      );
-      return;
-    }
 
     setSubmitting(true);
-    setUploadProgress({ road1: 15, road2: 15 });
     try {
       const authEmail = phoneToAuthEmail(normalizedPhone);
       const authSecret = phoneOnlyAuthSecret(normalizedPhone);
@@ -242,7 +221,6 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
       if (!targetUser) {
         setFormError('অ্যাকাউন্ট সেশন তৈরি করা যায়নি।');
         setSubmitting(false);
-        setUploadProgress({ road1: null, road2: null });
         return;
       }
 
@@ -270,35 +248,9 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
         if (!reclaimed) {
           setFormError('এই মোবাইল নম্বরটি ইতিমধ্যে অন্য একটি SuperFast অ্যাকাউন্টে ব্যবহৃত হয়েছে।');
           setSubmitting(false);
-          setUploadProgress({ road1: null, road2: null });
           return;
         }
       }
-
-      // Upload the 2 required private road side photos
-      const road1Path = getPrivatePhotoPath(targetUser.uid, 'road1');
-      const road2Path = getPrivatePhotoPath(targetUser.uid, 'road2');
-
-      setUploadProgress({ road1: 50, road2: 15 });
-      await setDoc(doc(db, 'customerPrivate', targetUser.uid, 'photos', 'road1'), {
-        customerId: targetUser.uid,
-        category: 'road1',
-        dataUrl: roadSidePhoto1.dataUrl,
-        mimeType: roadSidePhoto1.mimeType,
-        sizeBytes: roadSidePhoto1.sizeBytes,
-        updatedAt: serverTimestamp(),
-      });
-      setUploadProgress({ road1: 100, road2: 55 });
-
-      await setDoc(doc(db, 'customerPrivate', targetUser.uid, 'photos', 'road2'), {
-        customerId: targetUser.uid,
-        category: 'road2',
-        dataUrl: roadSidePhoto2.dataUrl,
-        mimeType: roadSidePhoto2.mimeType,
-        sizeBytes: roadSidePhoto2.sizeBytes,
-        updatedAt: serverTimestamp(),
-      });
-      setUploadProgress({ road1: 100, road2: 100 });
 
       if (!existingPhoneSnap.exists()) {
         await setDoc(phoneRegRef, {
@@ -326,11 +278,11 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
         emailVerified: false,
         phoneVerified: false,
         housePhotoUrl: '',
-        roadSidePhoto1Url: road1Path,
-        roadSidePhoto2Url: road2Path,
+        roadSidePhoto1Url: '',
+        roadSidePhoto2Url: '',
         hasHousePhoto: false,
-        hasRoadSidePhoto1: true,
-        hasRoadSidePhoto2: true,
+        hasRoadSidePhoto1: false,
+        hasRoadSidePhoto2: false,
         registrationComplete: true,
         ...(isCompletingPendingUser ? {} : { createdAt: serverTimestamp() }),
         updatedAt: serverTimestamp(),
@@ -338,23 +290,15 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
 
       await setDoc(doc(db, 'users', targetUser.uid), updatedProfile, { merge: true });
 
-      // Cache road photos in high-quota IndexedDB right away to avoid re-reading them from Firestore
-      await idbSet(`customer_road_photos_v1_${targetUser.uid}`, {
-        ts: Date.now(),
-        road1: roadSidePhoto1.dataUrl,
-        road2: roadSidePhoto2.dataUrl,
-      });
-
       setProfileState(updatedProfile);
       notify(
         lang === 'bn'
-          ? 'নিবন্ধন সম্পন্ন হয়েছে! আপনার লোকেশন ও রাস্তার ২টি ছবি সংরক্ষিত হয়েছে।'
-          : 'Registration complete! Your delivery location and 2 road photos are saved.',
+          ? 'নিবন্ধন সম্পন্ন হয়েছে! আপনার অ্যাকাউন্ট ও লোকেশন সংরক্ষিত হয়েছে।'
+          : 'Registration complete! Your account and location are saved.',
         'success'
       );
       onCompleted(locationChain);
     } catch (err) {
-      setUploadProgress({ road1: null, road2: null });
       handleFirestoreError(err, OperationType.WRITE, `customer-registration/${user?.uid || 'new'}`);
     } finally {
       setSubmitting(false);
@@ -384,8 +328,8 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
           {mode === 'register' && !isCompletingPendingUser && (
             <p className="text-sm text-slate-600 mt-1 max-w-2xl">
               {lang === 'bn'
-                ? 'নিবন্ধনের সময় রাস্তার ২টি ছবি আপলোড করুন।'
-                : 'Upload 2 road side photos to register.'}
+                ? 'নাম, মোবাইল নম্বর, ঠিকানা ও বাজার নির্বাচন করেই অ্যাকাউন্ট খুলুন।'
+                : 'Fill in your name, mobile number, address, and market to register.'}
             </p>
           )}
         </div>
@@ -551,33 +495,6 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
             />
           </section>
 
-          {/* 3. Required 2 Private Road Side Photos (NO house photo) */}
-          <section className="space-y-3">
-            <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2 border-b border-slate-100 pb-2">
-              <Lock className="w-4 h-4 text-emerald-700" />
-              3. ডেলিভারির জন্য বাধ্যতামূলক রাস্তার ২টি ছবি (Mandatory Road Side Photos)
-            </h2>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <PrivatePhotoUpload
-                category="road1"
-                label="রাস্তার পাশের ছবি ১ (Road Side Photo 1)"
-                helperText="আপনার বাড়ির সামনের রাস্তার এক পাশের স্পষ্ট ছবি।"
-                value={roadSidePhoto1}
-                progressPercent={uploadProgress.road1}
-                onChange={setRoadSidePhoto1}
-              />
-              <PrivatePhotoUpload
-                category="road2"
-                label="রাস্তার পাশের ছবি ২ (Road Side Photo 2)"
-                helperText="আপনার বাড়ির সামনের রাস্তার বিপরীত পাশের স্পষ্ট ছবি।"
-                value={roadSidePhoto2}
-                progressPercent={uploadProgress.road2}
-                onChange={setRoadSidePhoto2}
-              />
-            </div>
-          </section>
-
           {formError && (
             <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-3">
               {formError}
@@ -592,7 +509,7 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
             >
               <CheckCircle2 className="w-4 h-4" />
               {submitting
-                ? 'ছবি আপলোড ও অ্যাকাউন্ট তৈরি হচ্ছে...'
+                ? 'অ্যাকাউন্ট তৈরি হচ্ছে...'
                 : 'অ্যাকাউন্ট সক্রিয় ও নিবন্ধন সম্পন্ন করুন'}
             </button>
 
