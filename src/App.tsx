@@ -32,6 +32,7 @@ import {
   idbGet,
   idbSet,
 } from './lib/catalogCache';
+import { fetchRemoteCatalogVersion } from './lib/catalogVersion';
 import { getLocationLabel, resolveLocationChain } from './lib/locations';
 import { DEFAULT_PLATFORM_SETTINGS } from './lib/pricing';
 import { getProductVariants, resolveProductForVariant } from './lib/units';
@@ -74,7 +75,8 @@ const STORAGE_CATALOG_ITEMS_KEY = 'superfast_catalog_items_v1';
 const STORAGE_HERO_SLIDES_KEY = 'superfast_hero_slides_v1';
 const STORAGE_BRANDING_KEY = 'superfast_portal_branding_v1';
 const STORAGE_CATALOG_TS_KEY = 'superfast_catalog_fetched_at_v1';
-const CATALOG_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours stale-while-revalidate to stop unnecessary reads
+const CATALOG_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours fallback TTL when version doc doesn't exist yet
+const CATALOG_VERSION_CHECK_INTERVAL_MS = 60 * 60 * 1000; // Re-verify 1-read version doc at most once per hour
 const IDB_FULL_CATALOG_KEY = 'catalog_full_v2';
 const IDB_RIDER_META_KEY = 'catalog_rider_meta_v1';
 const MAX_ITEMS_CACHE_BYTES = 1_800_000;
@@ -315,6 +317,7 @@ function SuperFastShell() {
     }
   }, []);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [requestedAuthMode, setRequestedAuthMode] = useState<'register' | 'signin' | null>(null);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [focusRiderOrderId, setFocusRiderOrderId] = useState<string | null>(null);
 
@@ -323,7 +326,11 @@ function SuperFastShell() {
 
   const t = COPY[lang];
 
-  const loadCatalog = useCallback(async (isCancelled: () => boolean, targetPortal: PortalView = 'customer') => {
+  const loadCatalog = useCallback(async (
+    isCancelled: () => boolean,
+    targetPortal: PortalView = 'customer',
+    knownVersion?: number | null
+  ) => {
     // Admin portal manages its own per-tab IndexedDB-cached collections — never double-fetch the public catalog!
     if (targetPortal === 'admin') {
       try {
@@ -357,6 +364,8 @@ function SuperFastShell() {
     // Rider portal only needs locations + settings + branding (skips shops, products, categories, banners, publicRiders = saves ~350+ reads!)
     if (targetPortal === 'rider') {
       try {
+        const resolvedVersion =
+          knownVersion !== undefined ? knownVersion : await fetchRemoteCatalogVersion(db);
         const [locSnap, settingsSnap, brandingSnap] = await Promise.all([
           getDocs(query(collection(db, 'locations'), where('isActive', '==', true), limit(150))),
           getDoc(doc(db, 'platformSettings', 'global')).catch(() => null),
@@ -382,8 +391,11 @@ function SuperFastShell() {
           setPortalBranding(nextBranding);
           writeCachedBranding(nextBranding);
         }
+        const nowTs = Date.now();
         await idbSet(IDB_RIDER_META_KEY, {
-          ts: Date.now(),
+          ts: nowTs,
+          checkedAt: nowTs,
+          catalogVersion: resolvedVersion,
           locations: nextLocations,
           settings: nextSettings,
           branding: nextBranding,
@@ -396,6 +408,8 @@ function SuperFastShell() {
       return;
     }
 
+    const resolvedVersion =
+      knownVersion !== undefined ? knownVersion : await fetchRemoteCatalogVersion(db);
     const now = Date.now();
     lastCatalogFetchRef.current = now;
     writeCatalogCacheTimestamp(now);
@@ -503,9 +517,12 @@ function SuperFastShell() {
     await Promise.all([metaPromise, itemsPromise]);
     if (isCancelled()) return;
 
-    // Persist the COMPLETE catalog snapshot (meta + items + ts) inside high-quota IndexedDB
+    // Persist the COMPLETE catalog snapshot (meta + items + version + ts) inside high-quota IndexedDB
+    const savedAt = Date.now();
     await idbSet(IDB_FULL_CATALOG_KEY, {
-      ts: Date.now(),
+      ts: savedAt,
+      checkedAt: savedAt,
+      catalogVersion: resolvedVersion,
       locations: nextLocations,
       categories: nextCategories,
       publicRiders: nextRiders,
@@ -517,11 +534,14 @@ function SuperFastShell() {
     });
   }, []);
 
-  // Hydrate immediately from high-quota IndexedDB (zero buffering, zero 5MB localStorage quota drops)
-  // and only hit Firestore when cache is missing or older than 6 hours.
+  // Hydrate immediately from high-quota IndexedDB (zero buffering, zero 5MB localStorage quota drops).
+  // Re-verify via ONE tiny catalogMeta/version read (<1 KB = 1 read unit) at most once per hour.
+  // If Admin hasn't changed anything, skip all 8 collection fetches completely!
   useEffect(() => {
     let active = true;
     const bootstrapCatalog = async () => {
+      const now = Date.now();
+
       if (portal === 'admin') {
         const cachedFull = await idbGet<{
           ts: number;
@@ -532,7 +552,7 @@ function SuperFastShell() {
         if (cachedFull?.settings) setSettings(cachedFull.settings);
         if (cachedFull?.branding) setPortalBranding(cachedFull.branding);
         setLocationsLoading(false);
-        if (cachedFull && Date.now() - Number(cachedFull.ts || 0) < CATALOG_CACHE_TTL_MS) {
+        if (cachedFull && now - Number(cachedFull.ts || 0) < CATALOG_CACHE_TTL_MS) {
           return;
         }
         void loadCatalog(() => !active, 'admin');
@@ -542,6 +562,8 @@ function SuperFastShell() {
       if (portal === 'rider') {
         const cachedRiderMeta = await idbGet<{
           ts: number;
+          checkedAt?: number;
+          catalogVersion?: number | null;
           locations?: LocationNode[];
           settings?: PlatformSettings;
           branding?: PortalBranding;
@@ -550,6 +572,8 @@ function SuperFastShell() {
           !cachedRiderMeta
             ? await idbGet<{
                 ts: number;
+                checkedAt?: number;
+                catalogVersion?: number | null;
                 locations?: LocationNode[];
                 settings?: PlatformSettings;
                 branding?: PortalBranding;
@@ -564,10 +588,27 @@ function SuperFastShell() {
           }
           if (hit.settings) setSettings(hit.settings);
           if (hit.branding) setPortalBranding(hit.branding);
-          if (Date.now() - Number(hit.ts || 0) < CATALOG_CACHE_TTL_MS) {
-            lastCatalogFetchRef.current = Number(hit.ts || 0);
+          const lastCheck = Number(hit.checkedAt || hit.ts || 0);
+          if (now - lastCheck < CATALOG_VERSION_CHECK_INTERVAL_MS) {
+            lastCatalogFetchRef.current = lastCheck;
             return;
           }
+          // Spend 1 single read to check if Admin updated locations/settings/branding
+          const remoteVersion = await fetchRemoteCatalogVersion(db);
+          if (!active) return;
+          const versionUnchanged =
+            (remoteVersion !== null && hit.catalogVersion === remoteVersion) ||
+            (remoteVersion === null && now - Number(hit.ts || 0) < CATALOG_CACHE_TTL_MS);
+          if (versionUnchanged) {
+            lastCatalogFetchRef.current = now;
+            await idbSet(IDB_RIDER_META_KEY, {
+              ...hit,
+              checkedAt: now,
+            });
+            return;
+          }
+          void loadCatalog(() => !active, 'rider', remoteVersion);
+          return;
         }
         void loadCatalog(() => !active, 'rider');
         return;
@@ -576,6 +617,8 @@ function SuperFastShell() {
       // Customer portal: hydrate complete catalog snapshot from IndexedDB first
       const idbFull = await idbGet<{
         ts: number;
+        checkedAt?: number;
+        catalogVersion?: number | null;
         locations?: LocationNode[];
         categories?: Category[];
         publicRiders?: PublicRiderDispatch[];
@@ -598,13 +641,31 @@ function SuperFastShell() {
         if (Array.isArray(idbFull.heroSlides)) setHeroSlides(idbFull.heroSlides);
         setLocationsLoading(false);
 
-        if (Date.now() - idbFull.ts < CATALOG_CACHE_TTL_MS) {
-          lastCatalogFetchRef.current = idbFull.ts;
+        const lastCheck = Number(idbFull.checkedAt || idbFull.ts || 0);
+        // Same-hour reload/navigation: 0 Firestore reads!
+        if (now - lastCheck < CATALOG_VERSION_CHECK_INTERVAL_MS) {
+          lastCatalogFetchRef.current = lastCheck;
           return;
         }
+        // New hour / new day: 1 single read on catalogMeta/version (< 1 KB)
+        const remoteVersion = await fetchRemoteCatalogVersion(db);
+        if (!active) return;
+        const versionUnchanged =
+          (remoteVersion !== null && idbFull.catalogVersion === remoteVersion) ||
+          (remoteVersion === null && now - idbFull.ts < CATALOG_CACHE_TTL_MS);
+        if (versionUnchanged) {
+          lastCatalogFetchRef.current = now;
+          await idbSet(IDB_FULL_CATALOG_KEY, {
+            ...idbFull,
+            checkedAt: now,
+          });
+          return;
+        }
+        void loadCatalog(() => !active, 'customer', remoteVersion);
+        return;
       }
 
-      // Even if legacy cache exists, refresh silently in background when missing or older than 6 hours
+      // Fresh device / cleared storage: download catalog once and save versioned snapshot in IndexedDB
       void loadCatalog(() => !active, 'customer');
     };
     void bootstrapCatalog();
@@ -614,16 +675,31 @@ function SuperFastShell() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadCatalog]);
 
-  // Refresh catalog when returning from Admin or switching into Customer if full catalog isn't fresh yet
+  // Refresh catalog when returning from Admin or switching into Customer only if version check indicates a change
   useEffect(() => {
     const prev = prevPortalRef.current;
     prevPortalRef.current = portal;
     if (prev === portal) return;
     if (portal === 'customer') {
-      const isStale = Date.now() - lastCatalogFetchRef.current > CATALOG_CACHE_TTL_MS;
+      const isStale = Date.now() - lastCatalogFetchRef.current > CATALOG_VERSION_CHECK_INTERVAL_MS;
       if (prev === 'admin' || isStale || shops.length === 0) {
         let active = true;
-        void loadCatalog(() => !active, 'customer');
+        const checkAndRefresh = async () => {
+          const cached = await idbGet<{ ts?: number; catalogVersion?: number | null }>(IDB_FULL_CATALOG_KEY);
+          if (!active) return;
+          if (!cached || prev === 'admin') {
+            void loadCatalog(() => !active, 'customer');
+            return;
+          }
+          const remoteVersion = await fetchRemoteCatalogVersion(db);
+          if (!active) return;
+          if (remoteVersion !== null && cached.catalogVersion === remoteVersion) {
+            lastCatalogFetchRef.current = Date.now();
+            return;
+          }
+          void loadCatalog(() => !active, 'customer', remoteVersion);
+        };
+        void checkAndRefresh();
         return () => {
           active = false;
         };
@@ -856,7 +932,7 @@ function SuperFastShell() {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-            {activeAuth.user && (
+            {activeAuth.user && (portal !== 'customer' || customerIsActive) && (
               <button
                 type="button"
                 onClick={() => setNotifOpen(true)}
@@ -884,7 +960,7 @@ function SuperFastShell() {
                 </span>
               </button>
             )}
-            {activeAuth.user ? (
+            {activeAuth.user && (portal !== 'customer' || customerIsActive) ? (
               <button
                 type="button"
                 onClick={() => void activeAuth.signOut()}
@@ -895,7 +971,16 @@ function SuperFastShell() {
             ) : (
               <button
                 type="button"
-                onClick={() => setPortal(portal)}
+                onClick={() => {
+                  if (portal === 'customer') {
+                    if (activeAuth.user && !customerIsActive) {
+                      void activeAuth.signOut();
+                    }
+                    setRequestedAuthMode('signin');
+                  } else {
+                    setPortal(portal);
+                  }
+                }}
                 className="px-4 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {t.signIn}
@@ -934,6 +1019,8 @@ function SuperFastShell() {
                   lang={lang}
                   locations={locations}
                   locationsLoading={locationsLoading}
+                  requestedMode={requestedAuthMode}
+                  onRequestedModeHandled={() => setRequestedAuthMode(null)}
                   onCompleted={(chain) => persistSelectedLocation(chain)}
                 />
               ) : (

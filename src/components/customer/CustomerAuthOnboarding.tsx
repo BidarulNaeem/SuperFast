@@ -4,6 +4,7 @@ import {
   getDoc,
   serverTimestamp,
   setDoc,
+  updateDoc,
 } from 'firebase/firestore';
 import {
   AlertTriangle,
@@ -19,6 +20,7 @@ import {
   UserProfile,
 } from '../../types';
 import { customerDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { idbSet } from '../../lib/catalogCache';
 import { getLocationLabel, resolveLocationChain } from '../../lib/locations';
 import {
   CompressedPhotoResult,
@@ -40,6 +42,8 @@ interface CustomerAuthOnboardingProps {
   lang: AppLang;
   locations: LocationNode[];
   locationsLoading: boolean;
+  requestedMode?: 'register' | 'signin' | null;
+  onRequestedModeHandled?: () => void;
   onCompleted: (chain: SelectedLocationChain) => void;
   onOpenAdminPortal?: () => void;
 }
@@ -55,6 +59,8 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
   lang,
   locations,
   locationsLoading,
+  requestedMode,
+  onRequestedModeHandled,
   onCompleted,
 }) => {
   const {
@@ -72,6 +78,13 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
   );
 
   const [mode, setMode] = useState<'register' | 'signin'>('register');
+
+  useEffect(() => {
+    if (!requestedMode) return;
+    setMode(requestedMode);
+    setFormError('');
+    onRequestedModeHandled?.();
+  }, [requestedMode, onRequestedModeHandled]);
 
   // Phone-only sign-in form (NO password or PIN required)
   const [loginPhone, setLoginPhone] = useState('');
@@ -238,15 +251,33 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
         return;
       }
 
-      // Duplicate phone check via SHA-256 hash registry
+      // Duplicate phone check via SHA-256 hash registry.
+      // If the previous Auth account for this phone number was deleted from Firebase Auth,
+      // the newly created Auth UID holds the exact matching authEmail and can re-claim the entry.
       const phoneHash = await hashPhoneNumber(normalizedPhone);
       const phoneRegRef = doc(db, 'phoneRegistry', phoneHash);
       const existingPhoneSnap = await getDoc(phoneRegRef);
+      const effectiveAuthEmail = (targetUser.email || authEmail).trim().toLowerCase();
       if (existingPhoneSnap.exists() && existingPhoneSnap.data()?.uid !== targetUser.uid) {
-        setFormError('এই মোবাইল নম্বরটি ইতিমধ্যে অন্য একটি SuperFast অ্যাকাউন্টে ব্যবহৃত হয়েছে।');
-        setSubmitting(false);
-        setUploadProgress({ road1: null, road2: null });
-        return;
+        let reclaimed = false;
+        if (effectiveAuthEmail === authEmail.toLowerCase()) {
+          try {
+            await updateDoc(phoneRegRef, {
+              uid: targetUser.uid,
+              authEmail: effectiveAuthEmail,
+              updatedAt: serverTimestamp(),
+            });
+            reclaimed = true;
+          } catch {
+            reclaimed = false;
+          }
+        }
+        if (!reclaimed) {
+          setFormError('এই মোবাইল নম্বরটি ইতিমধ্যে অন্য একটি SuperFast অ্যাকাউন্টে ব্যবহৃত হয়েছে।');
+          setSubmitting(false);
+          setUploadProgress({ road1: null, road2: null });
+          return;
+        }
       }
 
       // Upload the 2 required private road side photos
@@ -277,6 +308,7 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
       if (!existingPhoneSnap.exists()) {
         await setDoc(phoneRegRef, {
           uid: targetUser.uid,
+          authEmail: effectiveAuthEmail,
           createdAt: serverTimestamp(),
         });
       }
@@ -311,19 +343,12 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
 
       await setDoc(doc(db, 'users', targetUser.uid), updatedProfile, { merge: true });
 
-      // Cache road photos locally right away to avoid re-reading them from Firestore
-      try {
-        localStorage.setItem(
-          `superfast_cust_photos_v2_${targetUser.uid}`,
-          JSON.stringify({
-            ts: Date.now(),
-            road1: roadSidePhoto1.dataUrl,
-            road2: roadSidePhoto2.dataUrl,
-          })
-        );
-      } catch {
-        // Ignore quota error
-      }
+      // Cache road photos in high-quota IndexedDB right away to avoid re-reading them from Firestore
+      await idbSet(`customer_road_photos_v1_${targetUser.uid}`, {
+        ts: Date.now(),
+        road1: roadSidePhoto1.dataUrl,
+        road2: roadSidePhoto2.dataUrl,
+      });
 
       setProfileState(updatedProfile);
       notify(

@@ -36,7 +36,7 @@ export const ShopReviewsSection: React.FC<ShopReviewsSectionProps> = ({ shop, la
   const cacheKey = `superfast_shop_reviews_${shop.shopId}_v1`;
 
   useEffect(() => {
-    const TTL_MS = 10 * 60 * 1000;
+    const TTL_MS = 6 * 60 * 60 * 1000;
     try {
       const raw = localStorage.getItem(cacheKey);
       if (raw) {
@@ -56,7 +56,7 @@ export const ShopReviewsSection: React.FC<ShopReviewsSectionProps> = ({ shop, la
     const q = query(
       collection(db, 'shopReviews'),
       where('shopId', '==', shop.shopId),
-      limit(100)
+      limit(50)
     );
     void getDocs(q)
       .then((snap) => {

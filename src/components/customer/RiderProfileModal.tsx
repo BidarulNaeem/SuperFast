@@ -2,8 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   collection,
   doc,
+  getDocs,
   limit,
-  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -126,63 +126,93 @@ export const RiderProfileModal: React.FC<RiderProfileModalProps> = ({
 
   useEffect(() => {
     if (!user || !riderId) return;
+    const CACHE_KEY = `superfast_rider_profile_${riderId}_${user.uid}_v1`;
+    const TTL_MS = 60 * 60 * 1000;
+    try {
+      const raw = sessionStorage.getItem(CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          ts: number;
+          history: RiderDeliveryHistory[];
+          reviews: RiderReview[];
+          reports: RiderReport[];
+        };
+        if (Array.isArray(parsed.history) && Array.isArray(parsed.reviews)) {
+          setDeliveryHistory(parsed.history);
+          setReviews(parsed.reviews);
+          setMyReports(Array.isArray(parsed.reports) ? parsed.reports : []);
+          setLoading(false);
+          if (Date.now() - Number(parsed.ts || 0) < TTL_MS) return;
+        }
+      }
+    } catch {
+      // Ignore cache errors
+    }
+
+    let active = true;
     setLoading(true);
-    let pendingCount = 2;
-    const done = () => {
-      pendingCount -= 1;
-      if (pendingCount <= 0) setLoading(false);
-    };
+    void Promise.all([
+      getDocs(
+        query(
+          collection(db, 'riderDeliveryHistory'),
+          where('riderId', '==', riderId),
+          limit(30)
+        )
+      ).catch(() => null),
+      getDocs(
+        query(
+          collection(db, 'riderReviews'),
+          where('riderId', '==', riderId),
+          limit(30)
+        )
+      ).catch(() => null),
+      getDocs(
+        query(
+          collection(db, 'riderReports'),
+          where('customerId', '==', user.uid),
+          limit(20)
+        )
+      ).catch(() => null),
+    ]).then(([histSnap, revSnap, repSnap]) => {
+      if (!active) return;
+      const historyList = histSnap
+        ? histSnap.docs.map((d) => d.data() as RiderDeliveryHistory)
+        : [];
+      historyList.sort((a, b) => (b.deliveredAtMs || 0) - (a.deliveredAtMs || 0));
 
-    const unsubHistory = onSnapshot(
-      query(
-        collection(db, 'riderDeliveryHistory'),
-        where('riderId', '==', riderId),
-        limit(100)
-      ),
-      (snap) => {
-        const list = snap.docs.map((d) => d.data() as RiderDeliveryHistory);
-        list.sort((a, b) => (b.deliveredAtMs || 0) - (a.deliveredAtMs || 0));
-        setDeliveryHistory(list);
-        done();
-      },
-      () => done()
-    );
+      const reviewsList = revSnap
+        ? revSnap.docs.map((d) => d.data() as RiderReview)
+        : [];
+      reviewsList.sort((a, b) => b.reviewId.localeCompare(a.reviewId));
 
-    const unsubReviews = onSnapshot(
-      query(
-        collection(db, 'riderReviews'),
-        where('riderId', '==', riderId),
-        limit(100)
-      ),
-      (snap) => {
-        const list = snap.docs.map((d) => d.data() as RiderReview);
-        list.sort((a, b) => b.reviewId.localeCompare(a.reviewId));
-        setReviews(list);
-        done();
-      },
-      () => done()
-    );
+      const reportsList = repSnap
+        ? repSnap.docs
+            .map((d) => d.data() as RiderReport)
+            .filter((r) => r.riderId === riderId)
+        : [];
+      reportsList.sort((a, b) => b.reportId.localeCompare(a.reportId));
 
-    const unsubReports = onSnapshot(
-      query(
-        collection(db, 'riderReports'),
-        where('customerId', '==', user.uid),
-        limit(50)
-      ),
-      (snap) => {
-        const list = snap.docs
-          .map((d) => d.data() as RiderReport)
-          .filter((r) => r.riderId === riderId);
-        list.sort((a, b) => b.reportId.localeCompare(a.reportId));
-        setMyReports(list);
-      },
-      () => {}
-    );
+      setDeliveryHistory(historyList);
+      setReviews(reviewsList);
+      setMyReports(reportsList);
+      setLoading(false);
+      try {
+        sessionStorage.setItem(
+          CACHE_KEY,
+          JSON.stringify({
+            ts: Date.now(),
+            history: historyList,
+            reviews: reviewsList,
+            reports: reportsList,
+          })
+        );
+      } catch {
+        // Ignore storage errors
+      }
+    });
 
     return () => {
-      unsubHistory();
-      unsubReviews();
-      unsubReports();
+      active = false;
     };
   }, [user, riderId]);
 
@@ -275,6 +305,30 @@ export const RiderProfileModal: React.FC<RiderProfileModalProps> = ({
         status: 'Open',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
+      });
+      const optimisticReport: RiderReport = {
+        reportId,
+        riderId,
+        riderName: displayName.slice(0, 120),
+        orderId: orderRefId.trim().slice(0, 128),
+        customerId: user.uid,
+        customerName: (profile?.displayName || user.displayName || 'Customer').slice(0, 120),
+        customerPhone: (profile?.phone || '').slice(0, 30),
+        reason,
+        details: cleanDetails.slice(0, 800),
+        status: 'Open',
+      };
+      setMyReports((prev) => {
+        const next = [optimisticReport, ...prev];
+        try {
+          const CACHE_KEY = `superfast_rider_profile_${riderId}_${user.uid}_v1`;
+          const raw = sessionStorage.getItem(CACHE_KEY);
+          const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+          sessionStorage.setItem(CACHE_KEY, JSON.stringify({ ...parsed, ts: Date.now(), reports: next }));
+        } catch {
+          // Ignore storage error
+        }
+        return next;
       });
       setDetails('');
       notify(

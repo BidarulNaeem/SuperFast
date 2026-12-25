@@ -72,7 +72,8 @@ import {
 import { formatBDT } from '../../lib/i18n';
 import { formatCustomerContact, isSyntheticPhoneEmail } from '../../lib/photos';
 import { adminDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
-import { idbGet, idbSet } from '../../lib/catalogCache';
+import { clearCatalogCacheTimestamp, idbGet, idbSet } from '../../lib/catalogCache';
+import { bumpCatalogVersion, isCatalogAffectingPath } from '../../lib/catalogVersion';
 import {
   BOGURA_MATIDALI_DRAFT_LOCATIONS,
   DEFAULT_CATEGORIES_TEMPLATE,
@@ -659,6 +660,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     else if (targetPath.startsWith('users')) void fetchCollection('customers', true);
     else if (targetPath.startsWith('riderReports')) void fetchCollection('riderReports', true);
     else if (targetPath.startsWith('returns')) void fetchCollection('returns', true);
+    // Notify returning customers/riders via 1-read catalogMeta/version marker
+    if (isCatalogAffectingPath(targetPath)) {
+      void bumpCatalogVersion(db);
+      void clearCatalogCacheTimestamp();
+    }
   };
 
   const neighborhoods = useMemo(

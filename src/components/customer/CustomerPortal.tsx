@@ -4,7 +4,6 @@ import {
   doc,
   getDoc,
   getDocs,
-  getDocsFromServer,
   limit,
   onSnapshot,
   query,
@@ -63,6 +62,7 @@ import {
 } from '../../types';
 import { COPY, formatBDT, formatKg } from '../../lib/i18n';
 import { customerDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { idbGet, idbSet } from '../../lib/catalogCache';
 import {
   calculateOrderPricingServer,
   calculateReturnPricingServer,
@@ -291,32 +291,27 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     }
   }, [profile?.residentialAddress, profile?.phone, deliveryAddress, customerPhone]);
 
-  // Load customer's own private road side verification photos (cached locally to avoid extra Firestore reads)
+  // Load customer's own private road side verification photos (cached in high-quota IndexedDB so 260 KB base64 images never re-download on every open!)
   useEffect(() => {
     if (!authReady || !user) {
       setPrivatePhotos({});
       return;
     }
-    const cacheKey = `superfast_cust_photos_v2_${user.uid}`;
-    let hasCachedBoth = false;
-    try {
-      const raw = localStorage.getItem(cacheKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as { road1?: string; road2?: string };
-        if (parsed.road1 || parsed.road2) {
-          setPrivatePhotos({ road1: parsed.road1, road2: parsed.road2 });
-          if (parsed.road1 && parsed.road2) {
-            hasCachedBoth = true;
-          }
-        }
-      }
-    } catch {
-      // Ignore cache error
-    }
-    if (hasCachedBoth) return;
-
+    const idbKey = `customer_road_photos_v1_${user.uid}`;
     let active = true;
     const loadPrivatePhotos = async () => {
+      try {
+        const cached = await idbGet<{ road1?: string; road2?: string }>(idbKey);
+        if (!active) return;
+        if (cached && (cached.road1 || cached.road2)) {
+          setPrivatePhotos({ road1: cached.road1, road2: cached.road2 });
+          if (cached.road1 && cached.road2) {
+            return;
+          }
+        }
+      } catch {
+        // Ignore IDB read error
+      }
       try {
         const [r1Snap, r2Snap] = await Promise.all([
           getDoc(doc(db, 'customerPrivate', user.uid, 'photos', 'road1')),
@@ -328,12 +323,8 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           road2: r2Snap.exists() ? (r2Snap.data() as CustomerPrivatePhoto).dataUrl : undefined,
         };
         setPrivatePhotos(nextPhotos);
-        try {
-          if (nextPhotos.road1 || nextPhotos.road2) {
-            localStorage.setItem(cacheKey, JSON.stringify(nextPhotos));
-          }
-        } catch {
-          // Ignore quota error
+        if (nextPhotos.road1 || nextPhotos.road2) {
+          await idbSet(idbKey, nextPhotos);
         }
       } catch {
         // Non-blocking private photo fetch
@@ -345,10 +336,10 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     };
   }, [authReady, user]);
 
-  // Cached one-time shop reviews fetch (30 min TTL) to save daily Firestore read quota
+  // Cached one-time shop reviews fetch (6 hour TTL) to save daily Firestore read quota
   useEffect(() => {
     const CACHE_KEY = 'superfast_shop_reviews_cache_v1';
-    const TTL_MS = 30 * 60 * 1000;
+    const TTL_MS = 6 * 60 * 60 * 1000;
     try {
       const raw = localStorage.getItem(CACHE_KEY);
       if (raw) {
@@ -678,28 +669,14 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       (snap) => applyOrders(snap.docs),
       (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
     );
-    let hiddenAt = 0;
-    const onVisibility = () => {
-      if (document.visibilityState === 'hidden') {
-        hiddenAt = Date.now();
-      } else if (document.visibilityState === 'visible' && hiddenAt > 0 && Date.now() - hiddenAt > 8_000) {
-        hiddenAt = 0;
-        void getDocsFromServer(q).then((snap) => applyOrders(snap.docs)).catch(() => {});
-      }
-    };
-    const onOnline = () => {
-      void getDocsFromServer(q).then((snap) => applyOrders(snap.docs)).catch(() => {});
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('online', onOnline);
     return () => {
       unsub();
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('online', onOnline);
     };
   }, [authReady, user]);
 
-  // Fetch isolated OTP strictly for active undelivered/unreturned orders
+  const attemptedOtpIdsRef = useRef<Set<string>>(new Set());
+
+  // Fetch isolated OTP strictly for active undelivered/unreturned orders (once per orderId)
   useEffect(() => {
     if (!authReady || !user || orders.length === 0) return;
     const OTP_ACTIVE_STATUSES = [
@@ -714,7 +691,14 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     const loadOtps = async () => {
       const map: Record<string, string> = {};
       for (const ord of orders) {
-        if (!OTP_ACTIVE_STATUSES.includes(ord.status) || orderOtps[ord.orderId]) continue;
+        if (
+          !OTP_ACTIVE_STATUSES.includes(ord.status) ||
+          orderOtps[ord.orderId] ||
+          attemptedOtpIdsRef.current.has(ord.orderId)
+        ) {
+          continue;
+        }
+        attemptedOtpIdsRef.current.add(ord.orderId);
         try {
           const snap = await getDoc(doc(db, 'orders', ord.orderId, 'security', 'otp'));
           if (snap.exists()) {
@@ -735,14 +719,14 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     };
   }, [authReady, user, orders, orderOtps]);
 
-  // Cached one-time saved addresses fetch (60 min TTL) — saves live listener reads every app open
+  // Cached one-time saved addresses fetch (24 hour TTL) — saves live listener reads every app open
   useEffect(() => {
     if (!authReady || !user) {
       setAddresses([]);
       return;
     }
     const cacheKey = `superfast_addresses_${user.uid}`;
-    const TTL_MS = 60 * 60 * 1000;
+    const TTL_MS = 24 * 60 * 60 * 1000;
     try {
       const raw = localStorage.getItem(cacheKey);
       if (raw) {
@@ -778,14 +762,14 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     };
   }, [authReady, user]);
 
-  // Cached one-time customer rider reviews fetch (60 min TTL) — saves up to 40 reads per app open
+  // Cached one-time customer rider reviews fetch (24 hour TTL) — saves up to 40 reads per app open
   useEffect(() => {
     if (!authReady || !user) {
       setRiderReviewsByOrder({});
       return;
     }
     const cacheKey = `superfast_my_rider_reviews_${user.uid}`;
-    const TTL_MS = 60 * 60 * 1000;
+    const TTL_MS = 24 * 60 * 60 * 1000;
     try {
       const raw = localStorage.getItem(cacheKey);
       if (raw) {

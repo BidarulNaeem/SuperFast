@@ -199,17 +199,38 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
       const newHash = await hashPhoneNumber(normalized);
       const newRegRef = doc(db, 'phoneRegistry', newHash);
       const existingSnap = await getDoc(newRegRef);
-      if (existingSnap.exists() && existingSnap.data()?.uid !== user.uid) {
-        setStatusError('This mobile number is already registered to another SuperFast account.');
-        setSaving(false);
-        return;
-      }
+      const newAuthEmail = isPhoneOnlyAccount
+        ? phoneToAuthEmail(normalized).toLowerCase()
+        : (user.email || '').trim().toLowerCase();
 
-      if (isPhoneOnlyAccount && profile.normalizedPhone) {
+      if (existingSnap.exists() && existingSnap.data()?.uid !== user.uid) {
+        let canReclaim = false;
+        if (isPhoneOnlyAccount && profile.normalizedPhone) {
+          try {
+            await changeAccountEmail(
+              phoneOnlyAuthSecret(profile.normalizedPhone),
+              newAuthEmail
+            );
+            await updateDoc(newRegRef, {
+              uid: user.uid,
+              authEmail: newAuthEmail,
+              updatedAt: serverTimestamp(),
+            });
+            canReclaim = true;
+          } catch {
+            canReclaim = false;
+          }
+        }
+        if (!canReclaim) {
+          setStatusError('This mobile number is already registered to another SuperFast account.');
+          setSaving(false);
+          return;
+        }
+      } else if (isPhoneOnlyAccount && profile.normalizedPhone) {
         try {
           await changeAccountEmail(
             phoneOnlyAuthSecret(profile.normalizedPhone),
-            phoneToAuthEmail(normalized)
+            newAuthEmail
           );
         } catch {
           // Legacy PIN phone account: allow profile phone update cleanly without blocking
@@ -217,7 +238,11 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
       }
 
       if (!existingSnap.exists()) {
-        await setDoc(newRegRef, { uid: user.uid, createdAt: serverTimestamp() });
+        await setDoc(newRegRef, {
+          uid: user.uid,
+          authEmail: newAuthEmail,
+          createdAt: serverTimestamp(),
+        });
       }
       if (profile.normalizedPhone) {
         const oldHash = await hashPhoneNumber(profile.normalizedPhone);

@@ -517,7 +517,25 @@ service cloud.firestore {
       allow create: if isSignedIn() && phoneHash.size() == 64 && phoneHash.matches('^[a-f0-9]+$') &&
         incoming().uid == request.auth.uid &&
         !exists(/databases/$(database)/documents/phoneRegistry/$(phoneHash));
-      allow update: if false;
+      // Allow re-claim ONLY when the caller holds the exact matching phone-only Auth email
+      // (Firebase Auth guarantees uniqueness, so creating a new Auth UID proves the old one was deleted).
+      allow update: if isSignedIn() && phoneHash.size() == 64 && phoneHash.matches('^[a-f0-9]+$') &&
+        incoming().uid == request.auth.uid &&
+        (
+          existing().uid == request.auth.uid ||
+          (
+            request.auth.token.email is string &&
+            request.auth.token.email.matches('^8801[3-9][0-9]{8}@phone\\.superfast\\.app$') &&
+            (
+              ('authEmail' in existing() && existing().authEmail == request.auth.token.email) ||
+              (
+                exists(/databases/$(database)/documents/users/$(existing().uid)) &&
+                get(/databases/$(database)/documents/users/$(existing().uid)).data.email == request.auth.token.email
+              ) ||
+              !exists(/databases/$(database)/documents/users/$(existing().uid))
+            )
+          )
+        );
       allow delete: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
     }
 
@@ -559,6 +577,17 @@ service cloud.firestore {
       allow list: if false;
       allow create, update: if brandingId == 'global' && isAdmin() && isValidPortalBranding(incoming());
       allow delete: if brandingId == 'global' && isAdmin();
+    }
+
+    // ─── /catalogMeta/version (1-read cache invalidation marker) ──────────
+    match /catalogMeta/{docId} {
+      allow get: if docId == 'version';
+      allow list: if false;
+      allow create, update: if docId == 'version' && isAdmin() &&
+        incoming().keys().hasOnly(['version', 'updatedAt']) &&
+        incoming().version is int &&
+        incoming().version >= 1;
+      allow delete: if docId == 'version' && isAdmin();
     }
 
     // ─── /shops & /products (Exclusively Super Admin managed) ─────────────
