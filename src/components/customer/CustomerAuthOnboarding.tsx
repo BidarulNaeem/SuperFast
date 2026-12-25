@@ -87,7 +87,6 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
   const [locationChain, setLocationChain] = useState<SelectedLocationChain>(
     profile?.selectedLocation || EMPTY_CHAIN
   );
-  const [locationConfirmed, setLocationConfirmed] = useState(false);
 
   // Exactly 2 mandatory private road side location photos (NO house photo, NO face photo)
   const [roadSidePhoto1, setRoadSidePhoto1] = useState<CompressedPhotoResult | null>(null);
@@ -113,11 +112,6 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
     if (!locationChain.neighborhoodId) return null;
     return resolveLocationChain(locationChain, locations);
   }, [locationChain, locations]);
-
-  const selectedLocationLabel = useMemo(
-    () => (locationCheck?.valid ? getLocationLabel(locationChain, locations, lang) : ''),
-    [locationCheck, locationChain, locations, lang]
-  );
 
   // If user is suspended, show clean locked message
   if (user && profile && profile.status === 'suspended') {
@@ -200,10 +194,6 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
     const locCheck = resolveLocationChain(locationChain, locations);
     if (!locCheck.valid) {
       setFormError(locCheck.reason || 'অ্যাডমিন কর্তৃক চালু করা একটি সক্রিয় ডেলিভারি লোকেশন নির্বাচন করুন।');
-      return;
-    }
-    if (!locationConfirmed) {
-      setFormError('অনুগ্রহ করে বাজার নির্বাচন নিশ্চিতকরণ চেকবক্সে টিক দিন।');
       return;
     }
     if (!roadSidePhoto1 || !roadSidePhoto2) {
@@ -532,27 +522,10 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
               lang={lang}
               locations={locations}
               value={locationChain}
-              onChange={(next) => {
-                setLocationChain(next);
-                setLocationConfirmed(false);
-              }}
+              onChange={(next) => setLocationChain(next)}
               activeOnly
               loading={locationsLoading}
             />
-
-            {selectedLocationLabel && (
-              <label className="flex items-start gap-2.5 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={locationConfirmed}
-                  onChange={(e) => setLocationConfirmed(e.target.checked)}
-                  className="mt-0.5"
-                />
-                <span>
-                  আমি <strong>{selectedLocationLabel}</strong> বাজার নির্বাচন করছি। এটি অ্যাকাউন্ট সেটিংস থেকে পরিবর্তন করা যাবে।
-                </span>
-              </label>
-            )}
           </section>
 
           {/* 3. Required 2 Private Road Side Photos (NO house photo) */}
