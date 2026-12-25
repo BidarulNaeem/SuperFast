@@ -579,15 +579,45 @@ service cloud.firestore {
       allow delete: if brandingId == 'global' && isAdmin();
     }
 
-    // ─── /catalogMeta/version (1-read cache invalidation marker) ──────────
+    // ─── /catalogMeta/* (Single-doc compact catalog bundles & 1-read version marker) ─
     match /catalogMeta/{docId} {
-      allow get: if docId == 'version';
+      allow get: if docId == 'version' || docId == 'bundle' || docId == 'riderBundle' || docId.matches('^media_[0-9]{1,2}$');
       allow list: if false;
-      allow create, update: if docId == 'version' && isAdmin() &&
-        incoming().keys().hasOnly(['version', 'updatedAt']) &&
-        incoming().version is int &&
-        incoming().version >= 1;
-      allow delete: if docId == 'version' && isAdmin();
+      allow create, update: if isAdmin() && (
+        (
+          docId == 'version' &&
+          incoming().keys().hasOnly(['version', 'updatedAt']) &&
+          incoming().version is int &&
+          incoming().version >= 1
+        ) ||
+        (
+          docId == 'bundle' &&
+          incoming().keys().hasOnly(['version', 'mediaVersion', 'mediaChunks', 'payloadJson', 'updatedAt']) &&
+          incoming().version is int &&
+          incoming().version >= 1 &&
+          incoming().mediaVersion is string &&
+          incoming().mediaChunks is int &&
+          incoming().payloadJson is string &&
+          incoming().payloadJson.size() <= 920000
+        ) ||
+        (
+          docId == 'riderBundle' &&
+          incoming().keys().hasOnly(['version', 'payloadJson', 'updatedAt']) &&
+          incoming().version is int &&
+          incoming().version >= 1 &&
+          incoming().payloadJson is string &&
+          incoming().payloadJson.size() <= 500000
+        ) ||
+        (
+          docId.matches('^media_[0-9]{1,2}$') &&
+          incoming().keys().hasOnly(['imagesJson', 'updatedAt']) &&
+          incoming().imagesJson is string &&
+          incoming().imagesJson.size() <= 900000
+        )
+      );
+      allow delete: if isAdmin() && (
+        docId == 'version' || docId == 'bundle' || docId == 'riderBundle' || docId.matches('^media_[0-9]{1,2}$')
+      );
     }
 
     // ─── /shops & /products (Exclusively Super Admin managed) ─────────────

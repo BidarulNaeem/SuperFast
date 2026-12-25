@@ -73,7 +73,10 @@ import { formatBDT } from '../../lib/i18n';
 import { formatCustomerContact, isSyntheticPhoneEmail } from '../../lib/photos';
 import { adminDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { clearCatalogCacheTimestamp, idbGet, idbSet } from '../../lib/catalogCache';
-import { bumpCatalogVersion, isCatalogAffectingPath } from '../../lib/catalogVersion';
+import {
+  isCatalogAffectingPath,
+  publishCatalogBundle,
+} from '../../lib/catalogVersion';
 import {
   BOGURA_MATIDALI_DRAFT_LOCATIONS,
   DEFAULT_CATEGORIES_TEMPLATE,
@@ -209,6 +212,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const onBrandingUpdatedRef = useRef(onBrandingUpdated);
   onBrandingUpdatedRef.current = onBrandingUpdated;
   const [initializing, setInitializing] = useState(false);
+  const [publishingBundle, setPublishingBundle] = useState(false);
+  const [lastBundleSummary, setLastBundleSummary] = useState('');
+  const bundlePublishTimerRef = useRef<number | null>(null);
   const [monitorOrder, setMonitorOrder] = useState<Order | null>(null);
   const [memoState, setMemoState] = useState<{
     orderId: string;
@@ -660,10 +666,39 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     else if (targetPath.startsWith('users')) void fetchCollection('customers', true);
     else if (targetPath.startsWith('riderReports')) void fetchCollection('riderReports', true);
     else if (targetPath.startsWith('returns')) void fetchCollection('returns', true);
-    // Notify returning customers/riders via 1-read catalogMeta/version marker
+    // Rebuild single-doc public catalog bundles (debounced 2.5s) so customers/riders spend 1 doc read
     if (isCatalogAffectingPath(targetPath)) {
-      void bumpCatalogVersion(db);
       void clearCatalogCacheTimestamp();
+      if (bundlePublishTimerRef.current) {
+        window.clearTimeout(bundlePublishTimerRef.current);
+      }
+      bundlePublishTimerRef.current = window.setTimeout(() => {
+        bundlePublishTimerRef.current = null;
+        void handlePublishBundle(true);
+      }, 2500);
+    }
+  };
+
+  const handlePublishBundle = async (silent = false) => {
+    if (publishingBundle) return;
+    setPublishingBundle(true);
+    try {
+      const res = await publishCatalogBundle(db);
+      await clearCatalogCacheTimestamp();
+      const summary = `v${res.version} · কাস্টমার বান্ডেল ${Math.ceil(res.bundleBytes / 1024)} KB · রাইডার ${Math.ceil(res.riderBundleBytes / 1024)} KB${
+        res.mediaChunks > 0 ? ` · ছবি ${res.mediaChunks} চ্যাংক (${Math.ceil(res.mediaBytes / 1024)} KB)` : ' · সব ছবি URL'
+      }`;
+      setLastBundleSummary(summary);
+      if (!silent) {
+        notify(`ক্যাটালগ বান্ডেল পাবলিশ হয়েছে (${summary})`, 'success');
+      }
+    } catch (err) {
+      if (!silent) {
+        notify(err instanceof Error ? err.message : 'বান্ডেল পাবলিশ করা যায়নি।', 'error');
+      }
+      console.warn('Bundle publish warning:', err instanceof Error ? err.message : err);
+    } finally {
+      setPublishingBundle(false);
     }
   };
 
@@ -1065,7 +1100,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           ))}
         </nav>
 
-        <div className="mt-6 pt-4 border-t border-slate-200">
+        <div className="mt-6 pt-4 border-t border-slate-200 space-y-2.5">
+          <button
+            type="button"
+            onClick={() => void handlePublishBundle(false)}
+            disabled={publishingBundle}
+            className="w-full py-2 px-3 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 disabled:opacity-60 cursor-pointer leading-snug"
+          >
+            {publishingBundle ? 'বান্ডেল তৈরি হচ্ছে...' : 'ক্যাটালগ বান্ডেল পাবলিশ (১ রিড)'}
+          </button>
+          {lastBundleSummary && (
+            <p className="text-[10px] text-emerald-700 px-1 leading-snug">{lastBundleSummary}</p>
+          )}
           <button
             type="button"
             onClick={() => void handleInitBoguraLaunch()}
@@ -1074,7 +1120,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           >
             {initializing ? 'Creating Draft...' : 'Create Bogura / Matidali Draft Hierarchy'}
           </button>
-          <p className="text-[10px] text-slate-500 mt-1.5 px-1">
+          <p className="text-[10px] text-slate-500 px-1">
             All draft locations start inactive. No fake shops or riders are added.
           </p>
         </div>

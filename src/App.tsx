@@ -32,7 +32,13 @@ import {
   idbGet,
   idbSet,
 } from './lib/catalogCache';
-import { fetchRemoteCatalogVersion } from './lib/catalogVersion';
+import {
+  applyMediaMapToCatalog,
+  fetchCatalogBundle,
+  fetchCatalogMediaMap,
+  fetchRemoteCatalogVersion,
+  fetchRiderBundle,
+} from './lib/catalogVersion';
 import { getLocationLabel, resolveLocationChain } from './lib/locations';
 import { DEFAULT_PLATFORM_SETTINGS } from './lib/pricing';
 import { getProductVariants, resolveProductForVariant } from './lib/units';
@@ -75,10 +81,11 @@ const STORAGE_CATALOG_ITEMS_KEY = 'superfast_catalog_items_v1';
 const STORAGE_HERO_SLIDES_KEY = 'superfast_hero_slides_v1';
 const STORAGE_BRANDING_KEY = 'superfast_portal_branding_v1';
 const STORAGE_CATALOG_TS_KEY = 'superfast_catalog_fetched_at_v1';
-const CATALOG_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours fallback TTL when version doc doesn't exist yet
-const CATALOG_VERSION_CHECK_INTERVAL_MS = 60 * 60 * 1000; // Re-verify 1-read version doc at most once per hour
+const CATALOG_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7-day permanent fallback cache for returning devices
+const CATALOG_VERSION_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000; // Same-day re-opens cost 0 reads; check 1-read version marker once per day
 const IDB_FULL_CATALOG_KEY = 'catalog_full_v2';
 const IDB_RIDER_META_KEY = 'catalog_rider_meta_v1';
+const IDB_MEDIA_CACHE_KEY = 'catalog_media_v1';
 const MAX_ITEMS_CACHE_BYTES = 1_800_000;
 
 function readCatalogCacheTimestamp(): number {
@@ -361,9 +368,30 @@ function SuperFastShell() {
       return;
     }
 
-    // Rider portal only needs locations + settings + branding (skips shops, products, categories, banners, publicRiders = saves ~350+ reads!)
+    // Rider portal: try 1-doc compact catalogMeta/riderBundle first (~1-2 read units total!)
     if (targetPortal === 'rider') {
       try {
+        const riderBundle = await fetchRiderBundle(db);
+        if (isCancelled()) return;
+        if (riderBundle) {
+          setLocations(riderBundle.locations);
+          if (riderBundle.settings) setSettings(riderBundle.settings);
+          if (riderBundle.branding) {
+            setPortalBranding(riderBundle.branding);
+            writeCachedBranding(riderBundle.branding);
+          }
+          const nowTs = Date.now();
+          await idbSet(IDB_RIDER_META_KEY, {
+            ts: nowTs,
+            checkedAt: nowTs,
+            catalogVersion: riderBundle.version,
+            locations: riderBundle.locations,
+            settings: riderBundle.settings,
+            branding: riderBundle.branding,
+          });
+          return;
+        }
+        // Fallback when Admin has not published riderBundle yet
         const resolvedVersion =
           knownVersion !== undefined ? knownVersion : await fetchRemoteCatalogVersion(db);
         const [locSnap, settingsSnap, brandingSnap] = await Promise.all([
@@ -408,6 +436,65 @@ function SuperFastShell() {
       return;
     }
 
+    // Customer portal: try 1-doc compact catalogMeta/bundle FIRST (1 doc read instead of 484!)
+    const bundle = await fetchCatalogBundle(db);
+    if (isCancelled()) return;
+    if (bundle) {
+      let mediaMap: Record<string, string> = {};
+      if (bundle.mediaChunks > 0) {
+        const cachedMedia = await idbGet<{ mediaVersion?: string; map?: Record<string, string> }>(
+          IDB_MEDIA_CACHE_KEY
+        );
+        if (cachedMedia && cachedMedia.mediaVersion === bundle.mediaVersion && cachedMedia.map) {
+          mediaMap = cachedMedia.map;
+        } else {
+          mediaMap = await fetchCatalogMediaMap(db, bundle.mediaChunks);
+          await idbSet(IDB_MEDIA_CACHE_KEY, {
+            mediaVersion: bundle.mediaVersion,
+            map: mediaMap,
+          });
+        }
+      }
+      if (isCancelled()) return;
+      const hydrated = applyMediaMapToCatalog(bundle, mediaMap);
+      setLocations(bundle.locations);
+      setCategories(bundle.categories);
+      setPublicRiders(bundle.publicRiders);
+      if (bundle.settings) setSettings(bundle.settings);
+      if (hydrated.branding) {
+        setPortalBranding(hydrated.branding);
+        writeCachedBranding(hydrated.branding);
+      }
+      setShops(hydrated.shops);
+      setProducts(hydrated.products);
+      setHeroSlides(hydrated.heroSlides);
+      setLocationsLoading(false);
+      writeCachedMeta({
+        locations: bundle.locations,
+        categories: bundle.categories,
+        publicRiders: bundle.publicRiders,
+        settings: bundle.settings,
+      });
+      const savedAt = Date.now();
+      lastCatalogFetchRef.current = savedAt;
+      writeCatalogCacheTimestamp(savedAt);
+      await idbSet(IDB_FULL_CATALOG_KEY, {
+        ts: savedAt,
+        checkedAt: savedAt,
+        catalogVersion: bundle.version,
+        locations: bundle.locations,
+        categories: bundle.categories,
+        publicRiders: bundle.publicRiders,
+        settings: bundle.settings,
+        branding: hydrated.branding,
+        shops: hydrated.shops,
+        products: hydrated.products,
+        heroSlides: hydrated.heroSlides,
+      });
+      return;
+    }
+
+    // Fallback when Admin hasn't published catalogMeta/bundle yet
     const resolvedVersion =
       knownVersion !== undefined ? knownVersion : await fetchRemoteCatalogVersion(db);
     const now = Date.now();
