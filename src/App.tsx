@@ -1133,7 +1133,7 @@ function SuperFastShell() {
                 if (portal === 'customer') {
                   setCustomerTab('browse');
                 } else if (portal === 'rider') {
-                  setRiderTab('requests');
+                  setRiderTab('dashboard');
                 }
                 setPortal(portal);
               }}
@@ -1419,6 +1419,7 @@ function SuperFastShell() {
                   { id: 'active' as RiderPortalTab, icon: ClipboardList, label: lang === 'bn' ? 'চলমান ডেলিভারি' : 'Active Deliveries' },
                   { id: 'history' as RiderPortalTab, icon: Package, label: lang === 'bn' ? 'অর্ডার হিস্টোরি' : 'Order History' },
                   { id: 'earnings' as RiderPortalTab, icon: Wallet, label: lang === 'bn' ? 'উইথড্র রিকুয়েস্ট' : 'Withdraw Request' },
+                  { id: 'reviews' as RiderPortalTab, icon: Star, label: lang === 'bn' ? 'কাস্টমার রিভিউ' : 'Customer Reviews' },
                   { id: 'account' as RiderPortalTab, icon: UserIcon, label: lang === 'bn' ? 'অ্যাকাউন্ট' : 'Account' },
                 ] as const
               ).map(({ id, icon: Icon, label }) => (
