@@ -693,7 +693,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     const q = query(
       collection(db, 'orders'),
       where('customerId', '==', user.uid),
-      limit(20)
+      limit(150)
     );
     const applyOrders = (docs: Array<{ data: () => unknown }>) => {
       const list = docs.map((d) => d.data() as Order);
@@ -703,7 +703,9 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     const unsub = onSnapshot(
       q,
       (snap) => applyOrders(snap.docs),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
+      (err) => {
+        console.warn('Customer orders listener error:', err);
+      }
     );
     return () => {
       unsub();
@@ -756,7 +758,8 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
             }
           }
         } catch {
-          // Ignore individual fetch errors
+          // Allow retry on next update if OTP fetch hit a transient error
+          attemptedOtpIdsRef.current.delete(ord.orderId);
         }
       }
       if (active && Object.keys(map).length > 0) {
@@ -2043,7 +2046,10 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
               ) : filteredCustomerOrderGroups.map((group) => {
                 const ord = group.primaryOrder;
                 const overallStatus = getGroupOverallStatus(group);
-                const riderOrder = group.orders.find((o) => Boolean(o.riderId)) || ord;
+                const riderOrder =
+                  group.orders.find((o) => Boolean(o.riderId && o.riderName)) ||
+                  group.orders.find((o) => Boolean(o.riderId)) ||
+                  ord;
                 const chatUnlocked = Boolean(riderOrder.riderId);
                 const riderReview =
                   group.orders

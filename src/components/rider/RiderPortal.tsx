@@ -501,23 +501,25 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       if (!triggerAlertsForNew) {
         for (const o of list) seenOrderIds.add(o.orderId);
       } else {
-        for (const o of list) {
-          if (!seenOrderIds.has(o.orderId)) {
-            seenOrderIds.add(o.orderId);
-            window.dispatchEvent(
-              new CustomEvent('superfast:sticky-alert', {
-                detail: {
-                  notificationId: `LIVE-ORD-${o.orderId}`,
-                  recipientId: user.uid,
-                  title: `নতুন অর্ডার এসেছে! (${o.orderId})`,
-                  body: `${o.shopName} · ${o.locationLabel} · ${formatKg(o.totalWeightKg)}`,
-                  type: 'order_request',
-                  orderId: o.orderId,
-                  isRead: false,
-                },
-              })
-            );
-          }
+        const groupedNew = groupCheckoutOrders(list.filter((o) => !seenOrderIds.has(o.orderId)));
+        for (const o of list) seenOrderIds.add(o.orderId);
+        for (const grp of groupedNew) {
+          const primary = grp.primaryOrder;
+          window.dispatchEvent(
+            new CustomEvent('superfast:sticky-alert', {
+              detail: {
+                notificationId: `LIVE-ORD-${grp.key}`,
+                recipientId: user.uid,
+                title: grp.isMultiShop
+                  ? `নতুন অর্ডার এসেছে! (${grp.orders.length}টি দোকান একসাথে)`
+                  : `নতুন অর্ডার এসেছে! (${primary.orderId})`,
+                body: `${grp.shopNames.join(' + ')} · ${primary.locationLabel} · ${formatKg(grp.totalWeightKg)}`,
+                type: 'order_request',
+                orderId: primary.orderId,
+                isRead: false,
+              },
+            })
+          );
         }
       }
 
@@ -530,7 +532,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         collection(db, 'orders'),
         where('locationId', '==', locId),
         where('status', 'in', ['Pending', 'Confirmed']),
-        limit(5)
+        limit(20)
       ),
     }));
 
@@ -577,7 +579,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
 
   useEffect(() => {
     if (!authReady || !user || !riderId) return;
-    const q = query(collection(db, 'orders'), where('riderId', '==', user.uid), limit(25));
+    const q = query(collection(db, 'orders'), where('riderId', '==', user.uid), limit(100));
     const applyMyOrders = (docs: Array<{ data: () => unknown }>) => {
       const list = docs.map((d) => d.data() as Order);
       list.sort((a, b) => b.orderId.localeCompare(a.orderId));
