@@ -44,9 +44,41 @@ export interface ReturnPricingBreakdown {
   refundAmount: number;
 }
 
+export function normalizeWeightTiers(tiers?: WeightTier[]): WeightTier[] {
+  const source = Array.isArray(tiers) && tiers.length > 0 ? tiers : DEFAULT_PLATFORM_SETTINGS.weightTiers;
+  return source.map((tier) => {
+    const isBaseTier = tier.id === 't1' || (tier.minKg === 0 && (tier.maxKg === 30 || tier.maxKg === null));
+    if (!isBaseTier) return tier;
+    const rawCharge = Number(tier.customerCharge);
+    const rawFee = Number(tier.platformFee);
+    const rawRider = Number(tier.riderAllocation);
+    const customerCharge = Number.isFinite(rawCharge) && rawCharge >= 25 ? rawCharge : 25;
+    const platformFee = Number.isFinite(rawFee) && rawFee >= 5 ? rawFee : 5;
+    const riderAllocation =
+      customerCharge === 25 && platformFee === 5
+        ? 20
+        : Number.isFinite(rawRider) && rawRider >= 20
+          ? rawRider
+          : Math.max(0, customerCharge - platformFee);
+    return {
+      ...tier,
+      customerCharge,
+      riderAllocation,
+      platformFee,
+    };
+  });
+}
+
+export function normalizeDeliverySettings(settings: PlatformSettings): PlatformSettings {
+  return {
+    ...settings,
+    weightTiers: normalizeWeightTiers(settings.weightTiers),
+  };
+}
+
 export function matchWeightTier(weightKg: number, tiers: WeightTier[]): WeightTier {
   const safeWeight = Math.max(0, Number(weightKg) || 0);
-  const active = Array.isArray(tiers) && tiers.length > 0 ? tiers : DEFAULT_PLATFORM_SETTINGS.weightTiers;
+  const active = normalizeWeightTiers(tiers);
   const sorted = [...active].sort((a, b) => a.minKg - b.minKg);
 
   for (const tier of sorted) {
@@ -66,6 +98,7 @@ export async function calculateOrderPricingServer(
   items: CartItem[],
   settings: PlatformSettings
 ): Promise<PricingBreakdown> {
+  const normalized = normalizeDeliverySettings(settings);
   const payload = {
     items: items.map((c) => ({
       price: c.product.price,
@@ -74,8 +107,8 @@ export async function calculateOrderPricingServer(
       discountPercent: c.product.discountPercent || 0,
       ...(c.customAmount && c.customAmount > 0 ? { customAmount: c.customAmount } : {}),
     })),
-    weightTiers: settings.weightTiers,
-    statutoryTaxPercent: settings.statutoryTaxPercent,
+    weightTiers: normalized.weightTiers,
+    statutoryTaxPercent: normalized.statutoryTaxPercent,
   };
 
   try {
@@ -91,7 +124,7 @@ export async function calculateOrderPricingServer(
     // Fallback strictly matches server logic if transient network blip happens
   }
 
-  return calculatePricingLocalFallback(items, settings.weightTiers, settings.statutoryTaxPercent);
+  return calculatePricingLocalFallback(items, normalized.weightTiers, normalized.statutoryTaxPercent);
 }
 
 export function calculatePricingLocalFallback(

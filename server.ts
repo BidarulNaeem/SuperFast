@@ -59,7 +59,23 @@ function calculateDeliveryPricing(
   subtotal = Math.round(subtotal * 100) / 100;
   totalWeightKg = Math.round(totalWeightKg * 1000) / 1000;
 
-  const activeTiers = Array.isArray(tiers) && tiers.length > 0 ? tiers : DEFAULT_WEIGHT_TIERS;
+  const rawActiveTiers = Array.isArray(tiers) && tiers.length > 0 ? tiers : DEFAULT_WEIGHT_TIERS;
+  const activeTiers = rawActiveTiers.map((tier) => {
+    const isBaseTier = tier.id === 't1' || (tier.minKg === 0 && (tier.maxKg === 30 || tier.maxKg === null));
+    if (!isBaseTier) return tier;
+    const rawCharge = Number(tier.customerCharge);
+    const rawFee = Number(tier.platformFee);
+    const rawRider = Number(tier.riderAllocation);
+    const customerCharge = Number.isFinite(rawCharge) && rawCharge >= 25 ? rawCharge : 25;
+    const platformFee = Number.isFinite(rawFee) && rawFee >= 5 ? rawFee : 5;
+    const riderAllocation =
+      customerCharge === 25 && platformFee === 5
+        ? 20
+        : Number.isFinite(rawRider) && rawRider >= 20
+          ? rawRider
+          : Math.max(0, customerCharge - platformFee);
+    return { ...tier, customerCharge, riderAllocation, platformFee };
+  });
   const sorted = [...activeTiers].sort((a, b) => a.minKg - b.minKg);
 
   let matched = sorted[sorted.length - 1];

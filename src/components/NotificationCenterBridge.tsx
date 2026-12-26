@@ -1,8 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   collection,
-  deleteDoc,
-  doc,
   limit,
   onSnapshot,
   query,
@@ -161,10 +159,13 @@ export const NotificationCenterBridge: React.FC<NotificationCenterBridgeProps> =
       setStickyAlerts([]);
     }
 
+    // Listen only to unread notifications (max 10) to avoid 50-doc reads per app open
+    // No orderBy used so Firestore serves this with automatic single-field indexes
     const q = query(
       collection(db, 'notifications'),
       where('recipientId', '==', uid),
-      limit(50)
+      where('isRead', '==', false),
+      limit(10)
     );
 
     const unsub = onSnapshot(
@@ -173,14 +174,6 @@ export const NotificationCenterBridge: React.FC<NotificationCenterBridgeProps> =
         const list = snap.docs.map((d) => d.data() as AppNotification);
         list.sort((a, b) => b.notificationId.localeCompare(a.notificationId));
         onItemsChangeRef.current(list);
-
-        // Silently prune old read notifications beyond the newest 15 so limit(50) NEVER hides fresh orders/chats
-        if (list.length > 20) {
-          const oldRead = list.slice(15).filter((n) => n.isRead);
-          for (const stale of oldRead.slice(0, 10)) {
-            void deleteDoc(doc(db, 'notifications', stale.notificationId)).catch(() => {});
-          }
-        }
 
         // First snapshot: seed seen IDs so old notifications do NOT ring on page load
         if (initializedForUidRef.current !== uid) {

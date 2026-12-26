@@ -212,11 +212,13 @@ export interface Product {
 export type RiderFeePaymentMethod = 'cash' | 'bkash' | 'nagad' | 'rocket' | 'other';
 
 export type RiderPortalTab =
+  | 'dashboard'
   | 'requests'
   | 'active'
   | 'earnings'
   | 'payoutHistory'
   | 'history'
+  | 'account'
   | 'reviews';
 
 export interface RiderFeeSubmission {

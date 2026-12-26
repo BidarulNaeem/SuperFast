@@ -258,7 +258,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   }>({ order: null, loading: false });
 
   const [draftSettings, setDraftSettings] = useState<PlatformSettings>(settings);
-  const [feeApproveInputs, setFeeApproveInputs] = useState<Record<string, string>>({});
   const [feeRejectNotes, setFeeRejectNotes] = useState<Record<string, string>>({});
   const [approvingFeeRiderId, setApprovingFeeRiderId] = useState<string | null>(null);
   const [proofPreviewSrc, setProofPreviewSrc] = useState<{ label: string; src: string } | null>(null);
@@ -401,7 +400,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   useEffect(() => {
     if (!isSuperAdmin) return;
     const unsub = onSnapshot(
-      query(collection(db, 'orders'), limit(25)),
+      query(collection(db, 'orders'), limit(15)),
       (s) => {
         const list = s.docs.map((d) => d.data() as Order);
         list.sort((a, b) => b.orderId.localeCompare(a.orderId));
@@ -417,7 +416,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     if (!force && loadedCollectionsRef.current.has(key)) return;
     loadedCollectionsRef.current.add(key);
 
-    const ADMIN_CACHE_TTL_MS = 30 * 60 * 1000;
+    const ADMIN_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
     const cacheKey = `admin_col_${key}_v1`;
 
     const applyData = (k: string, data: unknown) => {
@@ -454,27 +453,27 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       let data: unknown = null;
       switch (key) {
         case 'locations': {
-          const s = await getDocs(query(collection(db, 'locations'), limit(100)));
+          const s = await getDocs(query(collection(db, 'locations'), limit(60)));
           data = s.docs.map((d) => d.data() as LocationNode);
           break;
         }
         case 'categories': {
-          const s = await getDocs(query(collection(db, 'categories'), limit(50)));
+          const s = await getDocs(query(collection(db, 'categories'), limit(30)));
           data = s.docs.map((d) => d.data() as Category);
           break;
         }
         case 'shops': {
-          const s = await getDocs(query(collection(db, 'shops'), limit(80)));
+          const s = await getDocs(query(collection(db, 'shops'), limit(40)));
           data = s.docs.map((d) => d.data() as Shop);
           break;
         }
         case 'products': {
-          const s = await getDocs(query(collection(db, 'products'), limit(150)));
+          const s = await getDocs(query(collection(db, 'products'), limit(60)));
           data = s.docs.map((d) => d.data() as Product);
           break;
         }
         case 'heroSlides': {
-          const s = await getDocs(query(collection(db, 'heroSlides'), limit(20)));
+          const s = await getDocs(query(collection(db, 'heroSlides'), limit(12)));
           const list = s.docs.map((d) => d.data() as HeroSlide);
           list.sort(
             (a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0) || a.slideId.localeCompare(b.slideId)
@@ -497,41 +496,41 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           break;
         }
         case 'riders': {
-          const s = await getDocs(query(collection(db, 'deliveryPersonnel'), limit(50)));
+          const s = await getDocs(query(collection(db, 'deliveryPersonnel'), limit(25)));
           data = s.docs.map((d) => d.data() as DeliveryPersonnel);
           break;
         }
         case 'customers': {
-          const s = await getDocs(query(collection(db, 'users'), limit(50)));
+          const s = await getDocs(query(collection(db, 'users'), limit(25)));
           data = s.docs.map((d) => d.data() as UserProfile);
           break;
         }
         case 'returns': {
-          const s = await getDocs(query(collection(db, 'returns'), limit(30)));
+          const s = await getDocs(query(collection(db, 'returns'), limit(15)));
           data = s.docs.map((d) => d.data() as ReturnRequest);
           break;
         }
         case 'transactions': {
-          const s = await getDocs(query(collection(db, 'transactions'), limit(40)));
+          const s = await getDocs(query(collection(db, 'transactions'), limit(20)));
           data = s.docs.map((d) => d.data() as TransactionLedger);
           break;
         }
         case 'riderReviews': {
-          const s = await getDocs(query(collection(db, 'riderReviews'), limit(40)));
+          const s = await getDocs(query(collection(db, 'riderReviews'), limit(20)));
           const list = s.docs.map((d) => d.data() as RiderReview);
           list.sort((a, b) => b.reviewId.localeCompare(a.reviewId));
           data = list;
           break;
         }
         case 'riderReports': {
-          const s = await getDocs(query(collection(db, 'riderReports'), limit(40)));
+          const s = await getDocs(query(collection(db, 'riderReports'), limit(15)));
           const list = s.docs.map((d) => d.data() as RiderReport);
           list.sort((a, b) => b.reportId.localeCompare(a.reportId));
           data = list;
           break;
         }
         case 'auditLogs': {
-          const s = await getDocs(query(collection(db, 'auditLogs'), limit(30)));
+          const s = await getDocs(query(collection(db, 'auditLogs'), limit(15)));
           const list = s.docs.map((d) => d.data() as AuditLog);
           list.sort((a, b) => b.logId.localeCompare(a.logId));
           data = list;
@@ -551,7 +550,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const getCollectionsForSection = useCallback((sec: AdminSection): string[] => {
     switch (sec) {
       case 'overview':
-        return ['riderReports', 'returns'];
+        return [];
       case 'locations':
         return ['locations'];
       case 'categories':
@@ -591,15 +590,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     void Promise.all(keys.map((k) => fetchCollection(k, false)));
   }, [isSuperAdmin, section, getCollectionsForSection, fetchCollection]);
 
-  const handleRefreshCurrentTab = async () => {
-    const keys = getCollectionsForSection(section);
+  const handleRefreshCurrentTab = () => {
+    if (tabRefreshing) return;
     setTabRefreshing(true);
-    try {
-      await Promise.all(keys.map((k) => fetchCollection(k, true)));
-      notify('বর্তমান ট্যাবের ডেটা রিফ্রেশ হয়েছে।', 'success');
-    } finally {
-      setTabRefreshing(false);
-    }
+    window.location.reload();
   };
 
   const handleUpdateRiderReport = async (rep: RiderReport, status: RiderReportStatus) => {
@@ -1116,11 +1110,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       );
       setRiders(updatedRiders);
       void idbSet('admin_col_riders_v1', { ts: nowMs, data: updatedRiders });
-      setFeeApproveInputs((prev) => {
-        const next = { ...prev };
-        delete next[r.riderId];
-        return next;
-      });
       notify(
         `${r.fullName}-এর ${cleanCount}টি ডেলিভারি (ইনকাম ${formatBDT(cleanIncome)} · ফি ${formatBDT(cleanFee)}) পেইড হিসেবে এপ্রুভ হয়েছে।`,
         'success'
@@ -1316,9 +1305,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           <p className="text-xs font-medium text-slate-500">Super Admin</p>
           <button
             type="button"
-            onClick={() => void handleRefreshCurrentTab()}
+            onClick={handleRefreshCurrentTab}
             disabled={tabRefreshing}
-            title="বর্তমান ট্যাবের ডেটা রিফ্রেশ করুন"
+            title="পুরো সাইট রিফ্রেশ করুন"
             className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-emerald-700 bg-white border border-emerald-200 rounded-md hover:bg-emerald-50 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3 h-3 ${tabRefreshing ? 'animate-spin' : ''}`} />
@@ -1612,23 +1601,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         const approvedCount = Math.max(0, Number(r.approvedDeliveredCount) || 0);
                         const pendingCount = Math.max(0, totalDelivered - approvedCount);
                         const defaultUnitFee = Number(settings.weightTiers?.[0]?.platformFee) || 5;
-                        const rawInput = feeApproveInputs[r.riderId];
-                        const parsedInput =
-                          rawInput !== undefined && rawInput !== ''
-                            ? Math.max(0, Math.floor(Number(rawInput) || 0))
-                            : pendingCount;
-                        const nextSlice = completedOrders.slice(
-                          approvedCount,
-                          approvedCount + parsedInput
-                        );
-                        const computedFee =
-                          nextSlice.length > 0
-                            ? nextSlice.reduce(
-                                (sum, ord) => sum + (Number(ord.platformFee) || defaultUnitFee),
-                                0
-                              ) +
-                              Math.max(0, parsedInput - nextSlice.length) * defaultUnitFee
-                            : parsedInput * defaultUnitFee;
                         const pendingFeeTotal = completedOrders
                           .slice(approvedCount)
                           .reduce(
@@ -1649,14 +1621,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               minute: '2-digit',
                             })
                           : '';
-                        const computedIncome =
-                          nextSlice.length > 0
-                            ? nextSlice.reduce(
-                                (sum, ord) => sum + (Number(ord.riderAllocation) || 20),
-                                0
-                              ) +
-                              Math.max(0, parsedInput - nextSlice.length) * 20
-                            : parsedInput * 20;
 
                         return (
                           <div className="pt-3 border-t border-slate-100 space-y-2.5">
@@ -1665,7 +1629,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                 <div className="flex flex-wrap items-start justify-between gap-3">
                                   <div className="space-y-0.5 text-xs">
                                     <p className="font-bold text-sky-950">
-                                      অনগোয়িং পেমেন্ট রিভিউ · {feeMethodLabel(pendingSub.method)} · {pendingSub.deliveries} ডেলিভারি
+                                      উইথড্র রিকুয়েস্ট (অনগোয়িং) · {feeMethodLabel(pendingSub.method)} · {pendingSub.deliveries} ডেলিভারি
                                     </p>
                                     <p className="text-slate-700 font-mono tabular-nums">
                                       প্ল্যাটফর্ম ফি: <strong>{formatBDT(pendingSub.platformFee)}</strong> · রাইডার ইনকাম: <strong className="text-emerald-700">{formatBDT(pendingSub.riderIncome)}</strong>
@@ -1719,7 +1683,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                     }
                                     className="px-3.5 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
                                   >
-                                    এপ্রুভ করুন (পেইড · {formatBDT(pendingSub.riderIncome)} ইনকাম)
+                                    {approvingFeeRiderId === r.riderId
+                                      ? 'এপ্রুভ হচ্ছে...'
+                                      : `পুরোটাই এপ্রুভ করুন (পেইড · ${pendingSub.deliveries} অর্ডার · ${formatBDT(pendingSub.riderIncome)})`}
                                   </button>
                                   <input
                                     type="text"
@@ -1748,7 +1714,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
                               <div className="space-y-0.5 text-xs">
                                 <p className="font-semibold text-slate-900">
-                                  প্ল্যাটফর্ম ফি এপ্রুভাল (প্রতি ডেলিভারি ফি {formatBDT(defaultUnitFee)} · রাইডার ইনকাম ৳20)
+                                  প্ল্যাটফর্ম ফি ও উইথড্র হিসাব (প্রতি ডেলিভারি ফি {formatBDT(defaultUnitFee)} · রাইডার ইনকাম ৳20)
                                 </p>
                                 <p className="text-slate-600 font-mono tabular-nums">
                                   মোট সম্পন্ন: <strong>{totalDelivered}</strong> ·{' '}
@@ -1766,41 +1732,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   </p>
                                 )}
                               </div>
-                              <div className="flex flex-wrap items-center gap-2">
-                                <label className="text-[11px] text-slate-600">ম্যানুয়াল সংখ্যা</label>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  placeholder={String(Math.max(1, pendingCount))}
-                                  value={rawInput !== undefined ? rawInput : pendingCount > 0 ? String(pendingCount) : ''}
-                                  onChange={(e) =>
-                                    setFeeApproveInputs((prev) => ({
-                                      ...prev,
-                                      [r.riderId]: e.target.value,
-                                    }))
-                                  }
-                                  className="w-20 px-2.5 py-1.5 text-xs font-mono border border-slate-300 bg-white rounded-lg"
-                                />
-                                <button
-                                  type="button"
-                                  disabled={
-                                    approvingFeeRiderId === r.riderId || parsedInput <= 0
-                                  }
-                                  onClick={() =>
-                                    void handleApproveRiderPlatformFee(r, parsedInput, computedFee, {
-                                      riderIncome: computedIncome,
-                                      method: 'cash',
-                                      proofNote: 'অ্যাডমিন ম্যানুয়াল এপ্রুভাল',
-                                      clearSubmission: isOngoingSub,
-                                    })
-                                  }
-                                  className="px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
-                                >
-                                  {approvingFeeRiderId === r.riderId
-                                    ? 'এপ্রুভ হচ্ছে...'
-                                    : `এপ্রুভ করুন (${formatBDT(computedFee)})`}
-                                </button>
-                              </div>
+                              {!isOngoingSub && (
+                                <p className="text-[11px] text-slate-500 font-medium">
+                                  রাইডার উইথড্র রিকুয়েস্ট পাঠালে এখানে পূর্ণ হিসাবসহ এপ্রুভ বাটন দেখা যাবে।
+                                </p>
+                              )}
                             </div>
                           </div>
                         );

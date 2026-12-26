@@ -220,6 +220,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const [closedShopNoticeCat, setClosedShopNoticeCat] = useState<string | null>(null);
   const [copiedShopId, setCopiedShopId] = useState<string | null>(null);
   const shopsSectionRef = useRef<HTMLElement | null>(null);
+  const shopTopRef = useRef<HTMLElement | null>(null);
   const prevLeafLocRef = useRef<string>(selectedLocation.neighborhoodId);
 
   const buildShopShareUrl = (shopId: string) =>
@@ -259,7 +260,25 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     setSelectedCategory('All');
     setSearchTerm('');
     syncBrowseUrl(shop?.shopId || null, null);
+    if (shop && typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+      window.requestAnimationFrame(() => {
+        window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+        shopTopRef.current?.scrollIntoView({ behavior: 'auto', block: 'start' });
+      });
+    }
   };
+
+  useEffect(() => {
+    if (!selectedShop || typeof window === 'undefined') return;
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    const raf = window.requestAnimationFrame(() => {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+      shopTopRef.current?.scrollIntoView({ behavior: 'auto', block: 'start' });
+      shopTopRef.current?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [selectedShop?.shopId]);
 
   const openProductDetail = (prod: Product | null) => {
     setDetailProduct(prod);
@@ -336,10 +355,10 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     };
   }, [authReady, user, profile?.hasRoadSidePhoto1, profile?.hasRoadSidePhoto2]);
 
-  // Cached one-time shop reviews fetch (6 hour TTL) to save daily Firestore read quota
+  // Cached one-time shop reviews fetch (24 hour TTL) to save daily Firestore read quota
   useEffect(() => {
     const CACHE_KEY = 'superfast_shop_reviews_cache_v1';
-    const TTL_MS = 6 * 60 * 60 * 1000;
+    const TTL_MS = 24 * 60 * 60 * 1000;
     try {
       const raw = localStorage.getItem(CACHE_KEY);
       if (raw) {
@@ -353,7 +372,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       // Ignore cache read error
     }
     let active = true;
-    void getDocs(query(collection(db, 'shopReviews'), limit(80)))
+    void getDocs(query(collection(db, 'shopReviews'), limit(30)))
       .then((snap) => {
         if (!active) return;
         const list = snap.docs.map((d) => d.data() as ShopReview);
@@ -657,7 +676,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     const q = query(
       collection(db, 'orders'),
       where('customerId', '==', user.uid),
-      limit(60)
+      limit(20)
     );
     const applyOrders = (docs: Array<{ data: () => unknown }>) => {
       const list = docs.map((d) => d.data() as Order);
@@ -786,7 +805,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     const q = query(
       collection(db, 'riderReviews'),
       where('customerId', '==', user.uid),
-      limit(40)
+      limit(20)
     );
     void getDocs(q)
       .then((snap) => {
@@ -1434,7 +1453,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
           {selectedShop ? (
             <>
-              <section className="space-y-6">
+              <section ref={shopTopRef} tabIndex={-1} className="space-y-6 scroll-mt-20 outline-none">
                 <button
                   type="button"
                   onClick={() => openShop(null)}

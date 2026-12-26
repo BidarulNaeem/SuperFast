@@ -6,7 +6,6 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
-  getDocsFromServer,
   limit,
   onSnapshot,
   query,
@@ -25,8 +24,10 @@ import {
   Clock,
   ExternalLink,
   FileText,
+  HelpCircle,
   History,
   ImagePlus,
+  LayoutDashboard,
   Lock,
   MessageSquare,
   Minus,
@@ -38,6 +39,7 @@ import {
   ShieldCheck,
   Star,
   Store,
+  User,
   Wallet,
   X,
 } from 'lucide-react';
@@ -183,27 +185,30 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   const fetchedBaseIdsRef = useRef<Set<string>>(new Set());
   const inFlightBaseIdsRef = useRef<Set<string>>(new Set());
   const privateCacheLoadedRef = useRef(false);
+  const checkedEmptyPhotoIdsRef = useRef<Set<string>>(new Set());
   const isMountedRef = useRef(true);
   const [riderReviews, setRiderReviews] = useState<RiderReview[]>([]);
   const [shopClosedOrder, setShopClosedOrder] = useState<Order | null>(null);
   const [shopClosedNote, setShopClosedNote] = useState('');
   const [shopClosedBusy, setShopClosedBusy] = useState(false);
 
-  // URL-synced tabs for Rider Portal (/rider?tab=requests|active|history|earnings|payoutHistory|reviews)
+  // URL-synced tabs for Rider Portal (/rider?tab=dashboard|requests|active|history|earnings|account|payoutHistory|reviews)
   const getRiderTabFromUrl = (): RiderPortalTab => {
-    if (typeof window === 'undefined') return 'requests';
+    if (typeof window === 'undefined') return 'dashboard';
     const p = new URLSearchParams(window.location.search).get('tab');
     if (
+      p === 'dashboard' ||
       p === 'active' ||
       p === 'history' ||
       p === 'earnings' ||
       p === 'payoutHistory' ||
+      p === 'account' ||
       p === 'reviews' ||
       p === 'requests'
     ) {
       return p;
     }
-    return 'requests';
+    return 'dashboard';
   };
   const [internalTab, setInternalTab] = useState<RiderPortalTab>(getRiderTabFromUrl);
   const riderTab: RiderPortalTab = activeTab ?? internalTab;
@@ -219,10 +224,9 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   const [historyFilter, setHistoryFilterState] = useState<OrderHistoryFilter>(getHistoryFilterFromUrl);
   const otpCacheRef = useRef<Record<string, string>>({});
 
-  // Income & platform-fee submission states
+  // Income & withdraw request states
   const [incomePeriod, setIncomePeriod] = useState<IncomePeriod>('daily');
   const [feeMethod, setFeeMethod] = useState<RiderFeePaymentMethod>('bkash');
-  const [feeDeliveriesInput, setFeeDeliveriesInput] = useState<string>('');
   const [feeProofNote, setFeeProofNote] = useState<string>('');
   const [feeProofImage, setFeeProofImage] = useState<string>('');
   const [feeUploadingProof, setFeeUploadingProof] = useState<boolean>(false);
@@ -237,7 +241,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     }
     if (typeof window !== 'undefined') {
       const target =
-        next === 'requests'
+        next === 'dashboard'
           ? '/rider'
           : next === 'history' && historyFilter !== 'all'
             ? `/rider?tab=history&filter=${historyFilter}`
@@ -408,7 +412,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         collection(db, 'orders'),
         where('locationId', '==', locId),
         where('status', 'in', ['Pending', 'Confirmed']),
-        limit(30)
+        limit(5)
       ),
     }));
 
@@ -437,42 +441,9 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       )
     );
 
-    const forceFetchAvailable = () => {
-      void Promise.all(
-        queries.map(async ({ locId, q }) => {
-          try {
-            const snap = await getDocsFromServer(q);
-            byLoc.set(
-              locId,
-              snap.docs.map((d) => d.data() as Order)
-            );
-            setOrdersSyncError('');
-          } catch (err) {
-            const code = (err as { code?: string })?.code || '';
-            console.warn(`Available rider orders refresh (${locId}):`, code);
-          }
-        })
-      ).then(() => rebuildAvailable(true));
-    };
-
-    let hiddenAt = 0;
-    const onVisibility = () => {
-      if (document.visibilityState === 'hidden') {
-        hiddenAt = Date.now();
-      } else if (document.visibilityState === 'visible' && hiddenAt > 0 && Date.now() - hiddenAt > 8_000) {
-        hiddenAt = 0;
-        forceFetchAvailable();
-      }
-    };
-    const onOnline = () => {
-      forceFetchAvailable();
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('online', onOnline);
+    // Rely on live onSnapshot only; do NOT blast getDocsFromServer on every phone unlock/online event
     return () => {
       unsubs.forEach((u) => u());
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('online', onOnline);
     };
   }, [authReady, user, riderId, riderApproved, authLocsKey, lang]);
 
@@ -488,7 +459,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
 
   useEffect(() => {
     if (!authReady || !user || !riderId) return;
-    const q = query(collection(db, 'orders'), where('riderId', '==', user.uid), limit(80));
+    const q = query(collection(db, 'orders'), where('riderId', '==', user.uid), limit(25));
     const applyMyOrders = (docs: Array<{ data: () => unknown }>) => {
       const list = docs.map((d) => d.data() as Order);
       list.sort((a, b) => b.orderId.localeCompare(a.orderId));
@@ -510,100 +481,19 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         );
       }
     );
-    let hiddenAt = 0;
-    const onVisibility = () => {
-      if (document.visibilityState === 'hidden') {
-        hiddenAt = Date.now();
-      } else if (document.visibilityState === 'visible' && hiddenAt > 0 && Date.now() - hiddenAt > 8_000) {
-        hiddenAt = 0;
-        void getDocsFromServer(q).then((snap) => applyMyOrders(snap.docs)).catch(() => {});
-      }
-    };
-    const onOnline = () => {
-      void getDocsFromServer(q).then((snap) => applyMyOrders(snap.docs)).catch(() => {});
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('online', onOnline);
+    // Rely on live onSnapshot only; manual refresh button handles forced server pulls
     return () => {
       unsub();
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('online', onOnline);
     };
   }, [authReady, user, riderId, lang]);
 
-  const handleManualRefreshOrders = async () => {
-    if (!user || !riderId || refreshingOrders) return;
+  const handleManualRefreshOrders = () => {
+    if (refreshingOrders) return;
     setRefreshingOrders(true);
-    try {
-      let nextError = '';
-      const now = Date.now();
-      const CLOCK_SKEW_GRACE_MS = 60 * 60 * 1000;
-
-      if (riderApproved && authLocsKey) {
-        const locs = authLocsKey.split(',').filter(Boolean).slice(0, 10);
-        const merged = new Map<string, Order>();
-        await Promise.all(
-          locs.map(async (locId) => {
-            try {
-              const q = query(
-                collection(db, 'orders'),
-                where('locationId', '==', locId),
-                where('status', 'in', ['Pending', 'Confirmed']),
-                limit(30)
-              );
-              const snap = await getDocsFromServer(q);
-              for (const d of snap.docs) {
-                const o = d.data() as Order;
-                if (
-                  !o.riderId &&
-                  !(o.ignoredByRiderIds || []).includes(user.uid) &&
-                  (!o.expiresAtMs || o.expiresAtMs + CLOCK_SKEW_GRACE_MS > now)
-                ) {
-                  merged.set(o.orderId, o);
-                }
-              }
-            } catch (err) {
-              const code = (err as { code?: string })?.code || '';
-              nextError =
-                lang === 'bn'
-                  ? `নতুন অর্ডার লোড করা যায়নি (${code || 'error'})।`
-                  : `Could not load incoming orders (${code || 'error'}).`;
-            }
-          })
-        );
-        const availList = Array.from(merged.values());
-        availList.sort((a, b) => b.orderId.localeCompare(a.orderId));
-        setAvailableOrders(availList);
-      }
-
-      try {
-        const myQ = query(collection(db, 'orders'), where('riderId', '==', user.uid), limit(80));
-        const mySnap = await getDocsFromServer(myQ);
-        const myList = mySnap.docs.map((d) => d.data() as Order);
-        myList.sort((a, b) => b.orderId.localeCompare(a.orderId));
-        setMyOrders(myList);
-      } catch (err) {
-        const code = (err as { code?: string })?.code || '';
-        nextError =
-          nextError ||
-          (lang === 'bn'
-            ? `চলমান অর্ডার লোড করা যায়নি (${code || 'error'})।`
-            : `Could not load assigned orders (${code || 'error'}).`);
-      }
-
-      setOrdersSyncError(nextError);
-      if (!nextError) {
-        notify(
-          lang === 'bn' ? 'অর্ডারের তালিকা রিফ্রেশ হয়েছে।' : 'Order list refreshed.',
-          'success'
-        );
-      }
-    } finally {
-      setRefreshingOrders(false);
-    }
+    window.location.reload();
   };
 
-  // Cached one-time rider reviews fetch (15 min TTL) to avoid continuous listener reads
+  // Cached one-time rider reviews fetch (30 min TTL) to avoid continuous listener reads
   useEffect(() => {
     if (!authReady || !user || !isRiderRole) {
       setRiderReviews([]);
@@ -611,26 +501,28 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     }
     const riderTargetId = rider?.riderId || user.uid;
     const cacheKey = `superfast_rider_reviews_${riderTargetId}`;
+    const TTL_MS = 24 * 60 * 60 * 1000;
     try {
       const raw = localStorage.getItem(cacheKey);
       if (raw) {
         const parsed = JSON.parse(raw) as { ts: number; items: RiderReview[] };
         if (Array.isArray(parsed.items)) {
           setRiderReviews(parsed.items);
+          if (Date.now() - Number(parsed.ts || 0) < TTL_MS) return;
         }
       }
     } catch {
       // Ignore cache error
     }
+    let active = true;
     const q = query(
       collection(db, 'riderReviews'),
       where('riderId', '==', riderTargetId),
-      limit(40)
+      limit(12)
     );
-    // Live listener so customer ratings appear immediately on the rider's dashboard
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
+    void getDocs(q)
+      .then((snap) => {
+        if (!active) return;
         const list = snap.docs.map((d) => d.data() as RiderReview);
         list.sort((a, b) => b.reviewId.localeCompare(a.reviewId));
         setRiderReviews(list);
@@ -639,11 +531,10 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         } catch {
           // Ignore quota error
         }
-      },
-      (err) => console.warn('Rider reviews listener:', err instanceof Error ? err.message : err)
-    );
+      })
+      .catch((err) => console.warn('Rider reviews fetch:', err instanceof Error ? err.message : err));
     return () => {
-      unsub();
+      active = false;
     };
   }, [authReady, user, isRiderRole, rider?.riderId]);
 
@@ -685,8 +576,6 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       }
 
       const ACTIVE_PHOTO_STATUSES = [
-        'Pending',
-        'Confirmed',
         'Accepted',
         'Shopping / Preparing',
         'Picked Up',
@@ -694,8 +583,8 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         'Return Requested',
         'Return Approved',
       ];
+      // Only fetch missing product photos for active/opened orders (never blast dozens of reads for incoming/history lists)
       const allOrders = [
-        ...availableOrders,
         ...myOrders.filter((o) => ACTIVE_PHOTO_STATUSES.includes(o.status)),
         ...(previewOrder ? [previewOrder] : []),
         ...(doorstepReturnOrder ? [doorstepReturnOrder] : []),
@@ -840,8 +729,12 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         const cached = await idbGet<{
           contacts?: Record<string, OrderPrivateContact>;
           photos?: Record<string, OrderDeliveryPhotos>;
+          emptyPhotoIds?: string[];
         }>(IDB_PRIVATE_KEY);
         if (!active) return;
+        if (Array.isArray(cached?.emptyPhotoIds)) {
+          cached!.emptyPhotoIds.forEach((id) => checkedEmptyPhotoIdsRef.current.add(id));
+        }
         if (cached?.contacts) {
           privateContactsRef.current = { ...cached.contacts, ...privateContactsRef.current };
           setPrivateContacts((prev) => ({ ...cached.contacts, ...prev }));
@@ -854,6 +747,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
 
       const nextContacts: Record<string, OrderPrivateContact> = {};
       const nextPhotos: Record<string, OrderDeliveryPhotos> = {};
+      let markedEmpty = false;
       for (const orderId of targetIds) {
         if (!privateContactsRef.current[orderId]) {
           try {
@@ -865,14 +759,18 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
             // Revoked or unavailable
           }
         }
-        if (!deliveryPhotosRef.current[orderId]) {
+        if (!deliveryPhotosRef.current[orderId] && !checkedEmptyPhotoIdsRef.current.has(orderId)) {
           try {
             const pSnap = await getDoc(doc(db, 'orders', orderId, 'private', 'deliveryPhotos'));
             if (pSnap.exists()) {
               nextPhotos[orderId] = pSnap.data() as OrderDeliveryPhotos;
+            } else {
+              checkedEmptyPhotoIdsRef.current.add(orderId);
+              markedEmpty = true;
             }
           } catch {
-            // Revoked or unavailable
+            checkedEmptyPhotoIdsRef.current.add(orderId);
+            markedEmpty = true;
           }
         }
       }
@@ -887,10 +785,11 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         deliveryPhotosRef.current = mergedPhotos;
         setDeliveryPhotos(mergedPhotos);
       }
-      if (Object.keys(nextContacts).length > 0 || Object.keys(nextPhotos).length > 0) {
+      if (Object.keys(nextContacts).length > 0 || Object.keys(nextPhotos).length > 0 || markedEmpty) {
         await idbSet(IDB_PRIVATE_KEY, {
           contacts: mergedContacts,
           photos: mergedPhotos,
+          emptyPhotoIds: Array.from(checkedEmptyPhotoIdsRef.current).slice(-60),
         });
       }
     };
@@ -900,25 +799,35 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     };
   }, [authReady, user, activePrivateOrderIdsKey]);
 
+  const onTheWayOrderIdsKey = useMemo(
+    () =>
+      myOrders
+        .filter((o) => o.status === 'On The Way')
+        .map((o) => o.orderId)
+        .sort()
+        .join(','),
+    [myOrders]
+  );
+
   // Silently cache the OTP secret in memory (NEVER rendered in UI) for 'On The Way' orders
-  // so delivery verification works reliably even on flaky mobile connections at the customer's door.
+  // keyed by stable orderId string so unrelated updates never re-trigger OTP reads.
   useEffect(() => {
     if (!authReady || !user) {
       otpCacheRef.current = {};
       return;
     }
-    const onTheWay = myOrders.filter((o) => o.status === 'On The Way');
-    if (onTheWay.length === 0) return;
+    const ids = onTheWayOrderIdsKey.split(',').filter(Boolean);
+    if (ids.length === 0) return;
     let active = true;
-    for (const ord of onTheWay) {
-      if (otpCacheRef.current[ord.orderId]) continue;
-      void getDoc(doc(db, 'orders', ord.orderId, 'security', 'otp'))
+    for (const orderId of ids) {
+      if (otpCacheRef.current[orderId]) continue;
+      void getDoc(doc(db, 'orders', orderId, 'security', 'otp'))
         .then((snap) => {
           if (!active || !snap.exists()) return;
           const secret = snap.data() as OrderOtpSecret;
           const val = normalizeOtpDigits(String(secret.otp ?? ''));
           if (val.length === 4) {
-            otpCacheRef.current[ord.orderId] = val;
+            otpCacheRef.current[orderId] = val;
           }
         })
         .catch(() => {
@@ -928,7 +837,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     return () => {
       active = false;
     };
-  }, [authReady, user, myOrders]);
+  }, [authReady, user, onTheWayOrderIdsKey]);
 
   const feeSettlement = useMemo(() => {
     const delivered = myOrders
@@ -1063,10 +972,8 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       );
       return;
     }
-    const maxCount = feeSettlement.pendingDeliveredCount;
-    const rawCount = feeDeliveriesInput.trim() === '' ? maxCount : Math.floor(Number(feeDeliveriesInput) || 0);
-    const cleanCount = Math.max(1, Math.min(maxCount, rawCount));
-    const slice = feeSettlement.pendingDeliveredOrders.slice(0, cleanCount);
+    const slice = feeSettlement.pendingDeliveredOrders;
+    const cleanCount = slice.length;
     const platformFee = slice.reduce((s, o) => s + feeSettlement.getOrderPlatformFee(o), 0);
     const riderIncome = slice.reduce((s, o) => s + feeSettlement.getOrderRiderIncome(o), 0);
     const cleanNote = feeProofNote.trim().slice(0, 300);
@@ -1102,14 +1009,13 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       setRider((prev) =>
         prev ? { ...prev, pendingFeeSubmission: submission } : prev
       );
-      setFeeDeliveriesInput('');
       setFeeProofNote('');
       setFeeProofImage('');
       setNowTickMs(nowMs);
       notify(
         lang === 'bn'
-          ? 'পেমেন্ট প্রুফ সাবমিট হয়েছে! স্ট্যাটাস এখন অনগোয়িং। ৩০ মিনিটের মধ্যে অ্যাডমিন রিভিউ করবেন।'
-          : 'Payment proof submitted! Status is now Ongoing for admin review within 30 minutes.',
+          ? 'উইথড্র রিকুয়েস্ট সাবমিট হয়েছে! স্ট্যাটাস এখন অনগোয়িং। ৩০ মিনিটের মধ্যে অ্যাডমিন রিভিউ করে এপ্রুভ করবেন।'
+          : 'Withdraw request submitted! Status is now Ongoing for admin review within 30 minutes.',
         'success'
       );
     } catch (err) {
@@ -1815,19 +1721,15 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     { id: 'all', label: lang === 'bn' ? 'সব' : 'All' },
   ];
 
-  const calcDeliveriesCount =
-    feeDeliveriesInput.trim() === ''
-      ? feeSettlement.pendingDeliveredCount
-      : Math.max(
-          1,
-          Math.min(
-            Math.max(1, feeSettlement.pendingDeliveredCount),
-            Math.floor(Number(feeDeliveriesInput) || 1)
-          )
-        );
-  const calcSlice = feeSettlement.pendingDeliveredOrders.slice(0, calcDeliveriesCount);
+  const calcDeliveriesCount = feeSettlement.pendingDeliveredCount;
+  const calcSlice = feeSettlement.pendingDeliveredOrders;
   const calcFeeToSend = calcSlice.reduce((s, o) => s + feeSettlement.getOrderPlatformFee(o), 0);
   const calcIncomeToUnlock = calcSlice.reduce((s, o) => s + feeSettlement.getOrderRiderIncome(o), 0);
+
+  const dashActiveCount = myOrders.filter((o) =>
+    ['Accepted', 'Shopping / Preparing', 'Picked Up', 'On The Way'].includes(o.status)
+  ).length;
+  const dashCancelledCount = myOrders.filter((o) => o.status === 'Cancelled').length;
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-6">
@@ -1845,14 +1747,14 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
-          {riderTab !== 'requests' && (
+          {riderTab !== 'dashboard' && (
             <button
               type="button"
-              onClick={() => setRiderTab('requests')}
+              onClick={() => setRiderTab('dashboard')}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              {lang === 'bn' ? 'হোম' : 'Home'}
+              {lang === 'bn' ? 'ড্যাশবোর্ড' : 'Dashboard'}
             </button>
           )}
           {rider.approvalStatus === 'approved' && (
@@ -1880,33 +1782,308 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         </div>
       )}
 
-      {/* Quiet status link on Home when rider has ongoing payment or pending deliveries */}
-      {riderTab === 'requests' && (feeSettlement.isOngoingSub || feeSettlement.pendingDeliveredCount > 0) && (
-        <button
-          type="button"
-          onClick={() => setRiderTab('earnings')}
-          className={`w-full text-left flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-xl border transition-colors cursor-pointer ${
-            feeSettlement.isOngoingSub
-              ? subOverdue
-                ? 'border-amber-300 bg-amber-50 text-amber-950'
-                : 'border-sky-200 bg-sky-50 text-sky-950'
-              : 'border-slate-200 bg-slate-50 text-slate-900 hover:bg-slate-100'
-          }`}
-        >
-          <span className="text-xs sm:text-sm font-medium flex items-center gap-2">
-            <Wallet className="w-4 h-4 shrink-0" />
-            {feeSettlement.isOngoingSub
-              ? lang === 'bn'
-                ? `পেমেন্ট রিভিউ চলছে (অনগোয়িং) · ${subElapsedMin} মিনিট হয়েছে${subOverdue ? ' — WhatsApp করুন' : ''}`
-                : `Payment review ongoing · ${subElapsedMin} min elapsed`
-              : lang === 'bn'
-                ? `পেন্ডিং ডেলিভারি: ${feeSettlement.pendingDeliveredCount}টি · ফি পাঠাতে ক্লিক করুন`
-                : `Pending deliveries: ${feeSettlement.pendingDeliveredCount} — submit fee proof`}
-          </span>
-          <span className="text-xs font-semibold underline shrink-0">
-            {lang === 'bn' ? 'ইনকাম ও পেমেন্ট' : 'Open Income'}
-          </span>
-        </button>
+      {/* RIDER DASHBOARD (DEFAULT LANDING VIEW) */}
+      {riderTab === 'dashboard' && (
+        <section className="space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-xl font-bold text-slate-900 flex items-center gap-2">
+                <LayoutDashboard className="w-5 h-5 text-red-700" />
+                {lang === 'bn' ? 'রাইডার ড্যাশবোর্ড' : 'Rider Dashboard'}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {lang === 'bn'
+                  ? 'দিন, সপ্তাহ, মাস বা বছর অনুযায়ী আপনার ইনকাম ও অর্ডার পরিসংখ্যান দেখুন।'
+                  : 'Track your deliveries, ratings, and filtered income statistics.'}
+              </p>
+            </div>
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start overflow-x-auto max-w-full">
+              {periodTabs.map((pt) => (
+                <button
+                  key={pt.id}
+                  type="button"
+                  onClick={() => setIncomePeriod(pt.id)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    incomePeriod === pt.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {pt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div className="border border-emerald-200 bg-emerald-50/40 rounded-xl p-4">
+              <p className="text-xs text-emerald-900 font-medium">
+                {lang === 'bn' ? 'অনুমোদিত ইনকাম (পেইড)' : 'Approved Income (Paid)'}
+              </p>
+              <p className="text-2xl font-bold font-mono text-emerald-800 tabular-nums mt-1">
+                {formatBDT(filteredApprovals.totalIncome)}
+              </p>
+              <p className="text-[11px] text-emerald-700 mt-1 tabular-nums">
+                {lang === 'bn'
+                  ? `${filteredApprovals.totalDeliveries}টি ডেলিভারি · ৳২০/অর্ডার`
+                  : `${filteredApprovals.totalDeliveries} deliveries · ৳20/order`}
+              </p>
+            </div>
+            <div className="border border-slate-200 bg-white rounded-xl p-4">
+              <p className="text-xs text-slate-500">
+                {lang === 'bn' ? 'পেন্ডিং ইনকাম' : 'Pending Income'}
+              </p>
+              <p className="text-2xl font-bold font-mono text-amber-700 tabular-nums mt-1">
+                {formatBDT(feeSettlement.pendingDeliveredEarnings)}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                {lang === 'bn'
+                  ? `${feeSettlement.pendingDeliveredCount}টি অর্ডার · ফি ${formatBDT(feeSettlement.pendingPlatformFee)}`
+                  : `${feeSettlement.pendingDeliveredCount} orders · fee ${formatBDT(feeSettlement.pendingPlatformFee)}`}
+              </p>
+            </div>
+            <div className="border border-slate-200 bg-white rounded-xl p-4">
+              <p className="text-xs text-slate-500">
+                {lang === 'bn' ? 'মোট সম্পন্ন অর্ডার' : 'Completed Orders'}
+              </p>
+              <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums mt-1">
+                {feeSettlement.completedCount}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                {lang === 'bn'
+                  ? `চলমান: ${dashActiveCount} · বাতিল: ${dashCancelledCount}`
+                  : `Active: ${dashActiveCount} · Cancelled: ${dashCancelledCount}`}
+              </p>
+            </div>
+            <div className="border border-slate-200 bg-white rounded-xl p-4">
+              <p className="text-xs text-slate-500">
+                {lang === 'bn' ? 'গড় রেটিং' : 'Average Rating'}
+              </p>
+              <p className="text-2xl font-bold font-mono text-amber-600 tabular-nums mt-1 flex items-center gap-1.5">
+                <Star className="w-5 h-5 fill-amber-400 text-amber-400" />
+                {ratingStats.count > 0 ? ratingStats.avg.toFixed(1) : '0.0'}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                {lang === 'bn'
+                  ? `মোট ${ratingStats.count}টি রিভিউ`
+                  : `${ratingStats.count} review(s)`}
+              </p>
+            </div>
+          </div>
+
+          {(feeSettlement.isOngoingSub || feeSettlement.pendingDeliveredCount > 0) && (
+            <button
+              type="button"
+              onClick={() => setRiderTab('earnings')}
+              className={`w-full text-left flex flex-wrap items-center justify-between gap-2 px-4 py-3.5 rounded-xl border transition-colors cursor-pointer ${
+                feeSettlement.isOngoingSub
+                  ? subOverdue
+                    ? 'border-amber-300 bg-amber-50 text-amber-950'
+                    : 'border-sky-200 bg-sky-50 text-sky-950'
+                  : 'border-emerald-200 bg-emerald-50/60 text-emerald-950 hover:bg-emerald-50'
+              }`}
+            >
+              <span className="text-xs sm:text-sm font-medium flex items-center gap-2">
+                <Wallet className="w-4 h-4 shrink-0" />
+                {feeSettlement.isOngoingSub
+                  ? lang === 'bn'
+                    ? `উইথড্র রিকুয়েস্ট অনগোয়িং · ${subElapsedMin} মিনিট হয়েছে${subOverdue ? ' — WhatsApp করুন' : ''}`
+                    : `Withdraw request ongoing · ${subElapsedMin} min elapsed`
+                  : lang === 'bn'
+                    ? `পেন্ডিং ডেলিভারি: ${feeSettlement.pendingDeliveredCount}টি · প্ল্যাটফর্ম ফি ${formatBDT(feeSettlement.pendingPlatformFee)} দিয়ে উইথড্র রিকুয়েস্ট পাঠান`
+                    : `${feeSettlement.pendingDeliveredCount} pending deliveries — submit withdraw request`}
+              </span>
+              <span className="text-xs font-semibold underline shrink-0">
+                {lang === 'bn' ? 'উইথড্র রিকুয়েস্ট →' : 'Withdraw Request →'}
+              </span>
+            </button>
+          )}
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <button
+              type="button"
+              onClick={() => setRiderTab('requests')}
+              className="border border-slate-200 bg-white rounded-xl p-4 text-left hover:border-red-300 hover:bg-red-50/30 transition-colors cursor-pointer"
+            >
+              <Bike className="w-5 h-5 text-red-700 mb-2" />
+              <p className="text-sm font-semibold text-slate-900">
+                {lang === 'bn' ? 'নতুন অর্ডার' : 'New Orders'}
+              </p>
+              <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                {lang === 'bn' ? `${availableOrders.length}টি রিকোয়েস্ট` : `${availableOrders.length} requests`}
+              </p>
+            </button>
+            <button
+              type="button"
+              onClick={() => setRiderTab('active')}
+              className="border border-slate-200 bg-white rounded-xl p-4 text-left hover:border-emerald-300 hover:bg-emerald-50/30 transition-colors cursor-pointer"
+            >
+              <PackageCheck className="w-5 h-5 text-emerald-700 mb-2" />
+              <p className="text-sm font-semibold text-slate-900">
+                {lang === 'bn' ? 'চলমান ডেলিভারি' : 'Active Deliveries'}
+              </p>
+              <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                {lang === 'bn' ? `${dashActiveCount}টি চলমান` : `${dashActiveCount} active`}
+              </p>
+            </button>
+            <button
+              type="button"
+              onClick={() => setRiderTab('earnings')}
+              className="border border-slate-200 bg-white rounded-xl p-4 text-left hover:border-sky-300 hover:bg-sky-50/30 transition-colors cursor-pointer"
+            >
+              <Wallet className="w-5 h-5 text-sky-700 mb-2" />
+              <p className="text-sm font-semibold text-slate-900">
+                {lang === 'bn' ? 'উইথড্র রিকুয়েস্ট' : 'Withdraw Request'}
+              </p>
+              <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                {lang === 'bn' ? `মোট পেইড: ${formatBDT(feeSettlement.paidEarnings)}` : `Paid: ${formatBDT(feeSettlement.paidEarnings)}`}
+              </p>
+            </button>
+            <button
+              type="button"
+              onClick={() => setRiderTab('history')}
+              className="border border-slate-200 bg-white rounded-xl p-4 text-left hover:border-slate-400 hover:bg-slate-50 transition-colors cursor-pointer"
+            >
+              <Package className="w-5 h-5 text-slate-700 mb-2" />
+              <p className="text-sm font-semibold text-slate-900">
+                {lang === 'bn' ? 'অর্ডার হিস্টোরি' : 'Order History'}
+              </p>
+              <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                {lang === 'bn' ? `মোট ${myOrders.length}টি অর্ডার` : `${myOrders.length} total`}
+              </p>
+            </button>
+          </div>
+
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-900">
+                {lang === 'bn'
+                  ? 'সাম্প্রতিক অনুমোদিত ইনকাম (পেইড)'
+                  : 'Recent Approved Income (Paid)'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setRiderTab('earnings')}
+                className="text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
+              >
+                {lang === 'bn' ? 'সব দেখুন →' : 'View all →'}
+              </button>
+            </div>
+            {filteredApprovals.rows.length === 0 ? (
+              <div className="border border-slate-200 rounded-xl p-6 text-center text-xs text-slate-500 bg-white">
+                {lang === 'bn'
+                  ? 'নির্বাচিত সময়ে কোনো অনুমোদিত ইনকাম রেকর্ড নেই।'
+                  : 'No approved income records for this period.'}
+              </div>
+            ) : (
+              <div className="border border-slate-200 rounded-xl bg-white divide-y divide-slate-200">
+                {filteredApprovals.rows.slice(0, 5).map((ap) => {
+                  const inc =
+                    Number(ap.riderIncome) > 0
+                      ? Number(ap.riderIncome)
+                      : Math.max(0, Number(ap.deliveries) || 0) * 20;
+                  return (
+                    <div key={ap.approvalId} className="px-4 py-3 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-xs sm:text-sm font-semibold text-slate-900 tabular-nums">
+                          {ap.deliveries} {lang === 'bn' ? 'ডেলিভারি' : 'deliveries'} ·{' '}
+                          <span className="text-emerald-700">{lang === 'bn' ? 'পেইড' : 'Paid'}</span>
+                        </p>
+                        <p className="text-[11px] text-slate-500 tabular-nums">
+                          {formatDateTime(ap.approvedAtMs, lang)}
+                        </p>
+                      </div>
+                      <p className="font-mono font-bold text-sm text-emerald-700 tabular-nums shrink-0">
+                        +{formatBDT(inc)}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* RIDER ACCOUNT VIEW */}
+      {riderTab === 'account' && (
+        <section className="space-y-5">
+          <div>
+            <h2 className="font-display text-xl font-bold text-slate-900 flex items-center gap-2">
+              <User className="w-5 h-5 text-red-700" />
+              {lang === 'bn' ? 'রাইডার অ্যাকাউন্ট' : 'Rider Account'}
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {lang === 'bn'
+                ? 'আপনার ব্যক্তিগত তথ্য, অনুমোদিত এলাকা এবং রেটিং সারসংক্ষেপ।'
+                : 'Your profile details, assigned area, and rating summary.'}
+            </p>
+          </div>
+
+          <div className="border border-slate-200 rounded-xl bg-white p-5 sm:p-6 space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+              <div>
+                <p className="text-xs text-slate-500">{lang === 'bn' ? 'পুরো নাম' : 'Full Name'}</p>
+                <p className="font-semibold text-slate-900 mt-0.5">{rider.fullName}</p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-500">{lang === 'bn' ? 'মোবাইল নম্বর' : 'Phone'}</p>
+                <p className="font-mono font-semibold text-slate-900 mt-0.5">{rider.phone}</p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-500">{lang === 'bn' ? 'ইমেইল' : 'Email'}</p>
+                <p className="font-medium text-slate-900 mt-0.5 break-all">{rider.email}</p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-500">{lang === 'bn' ? 'যানবাহন' : 'Vehicle'}</p>
+                <p className="font-semibold text-slate-900 mt-0.5 capitalize">{rider.vehicleType}</p>
+              </div>
+              <div className="sm:col-span-2">
+                <p className="text-xs text-slate-500">{lang === 'bn' ? 'নির্ধারিত এলাকা' : 'Assigned Location(s)'}</p>
+                <p className="font-medium text-slate-900 mt-0.5">
+                  {authorizedLocationIds.map(resolveLocName).join(', ') || '—'}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-500">{lang === 'bn' ? 'অ্যাকাউন্ট স্ট্যাটাস' : 'Status'}</p>
+                <p className="font-semibold text-emerald-700 mt-0.5">
+                  {rider.approvalStatus === 'approved'
+                    ? lang === 'bn' ? 'অনুমোদিত (Active)' : 'Approved (Active)'
+                    : rider.approvalStatus}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-500">{lang === 'bn' ? 'কাস্টমার রেটিং' : 'Customer Rating'}</p>
+                <p className="font-mono font-bold text-amber-600 mt-0.5 flex items-center gap-1">
+                  <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
+                  {ratingStats.count > 0 ? ratingStats.avg.toFixed(1) : '0.0'} / 5 ({ratingStats.count})
+                </p>
+              </div>
+            </div>
+
+            <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setRiderTab('reviews')}
+                className="px-4 py-2 text-xs font-semibold border border-slate-300 bg-white text-slate-800 rounded-lg hover:bg-slate-50 cursor-pointer inline-flex items-center gap-1.5"
+              >
+                <Star className="w-3.5 h-3.5 text-amber-500" />
+                {lang === 'bn' ? 'রেটিং ও রিভিউ দেখুন' : 'View Ratings & Reviews'}
+              </button>
+              {riderWhatsAppHref && (
+                <a
+                  href={riderWhatsAppHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-4 py-2 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 inline-flex items-center gap-1.5"
+                >
+                  <HelpCircle className="w-3.5 h-3.5" />
+                  {lang === 'bn' ? 'হেল্প অ্যান্ড সাপোর্ট (WhatsApp)' : 'Help & Support (WhatsApp)'}
+                </a>
+              )}
+            </div>
+          </div>
+        </section>
       )}
 
       {/* DEDICATED INCOME & PAYMENT VIEW */}
@@ -1915,12 +2092,12 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="font-display text-xl font-bold text-slate-900">
-                {lang === 'bn' ? 'ইনকাম ও পেমেন্ট' : 'Income & Payment'}
+                {lang === 'bn' ? 'উইথড্র রিকুয়েস্ট' : 'Withdraw Request'}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 {lang === 'bn'
-                  ? 'প্রতি ডেলিভারিতে কাস্টমার থেকে ৳২৫ আনলে প্ল্যাটফর্ম ফি ৳৫ ও আপনার ইনকাম ৳২০ (অ্যাডমিন এপ্রুভ হলে পেইড হবে)।'
-                  : 'Collect ৳25 per order (৳5 platform fee + ৳20 rider income unlocked on approval).'}
+                  ? 'সব পেন্ডিং অর্ডারের প্ল্যাটফর্ম ফি (৳৫/অর্ডার) অ্যাডমিনকে পাঠিয়ে প্রুফ সাবমিট করুন। অ্যাডমিন পুরোটাই এপ্রুভ করলে আপনার ইনকাম (৳২০/অর্ডার) পেইড হবে।'
+                  : 'Submit payment proof for all pending orders (৳5 platform fee/order). Once admin approves, your income (৳20/order) becomes Paid.'}
               </p>
             </div>
             <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start overflow-x-auto max-w-full">
@@ -2128,35 +2305,28 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    {lang === 'bn'
-                      ? `কয়টি অর্ডারের টাকা পাঠিয়েছেন (সর্বোচ্চ ${feeSettlement.pendingDeliveredCount})`
-                      : `Deliveries settled (max ${feeSettlement.pendingDeliveredCount})`}
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={feeSettlement.pendingDeliveredCount}
-                    value={feeDeliveriesInput !== '' ? feeDeliveriesInput : String(feeSettlement.pendingDeliveredCount)}
-                    onChange={(e) => setFeeDeliveriesInput(e.target.value)}
-                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
-                  />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-stretch">
+                <div className="bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5">
+                  <p className="text-[11px] text-slate-500">
+                    {lang === 'bn' ? 'মোট পেন্ডিং অর্ডার (সবগুলো)' : 'All Pending Orders'}
+                  </p>
+                  <p className="text-base font-bold font-mono text-slate-900 tabular-nums mt-0.5">
+                    {calcDeliveriesCount} {lang === 'bn' ? 'টি অর্ডার' : 'orders'}
+                  </p>
                 </div>
-                <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                <div className="bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5">
                   <p className="text-[11px] text-slate-500">
                     {lang === 'bn' ? 'প্ল্যাটফর্ম ফি (৳5 × অর্ডার)' : 'Platform fee to send'}
                   </p>
-                  <p className="text-base font-bold font-mono text-slate-900 tabular-nums">
+                  <p className="text-base font-bold font-mono text-slate-900 tabular-nums mt-0.5">
                     {formatBDT(calcFeeToSend)}
                   </p>
                 </div>
-                <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-3.5 py-2.5">
                   <p className="text-[11px] text-emerald-800">
                     {lang === 'bn' ? 'এপ্রুভ হলে ইনকাম (৳20 × অর্ডার)' : 'Income unlocked on approval'}
                   </p>
-                  <p className="text-base font-bold font-mono text-emerald-800 tabular-nums">
+                  <p className="text-base font-bold font-mono text-emerald-800 tabular-nums mt-0.5">
                     {formatBDT(calcIncomeToUnlock)}
                   </p>
                 </div>
@@ -2290,8 +2460,8 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         </section>
       )}
 
-      {/* DEDICATED APPROVAL & INCOME HISTORY VIEW */}
-      {riderTab === 'payoutHistory' && (
+      {/* APPROVAL & INCOME HISTORY (VISIBLE ON BOTH WITHDRAW & PAYOUT HISTORY TABS) */}
+      {(riderTab === 'payoutHistory' || riderTab === 'earnings') && (
         <section className="space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>

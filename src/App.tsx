@@ -17,6 +17,7 @@ import {
   ExternalLink,
   HelpCircle,
   History,
+  LayoutDashboard,
   LogOut,
   Menu,
   Package,
@@ -58,7 +59,7 @@ import {
   fetchRiderBundle,
 } from './lib/catalogVersion';
 import { getLocationLabel, resolveLocationChain } from './lib/locations';
-import { DEFAULT_PLATFORM_SETTINGS } from './lib/pricing';
+import { DEFAULT_PLATFORM_SETTINGS, normalizeDeliverySettings } from './lib/pricing';
 import { getProductVariants, resolveProductForVariant } from './lib/units';
 import { AuthProvider, PortalAuthScope, usePortalAuth } from './context/AuthContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -100,9 +101,10 @@ const STORAGE_HERO_SLIDES_KEY = 'superfast_hero_slides_v1';
 const STORAGE_BRANDING_KEY = 'superfast_portal_branding_v1';
 const STORAGE_CATALOG_TS_KEY = 'superfast_catalog_fetched_at_v1';
 const CATALOG_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7-day permanent fallback cache for returning devices
-const CATALOG_VERSION_CHECK_INTERVAL_MS = 60 * 1000; // Re-check tiny 1-read version marker after 1 min so new products show up quickly
+const CATALOG_VERSION_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000; // Re-check tiny 1-read version marker at most once per 24 hours so reloads/updates cost 0 catalog reads
 const IDB_FULL_CATALOG_KEY = 'catalog_full_v2';
 const IDB_RIDER_META_KEY = 'catalog_rider_meta_v1';
+const IDB_ADMIN_META_KEY = 'admin_meta_v1';
 const IDB_MEDIA_CACHE_KEY = 'catalog_media_v1';
 const MAX_ITEMS_CACHE_BYTES = 1_800_000;
 
@@ -323,7 +325,7 @@ function SuperFastShell() {
     () => cachedMeta?.publicRiders ?? []
   );
   const [settings, setSettings] = useState<PlatformSettings>(
-    () => cachedMeta?.settings ?? DEFAULT_PLATFORM_SETTINGS
+    () => normalizeDeliverySettings(cachedMeta?.settings ?? DEFAULT_PLATFORM_SETTINGS)
   );
 
   const [selectedLocation, setSelectedLocation] = useState<SelectedLocationChain | null>(null);
@@ -345,24 +347,26 @@ function SuperFastShell() {
   const [customerMenuOpen, setCustomerMenuOpen] = useState(false);
   const [riderMenuOpen, setRiderMenuOpen] = useState(false);
   const [riderTab, setRiderTabState] = useState<RiderPortalTab>(() => {
-    if (typeof window === 'undefined') return 'requests';
+    if (typeof window === 'undefined') return 'dashboard';
     const p = new URLSearchParams(window.location.search).get('tab');
     if (
+      p === 'dashboard' ||
       p === 'active' ||
       p === 'history' ||
       p === 'earnings' ||
       p === 'payoutHistory' ||
+      p === 'account' ||
       p === 'reviews' ||
       p === 'requests'
     ) {
       return p;
     }
-    return 'requests';
+    return 'dashboard';
   });
   const setRiderTab = useCallback((tab: RiderPortalTab) => {
     setRiderTabState(tab);
     if (typeof window !== 'undefined' && getPortalFromPath(window.location.pathname) === 'rider') {
-      const nextUrl = tab === 'requests' ? '/rider' : `/rider?tab=${tab}`;
+      const nextUrl = tab === 'dashboard' ? '/rider' : `/rider?tab=${tab}`;
       if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
         window.history.pushState({ portal: 'rider', tab }, '', nextUrl);
       }
@@ -393,12 +397,13 @@ function SuperFastShell() {
         ]);
         if (isCancelled()) return;
         const nextSettings = settingsSnap && settingsSnap.exists()
-          ? (settingsSnap.data() as PlatformSettings)
+          ? normalizeDeliverySettings(settingsSnap.data() as PlatformSettings)
           : undefined;
         if (nextSettings) setSettings(nextSettings);
+        let nextBranding: PortalBranding | undefined;
         if (brandingSnap && brandingSnap.exists()) {
           const data = brandingSnap.data() as Partial<PortalBranding>;
-          const nextBranding: PortalBranding = {
+          nextBranding = {
             brandingId: 'global',
             customerLogoUrl: data.customerLogoUrl || '',
             riderLogoUrl: data.riderLogoUrl || '',
@@ -408,6 +413,11 @@ function SuperFastShell() {
           setPortalBranding(nextBranding);
           writeCachedBranding(nextBranding);
         }
+        await idbSet(IDB_ADMIN_META_KEY, {
+          ts: Date.now(),
+          settings: nextSettings,
+          branding: nextBranding,
+        });
       } finally {
         if (!isCancelled()) setLocationsLoading(false);
       }
@@ -420,8 +430,11 @@ function SuperFastShell() {
         const riderBundle = await fetchRiderBundle(db);
         if (isCancelled()) return;
         if (riderBundle) {
+          const safeRiderSettings = riderBundle.settings
+            ? normalizeDeliverySettings(riderBundle.settings)
+            : undefined;
           setLocations(riderBundle.locations);
-          if (riderBundle.settings) setSettings(riderBundle.settings);
+          if (safeRiderSettings) setSettings(safeRiderSettings);
           if (riderBundle.branding) {
             setPortalBranding(riderBundle.branding);
             writeCachedBranding(riderBundle.branding);
@@ -432,7 +445,7 @@ function SuperFastShell() {
             checkedAt: nowTs,
             catalogVersion: riderBundle.version,
             locations: riderBundle.locations,
-            settings: riderBundle.settings,
+            settings: safeRiderSettings,
             branding: riderBundle.branding,
           });
           return;
@@ -448,7 +461,7 @@ function SuperFastShell() {
         if (isCancelled()) return;
         const nextLocations = locSnap.docs.map((d) => d.data() as LocationNode);
         const nextSettings = settingsSnap && settingsSnap.exists()
-          ? (settingsSnap.data() as PlatformSettings)
+          ? normalizeDeliverySettings(settingsSnap.data() as PlatformSettings)
           : undefined;
         let nextBranding: PortalBranding | undefined;
         setLocations(nextLocations);
@@ -513,10 +526,13 @@ function SuperFastShell() {
       }
       if (isCancelled()) return;
       const hydrated = applyMediaMapToCatalog(bundle, mediaMap);
+      const safeBundleSettings = bundle.settings
+        ? normalizeDeliverySettings(bundle.settings)
+        : undefined;
       setLocations(bundle.locations);
       setCategories(bundle.categories);
       setPublicRiders(bundle.publicRiders);
-      if (bundle.settings) setSettings(bundle.settings);
+      if (safeBundleSettings) setSettings(safeBundleSettings);
       if (hydrated.branding) {
         setPortalBranding(hydrated.branding);
         writeCachedBranding(hydrated.branding);
@@ -529,7 +545,7 @@ function SuperFastShell() {
         locations: bundle.locations,
         categories: bundle.categories,
         publicRiders: bundle.publicRiders,
-        settings: bundle.settings,
+        settings: safeBundleSettings,
       });
       const savedAt = Date.now();
       lastCatalogFetchRef.current = savedAt;
@@ -541,7 +557,7 @@ function SuperFastShell() {
         locations: bundle.locations,
         categories: bundle.categories,
         publicRiders: bundle.publicRiders,
-        settings: bundle.settings,
+        settings: safeBundleSettings,
         branding: hydrated.branding,
         shops: hydrated.shops,
         products: hydrated.products,
@@ -586,7 +602,7 @@ function SuperFastShell() {
         nextCategories = catSnap.docs.map((d) => d.data() as Category);
         nextRiders = riderSnap.docs.map((d) => d.data() as PublicRiderDispatch);
         nextSettings = settingsSnap.exists()
-          ? (settingsSnap.data() as PlatformSettings)
+          ? normalizeDeliverySettings(settingsSnap.data() as PlatformSettings)
           : undefined;
         setLocations(nextLocations);
         setCategories(nextCategories);
@@ -686,16 +702,25 @@ function SuperFastShell() {
       const now = Date.now();
 
       if (portal === 'admin') {
-        const cachedFull = await idbGet<{
+        const cachedAdmin = await idbGet<{
           ts: number;
           branding?: PortalBranding;
           settings?: PlatformSettings;
-        }>(IDB_FULL_CATALOG_KEY);
+        }>(IDB_ADMIN_META_KEY);
+        const cachedFull =
+          !cachedAdmin
+            ? await idbGet<{
+                ts: number;
+                branding?: PortalBranding;
+                settings?: PlatformSettings;
+              }>(IDB_FULL_CATALOG_KEY)
+            : null;
         if (!active) return;
-        if (cachedFull?.settings) setSettings(cachedFull.settings);
-        if (cachedFull?.branding) setPortalBranding(cachedFull.branding);
+        const hit = cachedAdmin || cachedFull;
+        if (hit?.settings) setSettings(normalizeDeliverySettings(hit.settings));
+        if (hit?.branding) setPortalBranding(hit.branding);
         setLocationsLoading(false);
-        if (cachedFull && now - Number(cachedFull.ts || 0) < CATALOG_CACHE_TTL_MS) {
+        if (hit && now - Number(hit.ts || 0) < CATALOG_VERSION_CHECK_INTERVAL_MS) {
           return;
         }
         void loadCatalog(() => !active, 'admin');
@@ -729,7 +754,7 @@ function SuperFastShell() {
             setLocations(hit.locations);
             setLocationsLoading(false);
           }
-          if (hit.settings) setSettings(hit.settings);
+          if (hit.settings) setSettings(normalizeDeliverySettings(hit.settings));
           if (hit.branding) setPortalBranding(hit.branding);
           const lastCheck = Number(hit.checkedAt || hit.ts || 0);
           if (now - lastCheck < CATALOG_VERSION_CHECK_INTERVAL_MS) {
@@ -777,7 +802,7 @@ function SuperFastShell() {
         if (Array.isArray(idbFull.locations)) setLocations(idbFull.locations);
         if (Array.isArray(idbFull.categories)) setCategories(idbFull.categories);
         if (Array.isArray(idbFull.publicRiders)) setPublicRiders(idbFull.publicRiders);
-        if (idbFull.settings) setSettings(idbFull.settings);
+        if (idbFull.settings) setSettings(normalizeDeliverySettings(idbFull.settings));
         if (idbFull.branding) setPortalBranding(idbFull.branding);
         if (Array.isArray(idbFull.shops)) setShops(idbFull.shops);
         if (Array.isArray(idbFull.products)) setProducts(idbFull.products);
@@ -828,15 +853,23 @@ function SuperFastShell() {
       if (prev === 'admin' || isStale || shops.length === 0) {
         let active = true;
         const checkAndRefresh = async () => {
-          const cached = await idbGet<{ ts?: number; catalogVersion?: number | null }>(IDB_FULL_CATALOG_KEY);
+          const cached = await idbGet<{
+            ts?: number;
+            checkedAt?: number;
+            catalogVersion?: number | null;
+          }>(IDB_FULL_CATALOG_KEY);
           if (!active) return;
-          if (!cached || prev === 'admin') {
+          if (!cached) {
             void loadCatalog(() => !active, 'customer');
             return;
           }
+          // Even when coming back from Admin, spend at most 1 version-marker read instead of re-fetching everything
           const remoteVersion = await fetchRemoteCatalogVersion(db);
           if (!active) return;
-          if (remoteVersion !== null && cached.catalogVersion === remoteVersion) {
+          const unchanged =
+            (remoteVersion !== null && cached.catalogVersion === remoteVersion) ||
+            (remoteVersion === null && Date.now() - Number(cached.ts || 0) < CATALOG_VERSION_CHECK_INTERVAL_MS);
+          if (unchanged) {
             lastCatalogFetchRef.current = Date.now();
             return;
           }
@@ -1122,37 +1155,10 @@ function SuperFastShell() {
                 onClick={() => {
                   if (refreshingCatalog) return;
                   setRefreshingCatalog(true);
-                  void (async () => {
-                    try {
-                      const cached = await idbGet<{
-                        ts?: number;
-                        catalogVersion?: number | null;
-                      }>(IDB_FULL_CATALOG_KEY);
-                      const remoteVersion = await fetchRemoteCatalogVersion(db);
-                      if (
-                        cached &&
-                        remoteVersion !== null &&
-                        cached.catalogVersion === remoteVersion
-                      ) {
-                        lastCatalogFetchRef.current = Date.now();
-                        notify(
-                          lang === 'bn' ? 'সব তথ্য আপ-টু-ডেট আছে।' : 'Everything is up to date.',
-                          'info'
-                        );
-                        return;
-                      }
-                      await loadCatalog(() => false, 'customer', remoteVersion);
-                      notify(
-                        lang === 'bn' ? 'নতুন পণ্য ও তথ্য আপডেট হয়েছে।' : 'Catalog refreshed.',
-                        'success'
-                      );
-                    } finally {
-                      setRefreshingCatalog(false);
-                    }
-                  })();
+                  window.location.reload();
                 }}
-                title={lang === 'bn' ? 'রিফ্রেশ করুন' : 'Refresh'}
-                aria-label={lang === 'bn' ? 'রিফ্রেশ করুন' : 'Refresh'}
+                title={lang === 'bn' ? 'পুরো সাইট রিফ্রেশ করুন' : 'Refresh page'}
+                aria-label={lang === 'bn' ? 'পুরো সাইট রিফ্রেশ করুন' : 'Refresh page'}
                 className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200 transition-colors cursor-pointer shrink-0 disabled:opacity-60"
               >
                 <RefreshCw className={`w-4 h-4 ${refreshingCatalog ? 'animate-spin' : ''}`} />
@@ -1408,12 +1414,12 @@ function SuperFastShell() {
             <nav className="flex-1 overflow-y-auto p-3 space-y-1">
               {(
                 [
-                  { id: 'requests' as RiderPortalTab, icon: Bike, label: lang === 'bn' ? 'নতুন রিকোয়েস্ট (হোম)' : 'Requests (Home)' },
+                  { id: 'dashboard' as RiderPortalTab, icon: LayoutDashboard, label: lang === 'bn' ? 'ড্যাশবোর্ড' : 'Dashboard' },
+                  { id: 'requests' as RiderPortalTab, icon: Bike, label: lang === 'bn' ? 'নতুন অর্ডার রিকোয়েস্ট' : 'New Order Requests' },
                   { id: 'active' as RiderPortalTab, icon: ClipboardList, label: lang === 'bn' ? 'চলমান ডেলিভারি' : 'Active Deliveries' },
-                  { id: 'earnings' as RiderPortalTab, icon: Wallet, label: lang === 'bn' ? 'ইনকাম ও পেমেন্ট' : 'Income & Payment' },
-                  { id: 'payoutHistory' as RiderPortalTab, icon: History, label: lang === 'bn' ? 'ইনকাম ও অ্যাপ্রুভাল হিস্ট্রি' : 'Approval History' },
-                  { id: 'history' as RiderPortalTab, icon: Package, label: lang === 'bn' ? 'অর্ডার হিস্ট্রি' : 'Order History' },
-                  { id: 'reviews' as RiderPortalTab, icon: Star, label: lang === 'bn' ? 'রেটিং ও রিভিউ' : 'Ratings & Reviews' },
+                  { id: 'history' as RiderPortalTab, icon: Package, label: lang === 'bn' ? 'অর্ডার হিস্টোরি' : 'Order History' },
+                  { id: 'earnings' as RiderPortalTab, icon: Wallet, label: lang === 'bn' ? 'উইথড্র রিকুয়েস্ট' : 'Withdraw Request' },
+                  { id: 'account' as RiderPortalTab, icon: UserIcon, label: lang === 'bn' ? 'অ্যাকাউন্ট' : 'Account' },
                 ] as const
               ).map(({ id, icon: Icon, label }) => (
                 <button
@@ -1446,7 +1452,7 @@ function SuperFastShell() {
                 >
                   <span className="flex items-center gap-3">
                     <HelpCircle className="w-4 h-4 shrink-0 text-emerald-700" />
-                    {lang === 'bn' ? 'অ্যাডমিন সাপোর্ট (WhatsApp)' : 'Admin Support (WhatsApp)'}
+                    {lang === 'bn' ? 'হেল্প অ্যান্ড সাপোর্ট' : 'Help & Support'}
                   </span>
                   <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-70" />
                 </a>
@@ -1465,7 +1471,7 @@ function SuperFastShell() {
                   className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
                 >
                   <HelpCircle className="w-4 h-4 shrink-0 text-emerald-700" />
-                  {lang === 'bn' ? 'অ্যাডমিন সাপোর্ট (WhatsApp)' : 'Admin Support (WhatsApp)'}
+                  {lang === 'bn' ? 'হেল্প অ্যান্ড সাপোর্ট' : 'Help & Support'}
                 </button>
               )}
             </nav>

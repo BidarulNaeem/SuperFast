@@ -74,14 +74,20 @@ function getProfileCacheKey(portal: PortalView, uid: string): string {
   return `superfast_profile_cache_v1_${portal}_${uid}`;
 }
 
-function readCachedProfile(portal: PortalView, uid: string): UserProfile | null {
+const PROFILE_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+function readCachedProfileEntry(
+  portal: PortalView,
+  uid: string
+): { profile: UserProfile; cachedAt: number } | null {
   if (portal === 'admin') return null; // Never cache admin role locally; always verify from Firestore
   try {
     const raw = localStorage.getItem(getProfileCacheKey(portal, uid));
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<UserProfile>;
+    const parsed = JSON.parse(raw) as Partial<UserProfile> & { _cachedAt?: number };
     if (!parsed || parsed.uid !== uid || parsed.role !== portal) return null;
-    return parsed as UserProfile;
+    const cachedAt = typeof parsed._cachedAt === 'number' ? parsed._cachedAt : 0;
+    return { profile: parsed as UserProfile, cachedAt };
   } catch {
     return null;
   }
@@ -149,6 +155,7 @@ function writeCachedProfile(portal: PortalView, profile: UserProfile | null): vo
       address,
       landmark,
       ward,
+      _cachedAt: Date.now(),
     };
     localStorage.setItem(getProfileCacheKey(portal, uid), JSON.stringify(compact));
   } catch {
@@ -307,7 +314,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return;
         }
 
-        const cachedProfile = readCachedProfile(portal, firebaseUser.uid);
+        const cachedEntry = readCachedProfileEntry(portal, firebaseUser.uid);
+        const cachedProfile = cachedEntry?.profile ?? null;
         setStates((prev) => ({
           ...prev,
           [portal]: cachedProfile
@@ -321,6 +329,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             ...prev,
             [portal]: { ...prev[portal], authReady: true, user: firebaseUser },
           }));
+          return;
+        }
+
+        // Skip redundant users/{uid} reads during reloads/edits when customer/rider profile cache is < 6h fresh
+        if (
+          portal !== 'admin' &&
+          cachedEntry &&
+          cachedEntry.cachedAt > 0 &&
+          Date.now() - cachedEntry.cachedAt < PROFILE_CACHE_TTL_MS
+        ) {
           return;
         }
 
