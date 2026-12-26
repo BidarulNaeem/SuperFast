@@ -66,6 +66,7 @@ import { idbGet, idbSet } from '../../lib/catalogCache';
 import {
   calculateOrderPricingServer,
   calculateReturnPricingServer,
+  MULTI_SHOP_FEE_PER_SHOP,
   PricingBreakdown,
   ReturnPricingBreakdown,
 } from '../../lib/pricing';
@@ -153,6 +154,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const [customerPhone, setCustomerPhone] = useState(profile?.phone || '');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cod');
   const [pricingMap, setPricingMap] = useState<Record<string, PricingBreakdown>>({});
+  const [combinedPricing, setCombinedPricing] = useState<PricingBreakdown | null>(null);
   const [placingOrder, setPlacingOrder] = useState(false);
 
   const [orders, setOrders] = useState<Order[]>([]);
@@ -652,19 +654,24 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     const loadPricing = async () => {
       const next: Record<string, PricingBreakdown> = {};
       for (const group of cartByShop) {
-        next[group.shop.shopId] = await calculateOrderPricingServer(group.items, settings);
+        next[group.shop.shopId] = await calculateOrderPricingServer(group.items, settings, 1);
       }
-      if (active) setPricingMap(next);
+      const combined = await calculateOrderPricingServer(cart, settings, cartByShop.length);
+      if (active) {
+        setPricingMap(next);
+        setCombinedPricing(combined);
+      }
     };
     if (cartByShop.length > 0) {
       void loadPricing();
     } else {
       setPricingMap({});
+      setCombinedPricing(null);
     }
     return () => {
       active = false;
     };
-  }, [cartByShop, settings]);
+  }, [cart, cartByShop, settings]);
 
   // Live orders listener scoped to current customer
   useEffect(() => {
@@ -956,7 +963,16 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     );
   };
 
-  const totalFinalAmount = Object.values(pricingMap).reduce((sum, p) => sum + p.finalAmount, 0);
+  const multiShopCount = cartByShop.length;
+  const multiShopExtraTotal = multiShopCount > 1 ? multiShopCount * MULTI_SHOP_FEE_PER_SHOP : 0;
+  const combinedSubtotal =
+    combinedPricing?.subtotal ?? Object.values(pricingMap).reduce((sum, p) => sum + p.subtotal, 0);
+  const combinedBaseDelivery =
+    combinedPricing?.baseDeliveryCharge ?? combinedPricing?.deliveryCharge ?? 0;
+  const combinedTax = combinedPricing?.statutoryTax ?? 0;
+  const totalFinalAmount =
+    combinedPricing?.finalAmount ??
+    Math.round((combinedSubtotal + combinedBaseDelivery + multiShopExtraTotal + combinedTax) * 100) / 100;
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1002,7 +1018,13 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     setPlacingOrder(true);
     const parentCheckoutId = `chk-${Date.now()}`;
     try {
-      for (let i = 0; i < cartByShop.length; i++) {
+      const totalShopCount = cartByShop.length;
+      const checkoutCombined = await calculateOrderPricingServer(cart, settings, totalShopCount);
+      const baseDeliveryCharge = checkoutCombined.baseDeliveryCharge ?? (checkoutCombined.deliveryCharge - (totalShopCount > 1 ? totalShopCount * MULTI_SHOP_FEE_PER_SHOP : 0));
+      const extraPerShop = totalShopCount > 1 ? MULTI_SHOP_FEE_PER_SHOP : 0;
+      const baseRiderAllocation = checkoutCombined.riderAllocation - (totalShopCount > 1 ? totalShopCount * MULTI_SHOP_FEE_PER_SHOP : 0);
+
+      for (let i = 0; i < totalShopCount; i++) {
         const group = cartByShop[i];
         // Refresh shop doc directly from Firestore so stale cart snapshots never fail validation
         let liveShop: Shop = shops.find((s) => s.shopId === group.shop.shopId) ?? group.shop;
@@ -1077,7 +1099,27 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           // Non-blocking network glitch: Firestore rules authoritatively enforce shop & location on commit
         }
 
-        const breakdown = await calculateOrderPricingServer(group.items, settings);
+        const shopBreakdown = await calculateOrderPricingServer(group.items, settings, 1);
+        // Single delivery charge & platform fee charged ONCE on Order #1 of this checkout.
+        // When ordering from 2+ shops, add ৳3 per shop strictly to the rider allocation (0 extra platform fee).
+        const orderDeliveryCharge =
+          i === 0 ? baseDeliveryCharge + extraPerShop : extraPerShop;
+        const orderPlatformFee =
+          i === 0 ? checkoutCombined.platformFee : 0;
+        const orderRiderAllocation =
+          i === 0 ? Math.max(0, baseRiderAllocation) + extraPerShop : extraPerShop;
+        const orderStatutoryTax =
+          i === 0 ? checkoutCombined.statutoryTax : 0;
+        const orderFinalAmount =
+          Math.round((shopBreakdown.subtotal + orderDeliveryCharge + orderStatutoryTax) * 100) / 100;
+        const breakdown: PricingBreakdown = {
+          ...shopBreakdown,
+          deliveryCharge: orderDeliveryCharge,
+          riderAllocation: orderRiderAllocation,
+          platformFee: orderPlatformFee,
+          statutoryTax: orderStatutoryTax,
+          finalAmount: orderFinalAmount,
+        };
         const orderId = `ORD-${Date.now()}-${i + 1}`;
         const otp = generateDeliveryOtp();
 
@@ -2407,21 +2449,9 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                       })}
 
                       {p && !shopMismatch && (
-                        <div className="text-xs text-slate-600 bg-slate-50 rounded-lg p-3 space-y-1 font-mono tabular-nums">
-                          <div className="flex justify-between">
-                            <span>{t.subtotal}</span>
-                            <span>{formatBDT(p.subtotal)}</span>
-                          </div>
-                          <div className="flex justify-between">
-                            <span>{t.deliveryFee}</span>
-                            <span>{formatBDT(p.deliveryCharge)}</span>
-                          </div>
-                          {p.statutoryTax > 0 && (
-                            <div className="flex justify-between">
-                              <span>{t.statutoryTax} ({p.statutoryTaxPercent}%)</span>
-                              <span>{formatBDT(p.statutoryTax)}</span>
-                            </div>
-                          )}
+                        <div className="text-xs text-slate-600 bg-slate-50 rounded-lg p-3 flex items-center justify-between font-mono tabular-nums">
+                          <span>{t.subtotal}</span>
+                          <span className="font-semibold text-slate-800">{formatBDT(p.subtotal)}</span>
                         </div>
                       )}
                     </div>
@@ -2432,7 +2462,33 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
             {cartByShop.length > 0 && (
               <div className="p-5 border-t border-slate-200 bg-slate-50 space-y-3">
-                <div className="flex items-center justify-between text-base font-semibold text-slate-900">
+                <div className="text-xs text-slate-600 space-y-1.5 font-mono tabular-nums">
+                  <div className="flex justify-between">
+                    <span>{t.subtotal}</span>
+                    <span>{formatBDT(combinedSubtotal)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>{t.deliveryFee}</span>
+                    <span>{formatBDT(combinedBaseDelivery)}</span>
+                  </div>
+                  {multiShopExtraTotal > 0 && (
+                    <div className="flex justify-between text-emerald-800">
+                      <span>
+                        {lang === 'bn'
+                          ? `একাধিক দোকান চার্জ (${multiShopCount}টি × ৳${MULTI_SHOP_FEE_PER_SHOP})`
+                          : `Multi-shop fee (${multiShopCount} shops × ৳${MULTI_SHOP_FEE_PER_SHOP})`}
+                      </span>
+                      <span>+{formatBDT(multiShopExtraTotal)}</span>
+                    </div>
+                  )}
+                  {combinedTax > 0 && (
+                    <div className="flex justify-between">
+                      <span>{t.statutoryTax} ({combinedPricing?.statutoryTaxPercent || 0}%)</span>
+                      <span>{formatBDT(combinedTax)}</span>
+                    </div>
+                  )}
+                </div>
+                <div className="flex items-center justify-between text-base font-semibold text-slate-900 pt-2 border-t border-slate-200">
                   <span>{t.finalTotal}</span>
                   <span className="font-mono tabular-nums">{formatBDT(totalFinalAmount)}</span>
                 </div>

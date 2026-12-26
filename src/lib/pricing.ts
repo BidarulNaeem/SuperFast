@@ -1,9 +1,11 @@
 import { CartItem, FaultType, OrderItem, PlatformSettings, ReturnItem, WeightTier } from '../types';
 
+export const MULTI_SHOP_FEE_PER_SHOP = 3;
+
 export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   settingsId: 'global',
   weightTiers: [
-    { id: 't1', label: '0–30 kg', minKg: 0, maxKg: 30, customerCharge: 25, riderAllocation: 20, platformFee: 5 },
+    { id: 't1', label: '0–30 kg', minKg: 0, maxKg: 30, customerCharge: 25, riderAllocation: 18, platformFee: 7 },
     { id: 't2', label: 'Above 30–60 kg', minKg: 30, maxKg: 60, customerCharge: 40, riderAllocation: 30, platformFee: 10 },
     { id: 't3', label: 'Above 60–80 kg', minKg: 60, maxKg: 80, customerCharge: 50, riderAllocation: 38, platformFee: 12 },
     { id: 't4', label: 'Above 80 kg', minKg: 80, maxKg: null, customerCharge: 80, riderAllocation: 60, platformFee: 20 },
@@ -25,6 +27,9 @@ export interface PricingBreakdown {
   tierId: string;
   tierLabel: string;
   deliveryCharge: number;
+  baseDeliveryCharge?: number;
+  multiShopSurcharge?: number;
+  shopCount?: number;
   riderAllocation: number;
   platformFee: number;
   statutoryTaxPercent: number;
@@ -53,12 +58,12 @@ export function normalizeWeightTiers(tiers?: WeightTier[]): WeightTier[] {
     const rawFee = Number(tier.platformFee);
     const rawRider = Number(tier.riderAllocation);
     const customerCharge = Number.isFinite(rawCharge) && rawCharge >= 25 ? rawCharge : 25;
-    const platformFee = Number.isFinite(rawFee) && rawFee >= 5 ? rawFee : 5;
+    const platformFee = Number.isFinite(rawFee) && rawFee >= 7 ? rawFee : 7;
     const riderAllocation =
-      customerCharge === 25 && platformFee === 5
-        ? 20
-        : Number.isFinite(rawRider) && rawRider >= 20
-          ? rawRider
+      customerCharge === 25 && platformFee === 7
+        ? 18
+        : Number.isFinite(rawRider) && rawRider >= 0
+          ? Math.max(0, customerCharge - platformFee)
           : Math.max(0, customerCharge - platformFee);
     return {
       ...tier,
@@ -96,9 +101,11 @@ export function matchWeightTier(weightKg: number, tiers: WeightTier[]): WeightTi
 
 export async function calculateOrderPricingServer(
   items: CartItem[],
-  settings: PlatformSettings
+  settings: PlatformSettings,
+  shopCount = 1
 ): Promise<PricingBreakdown> {
   const normalized = normalizeDeliverySettings(settings);
+  const safeShopCount = Math.max(1, Math.floor(Number(shopCount) || 1));
   const payload = {
     items: items.map((c) => ({
       price: c.product.price,
@@ -109,6 +116,7 @@ export async function calculateOrderPricingServer(
     })),
     weightTiers: normalized.weightTiers,
     statutoryTaxPercent: normalized.statutoryTaxPercent,
+    shopCount: safeShopCount,
   };
 
   try {
@@ -118,19 +126,37 @@ export async function calculateOrderPricingServer(
       body: JSON.stringify(payload),
     });
     if (res.ok) {
-      return (await res.json()) as PricingBreakdown;
+      const serverData = (await res.json()) as PricingBreakdown;
+      // Ensure client-side multi-shop surcharge consistency even if an older server instance responds
+      const expectedExtra = safeShopCount > 1 ? safeShopCount * MULTI_SHOP_FEE_PER_SHOP : 0;
+      const baseCharge = serverData.baseDeliveryCharge ?? serverData.deliveryCharge;
+      if (serverData.multiShopSurcharge === undefined && expectedExtra > 0) {
+        const deliveryCharge = baseCharge + expectedExtra;
+        const riderAllocation = serverData.riderAllocation + expectedExtra;
+        return {
+          ...serverData,
+          baseDeliveryCharge: baseCharge,
+          multiShopSurcharge: expectedExtra,
+          shopCount: safeShopCount,
+          deliveryCharge,
+          riderAllocation,
+          finalAmount: Math.round((serverData.subtotal + deliveryCharge + serverData.statutoryTax) * 100) / 100,
+        };
+      }
+      return serverData;
     }
   } catch {
     // Fallback strictly matches server logic if transient network blip happens
   }
 
-  return calculatePricingLocalFallback(items, normalized.weightTiers, normalized.statutoryTaxPercent);
+  return calculatePricingLocalFallback(items, normalized.weightTiers, normalized.statutoryTaxPercent, safeShopCount);
 }
 
 export function calculatePricingLocalFallback(
   items: CartItem[],
   tiers: WeightTier[],
-  statutoryTaxPercent: number
+  statutoryTaxPercent: number,
+  shopCount = 1
 ): PricingBreakdown {
   let subtotal = 0;
   let totalWeightKg = 0;
@@ -146,16 +172,25 @@ export function calculatePricingLocalFallback(
   subtotal = Math.round(subtotal * 100) / 100;
   totalWeightKg = Math.round(totalWeightKg * 1000) / 1000;
   const matched = matchWeightTier(totalWeightKg, tiers);
-  const statutoryTax = Math.round((subtotal + matched.platformFee) * (statutoryTaxPercent / 100) * 100) / 100;
-  const finalAmount = Math.round((subtotal + matched.customerCharge + statutoryTax) * 100) / 100;
+  const safeShopCount = Math.max(1, Math.floor(Number(shopCount) || 1));
+  const multiShopSurcharge = safeShopCount > 1 ? safeShopCount * MULTI_SHOP_FEE_PER_SHOP : 0;
+  const baseDeliveryCharge = matched.customerCharge;
+  const deliveryCharge = baseDeliveryCharge + multiShopSurcharge;
+  const riderAllocation = matched.riderAllocation + multiShopSurcharge;
+  const platformFee = matched.platformFee;
+  const statutoryTax = Math.round((subtotal + platformFee) * (statutoryTaxPercent / 100) * 100) / 100;
+  const finalAmount = Math.round((subtotal + deliveryCharge + statutoryTax) * 100) / 100;
   return {
     subtotal,
     totalWeightKg,
     tierId: matched.id,
     tierLabel: matched.label,
-    deliveryCharge: matched.customerCharge,
-    riderAllocation: matched.riderAllocation,
-    platformFee: matched.platformFee,
+    deliveryCharge,
+    baseDeliveryCharge,
+    multiShopSurcharge,
+    shopCount: safeShopCount,
+    riderAllocation,
+    platformFee,
     statutoryTaxPercent,
     statutoryTax,
     finalAmount,

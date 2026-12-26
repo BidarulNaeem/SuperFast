@@ -20,8 +20,10 @@ interface WeightTier {
   platformFee: number;
 }
 
+const MULTI_SHOP_FEE_PER_SHOP = 3;
+
 const DEFAULT_WEIGHT_TIERS: WeightTier[] = [
-  { id: 't1', label: '0–30 kg', minKg: 0, maxKg: 30, customerCharge: 25, riderAllocation: 20, platformFee: 5 },
+  { id: 't1', label: '0–30 kg', minKg: 0, maxKg: 30, customerCharge: 25, riderAllocation: 18, platformFee: 7 },
   { id: 't2', label: 'Above 30–60 kg', minKg: 30, maxKg: 60, customerCharge: 40, riderAllocation: 30, platformFee: 10 },
   { id: 't3', label: 'Above 60–80 kg', minKg: 60, maxKg: 80, customerCharge: 50, riderAllocation: 38, platformFee: 12 },
   { id: 't4', label: 'Above 80 kg', minKg: 80, maxKg: null, customerCharge: 80, riderAllocation: 60, platformFee: 20 },
@@ -36,7 +38,8 @@ function calculateDeliveryPricing(
     customAmount?: number;
   }>,
   tiers: WeightTier[],
-  statutoryTaxPercent: number
+  statutoryTaxPercent: number,
+  shopCount = 1
 ) {
   let subtotal = 0;
   let totalWeightKg = 0;
@@ -67,12 +70,12 @@ function calculateDeliveryPricing(
     const rawFee = Number(tier.platformFee);
     const rawRider = Number(tier.riderAllocation);
     const customerCharge = Number.isFinite(rawCharge) && rawCharge >= 25 ? rawCharge : 25;
-    const platformFee = Number.isFinite(rawFee) && rawFee >= 5 ? rawFee : 5;
+    const platformFee = Number.isFinite(rawFee) && rawFee >= 7 ? rawFee : 7;
     const riderAllocation =
-      customerCharge === 25 && platformFee === 5
-        ? 20
-        : Number.isFinite(rawRider) && rawRider >= 20
-          ? rawRider
+      customerCharge === 25 && platformFee === 7
+        ? 18
+        : Number.isFinite(rawRider) && rawRider >= 0
+          ? Math.max(0, customerCharge - platformFee)
           : Math.max(0, customerCharge - platformFee);
     return { ...tier, customerCharge, riderAllocation, platformFee };
   });
@@ -91,9 +94,12 @@ function calculateDeliveryPricing(
     }
   }
 
-  const deliveryCharge = Number(matched.customerCharge) || 25;
-  const riderAllocation = Number(matched.riderAllocation) || 20;
-  const platformFee = Number(matched.platformFee) || 5;
+  const safeShopCount = Math.max(1, Math.floor(Number(shopCount) || 1));
+  const multiShopSurcharge = safeShopCount > 1 ? safeShopCount * MULTI_SHOP_FEE_PER_SHOP : 0;
+  const baseDeliveryCharge = Number(matched.customerCharge) || 25;
+  const deliveryCharge = baseDeliveryCharge + multiShopSurcharge;
+  const riderAllocation = (Number(matched.riderAllocation) || 18) + multiShopSurcharge;
+  const platformFee = Number(matched.platformFee) || 7;
   // Statutory tax is kept strictly separate from SuperFast platform fee
   const safeTaxPct = Math.min(50, Math.max(0, Number(statutoryTaxPercent) || 0));
   const statutoryTax = Math.round((subtotal + platformFee) * (safeTaxPct / 100) * 100) / 100;
@@ -105,6 +111,9 @@ function calculateDeliveryPricing(
     tierId: matched.id,
     tierLabel: matched.label,
     deliveryCharge,
+    baseDeliveryCharge,
+    multiShopSurcharge,
+    shopCount: safeShopCount,
     riderAllocation,
     platformFee,
     statutoryTaxPercent: safeTaxPct,
@@ -300,7 +309,7 @@ app.post('/api/returns/validate', (req, res) => {
 
 app.post('/api/pricing/calculate', (req, res) => {
   try {
-    const { items, weightTiers, statutoryTaxPercent } = req.body ?? {};
+    const { items, weightTiers, statutoryTaxPercent, shopCount } = req.body ?? {};
     if (!Array.isArray(items) || items.length === 0) {
       res.status(400).json({ error: 'At least one order item is required.' });
       return;
@@ -315,7 +324,8 @@ app.post('/api/pricing/calculate', (req, res) => {
     const result = calculateDeliveryPricing(
       sanitizedItems,
       Array.isArray(weightTiers) ? weightTiers : DEFAULT_WEIGHT_TIERS,
-      Number(statutoryTaxPercent ?? 0)
+      Number(statutoryTaxPercent ?? 0),
+      Number(shopCount) || 1
     );
     res.json(result);
   } catch {

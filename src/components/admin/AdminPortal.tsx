@@ -1750,9 +1750,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         }
                         const pendingOrders = completedOrders.filter((o) => !paidIds.has(o.orderId));
                         const pendingCount = pendingOrders.length;
-                        const defaultUnitFee = Number(settings.weightTiers?.[0]?.platformFee) || 5;
+                        const defaultUnitFee = Number(settings.weightTiers?.[0]?.platformFee) || 7;
                         const pendingFeeTotal = pendingOrders.reduce(
-                          (sum, ord) => sum + (Number(ord.platformFee) || defaultUnitFee),
+                          (sum, ord) =>
+                            sum +
+                            (typeof ord.platformFee === 'number' && Number.isFinite(ord.platformFee)
+                              ? ord.platformFee
+                              : defaultUnitFee),
                           0
                         );
                         const pendingSub = r.pendingFeeSubmission;
@@ -1862,7 +1866,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
                               <div className="space-y-0.5 text-xs">
                                 <p className="font-semibold text-slate-900">
-                                  প্ল্যাটফর্ম ফি ও উইথড্র হিসাব (প্রতি ডেলিভারি ফি {formatBDT(defaultUnitFee)} · রাইডার ইনকাম ৳20)
+                                  প্ল্যাটফর্ম ফি ও উইথড্র হিসাব (প্রতি অর্ডার ফি {formatBDT(defaultUnitFee)} · রাইডার ইনকাম ৳18 + একাধিক দোকানে ৳3/দোকান)
                                 </p>
                                 <p className="text-slate-600 font-mono tabular-nums">
                                   মোট সম্পন্ন: <strong>{totalDelivered}</strong> ·{' '}
@@ -2544,7 +2548,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </div>
             </div>
             <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-3">
-              ডেলিভারি চার্জ ডিফল্ট: <strong>0–30 kg = ৳25</strong> (রাইডার ৳20 + প্ল্যাটফর্ম ফি ৳5)। Voluntary return charges are calculated separately on the backend from returned product weight: <strong>0–30 kg = ৳20</strong>, <strong>&gt;30–60 kg = ৳40</strong>, <strong>&gt;60–80 kg = ৳50</strong>, <strong>&gt;80 kg = ৳80</strong>.
+              ডেলিভারি চার্জ ডিফল্ট: <strong>0–30 kg = ৳25</strong> (রাইডার ৳18 + প্ল্যাটফর্ম ফি ৳7)। একাধিক দোকান থেকে এক অর্ডারে প্রতি দোকানে <strong>+৳3</strong> (পুরোটাই রাইডার পাবে; ১ দোকানে কোনো এক্সট্রা চার্জ নেই)। Voluntary return charges are calculated separately on the backend from returned product weight: <strong>0–30 kg = ৳20</strong>, <strong>&gt;30–60 kg = ৳40</strong>, <strong>&gt;60–80 kg = ৳50</strong>, <strong>&gt;80 kg = ৳80</strong>.
             </p>
             <button type="submit" className="px-6 py-2.5 bg-emerald-700 text-white text-sm font-semibold rounded-lg hover:bg-emerald-800 cursor-pointer">
               Save System Settings
