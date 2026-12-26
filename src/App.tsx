@@ -1102,6 +1102,7 @@ function SuperFastShell() {
 
   const whatsappHref = resolveWhatsAppHref(settings.supportWhatsApp);
   const facebookHref = resolveFacebookHref(settings.facebookPageUrl);
+  const riderIsActive = Boolean(activeAuth.user && activeAuth.profile?.role === 'rider');
 
   return (
     <div data-portal={portal} className="min-h-screen flex flex-col bg-white text-slate-900">
@@ -1109,20 +1110,12 @@ function SuperFastShell() {
       <header className={`sticky top-0 z-40 backdrop-blur border-b transition-colors ${headerThemeClass}`}>
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-            {((portal === 'customer' && customerIsActive) ||
-              (portal === 'rider' && Boolean(user && profile?.role === 'rider'))) && (
+            {portal === 'customer' && customerIsActive && (
               <button
                 type="button"
-                onClick={() => {
-                  if (portal === 'rider') setRiderMenuOpen(true);
-                  else setCustomerMenuOpen(true);
-                }}
+                onClick={() => setCustomerMenuOpen(true)}
                 aria-label={lang === 'bn' ? 'মেনু খুলুন' : 'Open menu'}
-                className={`inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200 bg-white text-slate-800 transition-colors cursor-pointer shrink-0 ${
-                  portal === 'rider'
-                    ? 'hover:bg-red-50 hover:text-red-700 hover:border-red-200'
-                    : 'hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200'
-                }`}
+                className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200 bg-white text-slate-800 hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200 transition-colors cursor-pointer shrink-0"
               >
                 <Menu className="w-5 h-5" />
               </button>
@@ -1213,6 +1206,32 @@ function SuperFastShell() {
           </div>
         </div>
       </header>
+
+      {/* Rider 3-line Menu Bar directly below the header logo (left-aligned) */}
+      {portal === 'rider' && riderIsActive && (
+        <div className="bg-white border-b border-slate-200">
+          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-12 flex items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => setRiderMenuOpen(true)}
+              aria-label={lang === 'bn' ? 'মেনু খুলুন' : 'Open menu'}
+              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-800 hover:bg-red-50 hover:text-red-700 hover:border-red-200 transition-colors cursor-pointer text-xs sm:text-sm font-semibold shrink-0"
+            >
+              <Menu className="w-5 h-5" />
+              <span>{lang === 'bn' ? 'মেনু' : 'Menu'}</span>
+            </button>
+            {riderTab !== 'dashboard' && (
+              <button
+                type="button"
+                onClick={() => setRiderTab('dashboard')}
+                className="text-xs font-semibold text-red-700 hover:underline cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {lang === 'bn' ? '← ড্যাশবোর্ড' : '← Dashboard'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Customer Left-Side Slide-Out Navigation Drawer */}
       {portal === 'customer' && customerIsActive && customerMenuOpen && (
@@ -1379,7 +1398,7 @@ function SuperFastShell() {
       )}
 
       {/* Rider Left-Side Slide-Out Navigation Drawer */}
-      {portal === 'rider' && Boolean(user && profile?.role === 'rider') && riderMenuOpen && (
+      {portal === 'rider' && riderIsActive && riderMenuOpen && (
         <div
           className="fixed inset-0 z-[75] bg-slate-900/40 flex"
           onClick={() => setRiderMenuOpen(false)}
@@ -1391,10 +1410,10 @@ function SuperFastShell() {
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2 bg-red-50/70">
               <div className="min-w-0">
                 <p className="text-sm font-bold text-slate-900 truncate">
-                  {profile?.displayName || user?.displayName || (lang === 'bn' ? 'রাইডার' : 'Rider')}
+                  {activeAuth.profile?.displayName || activeAuth.user?.displayName || (lang === 'bn' ? 'রাইডার' : 'Rider')}
                 </p>
-                {profile?.phone ? (
-                  <p className="text-xs font-mono text-red-700 truncate">{profile.phone}</p>
+                {activeAuth.profile?.phone ? (
+                  <p className="text-xs font-mono text-red-700 truncate">{activeAuth.profile.phone}</p>
                 ) : (
                   <p className="text-xs text-slate-500">
                     {lang === 'bn' ? 'ডেলিভারি পার্টনার' : 'Delivery Partner'}

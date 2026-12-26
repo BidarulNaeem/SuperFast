@@ -1858,46 +1858,6 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-6">
-      {/* Compact Rider Header Strip (all secondary sections live in the left menu drawer) */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200">
-        <div className="min-w-0">
-          <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 truncate">
-            {rider.fullName}
-          </h1>
-          <p className="text-xs text-slate-500 mt-0.5 truncate">
-            {rider.vehicleType} · {authorizedLocationIds.map(resolveLocName).join(', ')} ·{' '}
-            {rider.approvalStatus === 'approved'
-              ? lang === 'bn' ? 'অনুমোদিত' : 'Approved'
-              : rider.approvalStatus}
-          </p>
-        </div>
-        <div className="flex items-center gap-2 shrink-0 flex-wrap">
-          {riderTab !== 'dashboard' && (
-            <button
-              type="button"
-              onClick={() => setRiderTab('dashboard')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              {lang === 'bn' ? 'ড্যাশবোর্ড' : 'Dashboard'}
-            </button>
-          )}
-          {rider.approvalStatus === 'approved' && (
-            <button
-              type="button"
-              onClick={() => void toggleOnline()}
-              className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
-                rider.isOnline
-                  ? 'bg-emerald-700 text-white hover:bg-emerald-800'
-                  : 'bg-slate-200 text-slate-800 hover:bg-slate-300'
-              }`}
-            >
-              {rider.isOnline ? t.online : t.offline}
-            </button>
-          )}
-        </div>
-      </div>
-
       {rider.approvalStatus !== 'approved' && (
         <div className="border border-amber-200 bg-amber-50 rounded-xl p-4 text-sm text-amber-900 flex items-center gap-2">
           <ShieldCheck className="w-5 h-5 shrink-0" />
@@ -1914,12 +1874,12 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
             <div>
               <h2 className="font-display text-xl font-bold text-slate-900 flex items-center gap-2">
                 <LayoutDashboard className="w-5 h-5 text-red-700" />
-                {lang === 'bn' ? 'রাইডার ড্যাশবোর্ড' : 'Rider Dashboard'}
+                {lang === 'bn' ? 'ড্যাশবোর্ড হিসাব-নিকাশ' : 'Dashboard Summary'}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 {lang === 'bn'
-                  ? 'দিন, সপ্তাহ, মাস বা বছর অনুযায়ী আপনার ইনকাম ও অর্ডার পরিসংখ্যান দেখুন।'
-                  : 'Track your deliveries, ratings, and filtered income statistics.'}
+                  ? 'দিন, সপ্তাহ, মাস বা বছর অনুযায়ী ইনকাম, পেন্ডিং ও পেইড হিসাব দেখুন।'
+                  : 'Filtered income, pending, paid, and delivery counts.'}
               </p>
             </div>
             <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start overflow-x-auto max-w-full">
@@ -1984,14 +1944,10 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
             </div>
             <div className="border border-slate-200 bg-white rounded-xl p-4">
               <p className="text-xs text-slate-500">
-                {lang === 'bn' ? 'অর্ডার ও রেটিং' : 'Orders & Rating'}
+                {lang === 'bn' ? 'মোট ডেলিভারি সংখ্যা' : 'Total Deliveries'}
               </p>
-              <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums mt-1 flex items-center gap-2">
-                <span>{feeSettlement.completedCount}</span>
-                <span className="text-sm font-semibold text-amber-600 inline-flex items-center gap-0.5">
-                  <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
-                  {ratingStats.count > 0 ? ratingStats.avg.toFixed(1) : '0.0'}
-                </span>
+              <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums mt-1">
+                {feeSettlement.completedCount}
               </p>
               <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
                 {lang === 'bn'
@@ -2134,9 +2090,40 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                   {ratingStats.count > 0 ? ratingStats.avg.toFixed(1) : '0.0'} / 5 ({ratingStats.count})
                 </p>
               </div>
+              {rider.emergencyContact && (
+                <div>
+                  <p className="text-xs text-slate-500">{lang === 'bn' ? 'জরুরি যোগাযোগ' : 'Emergency Contact'}</p>
+                  <p className="font-medium text-slate-900 mt-0.5">{rider.emergencyContact}</p>
+                </div>
+              )}
+              {rider.nidLastFour && (
+                <div>
+                  <p className="text-xs text-slate-500">{lang === 'bn' ? 'NID (শেষ ৪ সংখ্যা)' : 'NID (Last 4 digits)'}</p>
+                  <p className="font-mono font-semibold text-slate-900 mt-0.5">****{rider.nidLastFour}</p>
+                </div>
+              )}
+              {rider.presentAddress && (
+                <div className="sm:col-span-2">
+                  <p className="text-xs text-slate-500">{lang === 'bn' ? 'বর্তমান ঠিকানা' : 'Present Address'}</p>
+                  <p className="font-medium text-slate-900 mt-0.5">{rider.presentAddress}</p>
+                </div>
+              )}
             </div>
 
             <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center gap-3">
+              {rider.approvalStatus === 'approved' && (
+                <button
+                  type="button"
+                  onClick={() => void toggleOnline()}
+                  className={`px-4 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                    rider.isOnline
+                      ? 'bg-emerald-700 text-white hover:bg-emerald-800'
+                      : 'bg-slate-200 text-slate-800 hover:bg-slate-300'
+                  }`}
+                >
+                  {rider.isOnline ? t.online : t.offline}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setRiderTab('reviews')}
