@@ -11,6 +11,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import {
@@ -202,6 +203,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [heroSlides, setHeroSlides] = useState<HeroSlide[]>([]);
 
   const [riders, setRiders] = useState<DeliveryPersonnel[]>([]);
+  const [ongoingWithdrawRiders, setOngoingWithdrawRiders] = useState<DeliveryPersonnel[]>([]);
   const [customers, setCustomers] = useState<UserProfile[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [returns, setReturns] = useState<ReturnRequest[]>([]);
@@ -546,6 +548,53 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       console.warn(`Admin fetch (${key}):`, err instanceof Error ? err.message : err);
     }
   }, [isSuperAdmin]);
+
+  // Lightweight live listener ONLY for riders with an ongoing withdraw request
+  // (0 doc reads when no request is pending; bypasses the 24h riders cache instantly)
+  useEffect(() => {
+    if (!isSuperAdmin) return;
+    let unsub: (() => void) | null = null;
+    try {
+      const q = query(
+        collection(db, 'deliveryPersonnel'),
+        where('pendingFeeSubmission.status', '==', 'ongoing'),
+        limit(15)
+      );
+      unsub = onSnapshot(
+        q,
+        (snap) => {
+          const pendingList = snap.docs
+            .map((d) => d.data() as DeliveryPersonnel)
+            .sort(
+              (a, b) =>
+                (Number(b.pendingFeeSubmission?.submittedAtMs) || 0) -
+                (Number(a.pendingFeeSubmission?.submittedAtMs) || 0)
+            );
+          setOngoingWithdrawRiders(pendingList);
+          if (pendingList.length > 0) {
+            setRiders((prev) => {
+              const merged = new Map<string, DeliveryPersonnel>();
+              prev.forEach((item) => merged.set(item.riderId, item));
+              pendingList.forEach((item) => merged.set(item.riderId, item));
+              const next = Array.from(merged.values());
+              void idbSet('admin_col_riders_v1', { ts: Date.now(), data: next });
+              return next;
+            });
+          }
+        },
+        (err) => {
+          console.warn('Admin withdraw requests listener:', err.message);
+          // Fallback: pull fresh riders once if nested query index is unavailable
+          void fetchCollection('riders', true);
+        }
+      );
+    } catch (err) {
+      console.warn('Admin withdraw requests listener setup failed:', err);
+    }
+    return () => {
+      if (unsub) unsub();
+    };
+  }, [isSuperAdmin, fetchCollection]);
 
   const getCollectionsForSection = useCallback((sec: AdminSection): string[] => {
     switch (sec) {
@@ -1109,6 +1158,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           : item
       );
       setRiders(updatedRiders);
+      setOngoingWithdrawRiders((prev) => prev.filter((item) => item.riderId !== r.riderId));
       void idbSet('admin_col_riders_v1', { ts: nowMs, data: updatedRiders });
       notify(
         `${r.fullName}-এর ${cleanCount}টি ডেলিভারি (ইনকাম ${formatBDT(cleanIncome)} · ফি ${formatBDT(cleanFee)}) পেইড হিসেবে এপ্রুভ হয়েছে।`,
@@ -1143,6 +1193,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         item.riderId === r.riderId ? { ...item, pendingFeeSubmission: rejectedSub } : item
       );
       setRiders(updatedRiders);
+      setOngoingWithdrawRiders((prev) => prev.filter((item) => item.riderId !== r.riderId));
       void idbSet('admin_col_riders_v1', { ts: nowMs, data: updatedRiders });
       setFeeRejectNotes((prev) => {
         const next = { ...prev };
@@ -1271,6 +1322,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   }
 
   const openReportsCount = riderReports.filter((r) => r.status === 'Open').length;
+  const pendingWithdrawCount = ongoingWithdrawRiders.length;
 
   const navItems: Array<{ id: AdminSection; label: string; icon: React.ReactNode; badge?: number }> = [
     { id: 'overview', label: 'Overview', icon: <LayoutDashboard className="w-4 h-4" /> },
@@ -1280,7 +1332,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     { id: 'categories', label: 'Categories', icon: <Tag className="w-4 h-4" /> },
     { id: 'banners', label: 'Banners / Slider', icon: <ImageIcon className="w-4 h-4" /> },
     { id: 'branding', label: 'Header Logos', icon: <Palette className="w-4 h-4" /> },
-    { id: 'riders', label: 'Delivery Riders', icon: <Truck className="w-4 h-4" /> },
+    {
+      id: 'riders',
+      label: 'Delivery Riders',
+      icon: <Truck className="w-4 h-4" />,
+      badge: pendingWithdrawCount > 0 ? pendingWithdrawCount : undefined,
+    },
     {
       id: 'reports',
       label: 'Rider Reports',
@@ -1380,6 +1437,32 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       </aside>
 
       <main className="flex-1 p-5 sm:p-8 space-y-6 min-w-0">
+        {ongoingWithdrawRiders.length > 0 && section !== 'riders' && (
+          <div className="border border-sky-200 bg-sky-50 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5 text-xs sm:text-sm text-sky-950">
+              <p className="font-bold">
+                রাইডার উইথড্র রিকুয়েস্ট এসেছে ({ongoingWithdrawRiders.length}টি পেন্ডিং রিভিউ)
+              </p>
+              <p className="text-xs text-sky-800">
+                {ongoingWithdrawRiders
+                  .map((wr) => {
+                    const sub = wr.pendingFeeSubmission;
+                    return sub
+                      ? `${wr.fullName} (${sub.deliveries} অর্ডার · ইনকাম ${formatBDT(sub.riderIncome)} · ফি ${formatBDT(sub.platformFee)})`
+                      : wr.fullName;
+                  })
+                  .join(' · ')}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSection('riders')}
+              className="px-3.5 py-2 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              রিভিউ ও এপ্রুভ করুন →
+            </button>
+          </div>
+        )}
         {section === 'overview' && (
           <div className="space-y-6">
             <div>
@@ -1468,17 +1551,37 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
         {section === 'riders' && (
           <div className="space-y-4">
-            <div>
-              <h1 className="font-display text-2xl font-bold text-slate-900">Delivery Personnel Management</h1>
-              <p className="text-sm text-slate-600">
-                Approve/suspend riders and assign active neighborhoods. Changes sync automatically to the non-PII dispatch directory.
-              </p>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h1 className="font-display text-2xl font-bold text-slate-900">Delivery Personnel Management</h1>
+                <p className="text-sm text-slate-600">
+                  Approve/suspend riders, review withdraw requests, and assign active neighborhoods.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void fetchCollection('riders', true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer shrink-0"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                রাইডার রিফ্রেশ
+              </button>
             </div>
             <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 bg-white">
               {riders.length === 0 ? (
                 <p className="p-8 text-center text-sm text-slate-500">No riders registered yet.</p>
               ) : (
-                riders.map((r) => {
+                [...riders]
+                  .sort((a, b) => {
+                    const aPending = a.pendingFeeSubmission?.status === 'ongoing' ? 1 : 0;
+                    const bPending = b.pendingFeeSubmission?.status === 'ongoing' ? 1 : 0;
+                    if (aPending !== bPending) return bPending - aPending;
+                    return (
+                      (Number(b.pendingFeeSubmission?.submittedAtMs) || 0) -
+                      (Number(a.pendingFeeSubmission?.submittedAtMs) || 0)
+                    );
+                  })
+                  .map((r) => {
                   const assignedSet = new Set([r.locationId, ...(r.assignedLocationIds || [])].filter(Boolean));
                   const activeOrderCount = orders.filter(
                     (o) => o.riderId === r.riderId && ACTIVE_ORDER_STATUSES.includes(o.status)

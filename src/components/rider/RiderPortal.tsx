@@ -31,6 +31,7 @@ import {
   Lock,
   MessageSquare,
   Minus,
+  MoreVertical,
   Package,
   PackageCheck,
   Plus,
@@ -232,6 +233,26 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
   const [feeUploadingProof, setFeeUploadingProof] = useState<boolean>(false);
   const [feeSubmitting, setFeeSubmitting] = useState<boolean>(false);
   const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
+  const [dashMenuOpen, setDashMenuOpen] = useState<boolean>(false);
+  const dashMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!dashMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (dashMenuRef.current && !dashMenuRef.current.contains(e.target as Node)) {
+        setDashMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDashMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [dashMenuOpen]);
 
   const setRiderTab = (next: RiderPortalTab) => {
     if (setActiveTab) {
@@ -1067,6 +1088,12 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         'success'
       );
     } catch (err) {
+      notify(
+        lang === 'bn'
+          ? 'উইথড্র রিকুয়েস্ট পাঠানো যায়নি। অনুগ্রহ করে ইন্টারনেট সংযোগ চেক করে আবার চেষ্টা করুন।'
+          : 'Could not submit withdraw request. Please try again.',
+        'error'
+      );
       handleFirestoreError(err, OperationType.UPDATE, `deliveryPersonnel/${rider.riderId}`);
     } finally {
       setFeeSubmitting(false);
@@ -1845,21 +1872,135 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                   : 'Track your deliveries, ratings, and filtered income statistics.'}
               </p>
             </div>
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start overflow-x-auto max-w-full">
-              {periodTabs.map((pt) => (
+            <div className="flex items-center justify-between sm:justify-end gap-2 self-stretch sm:self-auto">
+              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
+                {periodTabs.map((pt) => (
+                  <button
+                    key={pt.id}
+                    type="button"
+                    onClick={() => setIncomePeriod(pt.id)}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      incomePeriod === pt.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {pt.label}
+                  </button>
+                ))}
+              </div>
+              <div className="relative shrink-0" ref={dashMenuRef}>
                 <button
-                  key={pt.id}
                   type="button"
-                  onClick={() => setIncomePeriod(pt.id)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    incomePeriod === pt.id
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
+                  onClick={() => setDashMenuOpen((v) => !v)}
+                  aria-label={lang === 'bn' ? 'অতিরিক্ত অপশন' : 'More options'}
+                  aria-expanded={dashMenuOpen}
+                  className="w-9 h-9 inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
                 >
-                  {pt.label}
+                  <MoreVertical className="w-4 h-4" />
                 </button>
-              ))}
+                {dashMenuOpen && (
+                  <div className="absolute right-0 mt-1.5 w-60 bg-white border border-slate-200 rounded-xl shadow-lg py-1.5 z-40">
+                    {(
+                      [
+                        {
+                          id: 'requests',
+                          icon: Bike,
+                          label: lang === 'bn' ? 'নতুন অর্ডার রিকোয়েস্ট' : 'New Orders',
+                          meta: String(availableOrders.length),
+                        },
+                        {
+                          id: 'active',
+                          icon: PackageCheck,
+                          label: lang === 'bn' ? 'চলমান ডেলিভারি' : 'Active Deliveries',
+                          meta: String(dashActiveCount),
+                        },
+                        {
+                          id: 'history',
+                          icon: Package,
+                          label: lang === 'bn' ? 'অর্ডার হিস্টোরি' : 'Order History',
+                          meta: String(myOrders.length),
+                        },
+                        {
+                          id: 'earnings',
+                          icon: Wallet,
+                          label: lang === 'bn' ? 'উইথড্র রিকুয়েস্ট' : 'Withdraw Request',
+                          meta: feeSettlement.pendingDeliveredCount > 0 ? formatBDT(feeSettlement.pendingDeliveredEarnings) : undefined,
+                        },
+                        {
+                          id: 'reviews',
+                          icon: Star,
+                          label: lang === 'bn' ? 'কাস্টমার রিভিউ' : 'Customer Reviews',
+                          meta: ratingStats.count > 0 ? ratingStats.avg.toFixed(1) : undefined,
+                        },
+                        {
+                          id: 'account',
+                          icon: User,
+                          label: lang === 'bn' ? 'অ্যাকাউন্ট' : 'Account',
+                        },
+                      ] as Array<{
+                        id: RiderPortalTab;
+                        icon: React.ComponentType<{ className?: string }>;
+                        label: string;
+                        meta?: string;
+                      }>
+                    ).map(({ id, icon: Icon, label, meta }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => {
+                          setDashMenuOpen(false);
+                          setRiderTab(id);
+                        }}
+                        className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs sm:text-sm text-slate-800 hover:bg-slate-50 transition-colors cursor-pointer text-left"
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <Icon className="w-4 h-4 text-slate-500 shrink-0" />
+                          <span className="truncate">{label}</span>
+                        </span>
+                        {meta !== undefined && (
+                          <span className="text-[11px] font-mono text-slate-500 tabular-nums shrink-0">
+                            {meta}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                    <div className="my-1 border-t border-slate-100" />
+                    {riderWhatsAppHref ? (
+                      <a
+                        href={riderWhatsAppHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => setDashMenuOpen(false)}
+                        className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs sm:text-sm text-emerald-800 hover:bg-emerald-50 transition-colors"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <HelpCircle className="w-4 h-4 text-emerald-700 shrink-0" />
+                          {lang === 'bn' ? 'হেল্প অ্যান্ড সাপোর্ট' : 'Help & Support'}
+                        </span>
+                        <ExternalLink className="w-3.5 h-3.5 opacity-60 shrink-0" />
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDashMenuOpen(false);
+                          notify(
+                            lang === 'bn'
+                              ? 'অ্যাডমিনের WhatsApp নম্বর এখনো যোগ করা হয়নি।'
+                              : 'Admin WhatsApp number is not configured yet.',
+                            'info'
+                          );
+                        }}
+                        className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-xs sm:text-sm text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer text-left"
+                      >
+                        <HelpCircle className="w-4 h-4 text-emerald-700 shrink-0" />
+                        {lang === 'bn' ? 'হেল্প অ্যান্ড সাপোর্ট' : 'Help & Support'}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
@@ -1951,61 +2092,6 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
               </span>
             </button>
           )}
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <button
-              type="button"
-              onClick={() => setRiderTab('requests')}
-              className="border border-slate-200 bg-white rounded-xl p-4 text-left hover:border-red-300 hover:bg-red-50/30 transition-colors cursor-pointer"
-            >
-              <Bike className="w-5 h-5 text-red-700 mb-2" />
-              <p className="text-sm font-semibold text-slate-900">
-                {lang === 'bn' ? 'নতুন অর্ডার' : 'New Orders'}
-              </p>
-              <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                {lang === 'bn' ? `${availableOrders.length}টি রিকোয়েস্ট` : `${availableOrders.length} requests`}
-              </p>
-            </button>
-            <button
-              type="button"
-              onClick={() => setRiderTab('active')}
-              className="border border-slate-200 bg-white rounded-xl p-4 text-left hover:border-emerald-300 hover:bg-emerald-50/30 transition-colors cursor-pointer"
-            >
-              <PackageCheck className="w-5 h-5 text-emerald-700 mb-2" />
-              <p className="text-sm font-semibold text-slate-900">
-                {lang === 'bn' ? 'চলমান ডেলিভারি' : 'Active Deliveries'}
-              </p>
-              <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                {lang === 'bn' ? `${dashActiveCount}টি চলমান` : `${dashActiveCount} active`}
-              </p>
-            </button>
-            <button
-              type="button"
-              onClick={() => setRiderTab('earnings')}
-              className="border border-slate-200 bg-white rounded-xl p-4 text-left hover:border-sky-300 hover:bg-sky-50/30 transition-colors cursor-pointer"
-            >
-              <Wallet className="w-5 h-5 text-sky-700 mb-2" />
-              <p className="text-sm font-semibold text-slate-900">
-                {lang === 'bn' ? 'উইথড্র রিকুয়েস্ট' : 'Withdraw Request'}
-              </p>
-              <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                {lang === 'bn' ? `মোট পেইড: ${formatBDT(feeSettlement.paidEarnings)}` : `Paid: ${formatBDT(feeSettlement.paidEarnings)}`}
-              </p>
-            </button>
-            <button
-              type="button"
-              onClick={() => setRiderTab('history')}
-              className="border border-slate-200 bg-white rounded-xl p-4 text-left hover:border-slate-400 hover:bg-slate-50 transition-colors cursor-pointer"
-            >
-              <Package className="w-5 h-5 text-slate-700 mb-2" />
-              <p className="text-sm font-semibold text-slate-900">
-                {lang === 'bn' ? 'অর্ডার হিস্টোরি' : 'Order History'}
-              </p>
-              <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                {lang === 'bn' ? `মোট ${myOrders.length}টি অর্ডার` : `${myOrders.length} total`}
-              </p>
-            </button>
-          </div>
 
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
