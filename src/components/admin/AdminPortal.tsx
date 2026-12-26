@@ -518,7 +518,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           break;
         }
         case 'riderReviews': {
-          const s = await getDocs(query(collection(db, 'riderReviews'), limit(20)));
+          const s = await getDocs(query(collection(db, 'riderReviews'), limit(30)));
           const list = s.docs.map((d) => d.data() as RiderReview);
           list.sort((a, b) => b.reviewId.localeCompare(a.reviewId));
           data = list;
@@ -596,6 +596,23 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     };
   }, [isSuperAdmin, fetchCollection]);
 
+  // Live riderReviews sync ONLY while Admin is viewing the Riders tab
+  // (0 reads on every other tab; bypasses the 24h cache so new customer reviews appear immediately)
+  useEffect(() => {
+    if (!isSuperAdmin || section !== 'riders') return;
+    const unsub = onSnapshot(
+      query(collection(db, 'riderReviews'), limit(30)),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as RiderReview);
+        list.sort((a, b) => b.reviewId.localeCompare(a.reviewId));
+        setRiderReviews(list);
+        void idbSet('admin_col_riderReviews_v1', { ts: Date.now(), data: list });
+      },
+      (err) => console.warn('Admin riderReviews listener:', err.message)
+    );
+    return unsub;
+  }, [isSuperAdmin, section]);
+
   const getCollectionsForSection = useCallback((sec: AdminSection): string[] => {
     switch (sec) {
       case 'overview':
@@ -613,7 +630,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       case 'products':
         return ['products', 'shops', 'categories'];
       case 'riders':
-        return ['riders', 'locations', 'riderReviews'];
+        return ['riders', 'locations'];
       case 'reports':
         return ['riderReports', 'riders'];
       case 'customers':
@@ -1560,7 +1577,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => void fetchCollection('riders', true)}
+                onClick={() => {
+                  void fetchCollection('riders', true);
+                  void fetchCollection('riderReviews', true);
+                }}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer shrink-0"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
@@ -1891,9 +1911,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                 </span>
                               </p>
                             </div>
-                            {rReviews.length > 0 && (
+                            {rReviews.length === 0 ? (
+                              <p className="text-[11px] text-slate-400">
+                                এখনো কোনো কাস্টমার রিভিউ নেই।
+                              </p>
+                            ) : (
                               <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                                {rReviews.slice(0, 4).map((rev) => (
+                                {rReviews.slice(0, 10).map((rev) => (
                                   <div
                                     key={rev.reviewId}
                                     className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 flex items-start justify-between gap-2 text-xs"

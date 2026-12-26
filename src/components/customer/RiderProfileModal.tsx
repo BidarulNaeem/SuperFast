@@ -371,12 +371,20 @@ export const RiderProfileModal: React.FC<RiderProfileModalProps> = ({
                 </h2>
                 {publicRider && (
                   <span
-                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                    className={`inline-flex items-center gap-1.5 text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
                       publicRider.isOnline
                         ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                         : 'bg-slate-100 text-slate-600 border-slate-200'
                     }`}
                   >
+                    <span
+                      aria-hidden="true"
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        publicRider.isOnline
+                          ? 'bg-emerald-500 animate-pulse shadow-[0_0_6px_rgba(16,185,129,0.8)]'
+                          : 'bg-slate-400'
+                      }`}
+                    />
                     {publicRider.isOnline
                       ? lang === 'bn'
                         ? 'অনলাইন'
