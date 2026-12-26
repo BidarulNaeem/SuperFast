@@ -853,22 +853,49 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         if (ta !== tb) return ta - tb;
         return a.orderId.localeCompare(b.orderId);
       });
+
+    const approvals = Array.isArray(rider?.feeApprovals) ? rider!.feeApprovals : [];
     const approvedCount = Math.max(0, Math.floor(Number(rider?.approvedDeliveredCount) || 0));
+    // Cutoff timestamp: prefer the latest approval's submittedAtMs (so orders delivered while review was ongoing stay Pending!)
+    const approvedCutoffMs =
+      approvals.length > 0
+        ? Math.max(0, ...approvals.map((ap) => Number(ap.submittedAtMs) || Number(ap.approvedAtMs) || 0))
+        : Math.max(0, Number(rider?.lastFeeApprovedAtMs) || 0);
+
     const paidOrderIds = new Set<string>();
-    delivered.slice(0, approvedCount).forEach((o) => paidOrderIds.add(o.orderId));
+    if (approvedCutoffMs > 0) {
+      // Mark ONLY orders delivered at/before the approval cutoff as paid (up to approvedCount for legacy items)
+      const eligibleOlder = delivered.filter((o) => {
+        const ts = Number(o.deliveredAtMs) || 0;
+        return ts > 0 ? ts <= approvedCutoffMs : true;
+      });
+      if (approvals.length > 0) {
+        eligibleOlder.forEach((o) => {
+          const ts = Number(o.deliveredAtMs) || 0;
+          if (ts > 0 && ts <= approvedCutoffMs) paidOrderIds.add(o.orderId);
+        });
+      }
+      if (paidOrderIds.size < approvedCount) {
+        for (const o of eligibleOlder) {
+          if (paidOrderIds.size >= approvedCount) break;
+          paidOrderIds.add(o.orderId);
+        }
+      }
+    } else if (approvedCount > 0) {
+      delivered.slice(0, approvedCount).forEach((o) => paidOrderIds.add(o.orderId));
+    }
+
+    const pendingDelivered = delivered.filter((o) => !paidOrderIds.has(o.orderId));
+    const paidDelivered = delivered.filter((o) => paidOrderIds.has(o.orderId));
 
     const pendingSub = rider?.pendingFeeSubmission ?? null;
     const isOngoingSub = pendingSub?.status === 'ongoing';
     const ongoingCount = isOngoingSub ? Math.max(0, Math.floor(Number(pendingSub.deliveries) || 0)) : 0;
     const ongoingOrderIds = new Set<string>();
     if (ongoingCount > 0) {
-      delivered
-        .slice(approvedCount, approvedCount + ongoingCount)
-        .forEach((o) => ongoingOrderIds.add(o.orderId));
+      pendingDelivered.slice(0, ongoingCount).forEach((o) => ongoingOrderIds.add(o.orderId));
     }
 
-    const pendingDelivered = delivered.filter((o) => !paidOrderIds.has(o.orderId));
-    const paidDelivered = delivered.filter((o) => paidOrderIds.has(o.orderId));
     const activeOrders = myOrders.filter((o) =>
       ['Accepted', 'Shopping / Preparing', 'Picked Up', 'On The Way'].includes(o.status)
     );
@@ -878,10 +905,16 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       Number(o.platformFee) > 0 ? Number(o.platformFee) : 5;
 
     const pendingPlatformFee = pendingDelivered.reduce((s, o) => s + getOrderPlatformFee(o), 0);
+    const pendingDeliveredEarnings = pendingDelivered.reduce(
+      (s, o) => s + getOrderRiderIncome(o),
+      0
+    );
+    const ongoingEarnings = pendingDelivered
+      .filter((o) => ongoingOrderIds.has(o.orderId))
+      .reduce((s, o) => s + getOrderRiderIncome(o), 0);
     const paidPlatformFee =
       Number(rider?.paidPlatformFeeTotal) ||
       paidDelivered.reduce((s, o) => s + getOrderPlatformFee(o), 0);
-    const approvals = Array.isArray(rider?.feeApprovals) ? rider!.feeApprovals : [];
     const totalApprovedIncome = approvals.reduce(
       (s, ap) =>
         s +
@@ -893,22 +926,21 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
 
     return {
       completedCount: delivered.length,
+      deliveredOrders: delivered,
       approvedCount,
       paidDeliveredCount: paidDelivered.length,
       pendingDeliveredCount: pendingDelivered.length,
       pendingDeliveredOrders: pendingDelivered,
       paidOrderIds,
       ongoingOrderIds,
+      ongoingCount: ongoingOrderIds.size,
+      ongoingEarnings: ongoingEarnings || (isOngoingSub ? Math.max(0, Number(pendingSub?.riderIncome) || 0) : 0),
       pendingSub,
       isOngoingSub,
       paidEarnings: totalApprovedIncome || paidDelivered.length * 20,
       pendingEarnings:
-        pendingDelivered.reduce((s, o) => s + getOrderRiderIncome(o), 0) +
-        activeOrders.reduce((s, o) => s + getOrderRiderIncome(o), 0),
-      pendingDeliveredEarnings: pendingDelivered.reduce(
-        (s, o) => s + getOrderRiderIncome(o),
-        0
-      ),
+        pendingDeliveredEarnings + activeOrders.reduce((s, o) => s + getOrderRiderIncome(o), 0),
+      pendingDeliveredEarnings,
       pendingPlatformFee,
       paidPlatformFee,
       approvals,
@@ -916,6 +948,22 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       getOrderPlatformFee,
     };
   }, [myOrders, rider]);
+
+  const filteredDelivered = useMemo(() => {
+    const startMs = getPeriodStartMs(incomePeriod, nowTickMs);
+    const rows = feeSettlement.deliveredOrders.filter((o) => {
+      if (incomePeriod === 'all') return true;
+      const ms = Number(o.deliveredAtMs) || 0;
+      if (ms > 0) return ms >= startMs;
+      // Fallback: check createdAt if deliveredAtMs is missing on legacy order
+      const created = (o as unknown as { createdAt?: { toMillis?: () => number } }).createdAt;
+      const createdMs = typeof created?.toMillis === 'function' ? created.toMillis() : 0;
+      return createdMs > 0 ? createdMs >= startMs : true;
+    });
+    const totalIncome = rows.reduce((s, o) => s + feeSettlement.getOrderRiderIncome(o), 0);
+    const totalFee = rows.reduce((s, o) => s + feeSettlement.getOrderPlatformFee(o), 0);
+    return { rows, count: rows.length, totalIncome, totalFee };
+  }, [feeSettlement, incomePeriod, nowTickMs]);
 
   const filteredApprovals = useMemo(() => {
     const startMs = getPeriodStartMs(incomePeriod, nowTickMs);
@@ -1818,25 +1866,27 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <div className="border border-emerald-200 bg-emerald-50/40 rounded-xl p-4">
               <p className="text-xs text-emerald-900 font-medium">
-                {lang === 'bn' ? 'অনুমোদিত ইনকাম (পেইড)' : 'Approved Income (Paid)'}
+                {lang === 'bn' ? 'মোট ডেলিভারি ইনকাম (৳২০/অর্ডার)' : 'Delivered Income (৳20/order)'}
               </p>
               <p className="text-2xl font-bold font-mono text-emerald-800 tabular-nums mt-1">
-                {formatBDT(filteredApprovals.totalIncome)}
+                {formatBDT(filteredDelivered.totalIncome)}
               </p>
               <p className="text-[11px] text-emerald-700 mt-1 tabular-nums">
                 {lang === 'bn'
-                  ? `${filteredApprovals.totalDeliveries}টি ডেলিভারি · ৳২০/অর্ডার`
-                  : `${filteredApprovals.totalDeliveries} deliveries · ৳20/order`}
+                  ? `${filteredDelivered.count}টি ডেলিভারি · ফি ${formatBDT(filteredDelivered.totalFee)}`
+                  : `${filteredDelivered.count} delivered · fee ${formatBDT(filteredDelivered.totalFee)}`}
               </p>
             </div>
-            <div className="border border-slate-200 bg-white rounded-xl p-4">
-              <p className="text-xs text-slate-500">
-                {lang === 'bn' ? 'পেন্ডিং ইনকাম' : 'Pending Income'}
+            <div className="border border-amber-200 bg-amber-50/40 rounded-xl p-4">
+              <p className="text-xs text-amber-900 font-medium">
+                {feeSettlement.isOngoingSub
+                  ? lang === 'bn' ? 'অনগোয়িং / পেন্ডিং ইনকাম' : 'Ongoing / Pending Income'
+                  : lang === 'bn' ? 'পেন্ডিং ইনকাম (৳২০/অর্ডার)' : 'Pending Income (৳20/order)'}
               </p>
               <p className="text-2xl font-bold font-mono text-amber-700 tabular-nums mt-1">
                 {formatBDT(feeSettlement.pendingDeliveredEarnings)}
               </p>
-              <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+              <p className="text-[11px] text-amber-800 mt-1 tabular-nums">
                 {lang === 'bn'
                   ? `${feeSettlement.pendingDeliveredCount}টি অর্ডার · ফি ${formatBDT(feeSettlement.pendingPlatformFee)}`
                   : `${feeSettlement.pendingDeliveredCount} orders · fee ${formatBDT(feeSettlement.pendingPlatformFee)}`}
@@ -1844,29 +1894,32 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
             </div>
             <div className="border border-slate-200 bg-white rounded-xl p-4">
               <p className="text-xs text-slate-500">
-                {lang === 'bn' ? 'মোট সম্পন্ন অর্ডার' : 'Completed Orders'}
+                {lang === 'bn' ? 'অনুমোদিত ইনকাম (পেইড)' : 'Approved Income (Paid)'}
               </p>
               <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums mt-1">
-                {feeSettlement.completedCount}
+                {formatBDT(filteredApprovals.totalIncome)}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                {lang === 'bn'
+                  ? `${filteredApprovals.totalDeliveries}টি পেইড · সর্বমোট ${formatBDT(feeSettlement.paidEarnings)}`
+                  : `${filteredApprovals.totalDeliveries} paid · total ${formatBDT(feeSettlement.paidEarnings)}`}
+              </p>
+            </div>
+            <div className="border border-slate-200 bg-white rounded-xl p-4">
+              <p className="text-xs text-slate-500">
+                {lang === 'bn' ? 'অর্ডার ও রেটিং' : 'Orders & Rating'}
+              </p>
+              <p className="text-2xl font-bold font-mono text-slate-900 tabular-nums mt-1 flex items-center gap-2">
+                <span>{feeSettlement.completedCount}</span>
+                <span className="text-sm font-semibold text-amber-600 inline-flex items-center gap-0.5">
+                  <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
+                  {ratingStats.count > 0 ? ratingStats.avg.toFixed(1) : '0.0'}
+                </span>
               </p>
               <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
                 {lang === 'bn'
                   ? `চলমান: ${dashActiveCount} · বাতিল: ${dashCancelledCount}`
                   : `Active: ${dashActiveCount} · Cancelled: ${dashCancelledCount}`}
-              </p>
-            </div>
-            <div className="border border-slate-200 bg-white rounded-xl p-4">
-              <p className="text-xs text-slate-500">
-                {lang === 'bn' ? 'গড় রেটিং' : 'Average Rating'}
-              </p>
-              <p className="text-2xl font-bold font-mono text-amber-600 tabular-nums mt-1 flex items-center gap-1.5">
-                <Star className="w-5 h-5 fill-amber-400 text-amber-400" />
-                {ratingStats.count > 0 ? ratingStats.avg.toFixed(1) : '0.0'}
-              </p>
-              <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
-                {lang === 'bn'
-                  ? `মোট ${ratingStats.count}টি রিভিউ`
-                  : `${ratingStats.count} review(s)`}
               </p>
             </div>
           </div>

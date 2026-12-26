@@ -1598,15 +1598,40 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             return a.orderId.localeCompare(b.orderId);
                           });
                         const totalDelivered = completedOrders.length;
+                        const approvalsList = Array.isArray(r.feeApprovals) ? r.feeApprovals : [];
                         const approvedCount = Math.max(0, Number(r.approvedDeliveredCount) || 0);
-                        const pendingCount = Math.max(0, totalDelivered - approvedCount);
+                        const approvedCutoffMs =
+                          approvalsList.length > 0
+                            ? Math.max(0, ...approvalsList.map((ap) => Number(ap.submittedAtMs) || Number(ap.approvedAtMs) || 0))
+                            : Math.max(0, Number(r.lastFeeApprovedAtMs) || 0);
+                        const paidIds = new Set<string>();
+                        if (approvedCutoffMs > 0) {
+                          const eligibleOlder = completedOrders.filter((o) => {
+                            const ts = Number(o.deliveredAtMs) || 0;
+                            return ts > 0 ? ts <= approvedCutoffMs : true;
+                          });
+                          if (approvalsList.length > 0) {
+                            eligibleOlder.forEach((o) => {
+                              const ts = Number(o.deliveredAtMs) || 0;
+                              if (ts > 0 && ts <= approvedCutoffMs) paidIds.add(o.orderId);
+                            });
+                          }
+                          if (paidIds.size < approvedCount) {
+                            for (const o of eligibleOlder) {
+                              if (paidIds.size >= approvedCount) break;
+                              paidIds.add(o.orderId);
+                            }
+                          }
+                        } else if (approvedCount > 0) {
+                          completedOrders.slice(0, approvedCount).forEach((o) => paidIds.add(o.orderId));
+                        }
+                        const pendingOrders = completedOrders.filter((o) => !paidIds.has(o.orderId));
+                        const pendingCount = pendingOrders.length;
                         const defaultUnitFee = Number(settings.weightTiers?.[0]?.platformFee) || 5;
-                        const pendingFeeTotal = completedOrders
-                          .slice(approvedCount)
-                          .reduce(
-                            (sum, ord) => sum + (Number(ord.platformFee) || defaultUnitFee),
-                            0
-                          );
+                        const pendingFeeTotal = pendingOrders.reduce(
+                          (sum, ord) => sum + (Number(ord.platformFee) || defaultUnitFee),
+                          0
+                        );
                         const pendingSub = r.pendingFeeSubmission;
                         const isOngoingSub = pendingSub?.status === 'ongoing';
                         const elapsedMin = isOngoingSub && pendingSub
