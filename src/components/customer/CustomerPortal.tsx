@@ -716,6 +716,12 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     let active = true;
     const loadOtps = async () => {
       const map: Record<string, string> = {};
+      const checkoutOtpMap: Record<string, string> = {};
+      for (const ord of orders) {
+        if (ord.parentCheckoutId && orderOtps[ord.orderId]) {
+          checkoutOtpMap[ord.parentCheckoutId] = orderOtps[ord.orderId];
+        }
+      }
       for (const ord of orders) {
         if (
           !OTP_ACTIVE_STATUSES.includes(ord.status) ||
@@ -724,12 +730,20 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         ) {
           continue;
         }
+        if (ord.parentCheckoutId && checkoutOtpMap[ord.parentCheckoutId]) {
+          map[ord.orderId] = checkoutOtpMap[ord.parentCheckoutId];
+          attemptedOtpIdsRef.current.add(ord.orderId);
+          continue;
+        }
         attemptedOtpIdsRef.current.add(ord.orderId);
         try {
           const snap = await getDoc(doc(db, 'orders', ord.orderId, 'security', 'otp'));
           if (snap.exists()) {
             const data = snap.data() as OrderOtpSecret;
             map[ord.orderId] = data.otp;
+            if (ord.parentCheckoutId) {
+              checkoutOtpMap[ord.parentCheckoutId] = data.otp;
+            }
           }
         } catch {
           // Ignore individual fetch errors
@@ -1017,6 +1031,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
     setPlacingOrder(true);
     const parentCheckoutId = `chk-${Date.now()}`;
+    const sharedOtp = generateDeliveryOtp();
     try {
       const totalShopCount = cartByShop.length;
       const checkoutCombined = await calculateOrderPricingServer(cart, settings, totalShopCount);
@@ -1121,7 +1136,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           finalAmount: orderFinalAmount,
         };
         const orderId = `ORD-${Date.now()}-${i + 1}`;
-        const otp = generateDeliveryOtp();
+        const otp = sharedOtp;
 
         const timeoutMinutes = Math.max(1, Math.min(120, Number(settings.orderTimeoutMinutes) || 10));
         const expiresAtMs = Date.now() + timeoutMinutes * 60 * 1000;

@@ -1620,6 +1620,224 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     }
   };
 
+  const advanceGroupStatus = async (
+    group: OrderGroup,
+    nextStatus: 'Picked Up' | 'On The Way' | 'Delivered'
+  ) => {
+    const targets =
+      nextStatus === 'Picked Up'
+        ? group.orders.filter((o) => ['Accepted', 'Shopping / Preparing'].includes(o.status))
+        : nextStatus === 'On The Way'
+          ? group.orders.filter((o) => o.status === 'Picked Up')
+          : group.orders.filter((o) => o.status === 'On The Way');
+    if (targets.length === 0) return;
+
+    if (targets.length === 1 && nextStatus !== 'Delivered') {
+      await advanceStatus(targets[0], nextStatus);
+      return;
+    }
+
+    if (nextStatus === 'Delivered') {
+      const entered = normalizeOtpDigits(otpInputs[group.key] || '');
+      if (entered.length !== 4) {
+        notify('কাস্টমারের দেওয়া ৪ সংখ্যার সঠিক OTP লিখুন।', 'error');
+        return;
+      }
+
+      const fetchOrderOtp = async (orderId: string): Promise<{ otp: string; errCode: string }> => {
+        const cached = otpCacheRef.current[orderId] || '';
+        if (cached.length === 4) return { otp: cached, errCode: '' };
+        const otpRef = doc(db, 'orders', orderId, 'security', 'otp');
+        let lastErrCode = '';
+        try {
+          const otpSnap = await getDoc(otpRef);
+          if (otpSnap.exists()) {
+            const secret = otpSnap.data() as OrderOtpSecret;
+            const val = normalizeOtpDigits(String(secret.otp ?? ''));
+            if (val.length === 4) {
+              otpCacheRef.current[orderId] = val;
+              return { otp: val, errCode: '' };
+            }
+          }
+        } catch (firstErr) {
+          const code1 = (firstErr as { code?: string })?.code || '';
+          lastErrCode = code1 || (firstErr instanceof Error ? firstErr.message : 'unknown');
+          try {
+            if (riderAuth.currentUser) {
+              await riderAuth.currentUser.getIdToken(true);
+            }
+            const serverSnap = await getDocFromServer(otpRef);
+            if (serverSnap.exists()) {
+              const secret = serverSnap.data() as OrderOtpSecret;
+              const val = normalizeOtpDigits(String(secret.otp ?? ''));
+              if (val.length === 4) {
+                otpCacheRef.current[orderId] = val;
+                return { otp: val, errCode: '' };
+              }
+            }
+          } catch (retryErr) {
+            const code2 = (retryErr as { code?: string })?.code || '';
+            lastErrCode = code2 || lastErrCode;
+          }
+        }
+        return { otp: otpCacheRef.current[orderId] || '', errCode: lastErrCode };
+      };
+
+      const candidateIds = Array.from(
+        new Set([group.primaryOrder.orderId, ...targets.map((o) => o.orderId)])
+      );
+      let matched = false;
+      let anyFetched = false;
+      let lastErrCode = '';
+      for (const cid of candidateIds) {
+        const res = await fetchOrderOtp(cid);
+        if (res.errCode) lastErrCode = res.errCode;
+        if (res.otp) {
+          anyFetched = true;
+          if (entered === res.otp) {
+            matched = true;
+            break;
+          }
+        }
+      }
+
+      if (!anyFetched) {
+        if (lastErrCode.includes('permission-denied')) {
+          notify('OTP পড়ার অনুমতি পাওয়া যায়নি (permission-denied)। পেজ রিফ্রেশ করে আবার চেষ্টা করুন।', 'error');
+        } else if (lastErrCode.includes('resource-exhausted')) {
+          notify('ফায়ারবেস দৈনিক কোটা শেষ হয়ে গেছে (resource-exhausted)।', 'error');
+        } else if (lastErrCode.includes('unavailable')) {
+          notify('ইন্টারনেট সংযোগ বিচ্ছিন্ন রয়েছে (unavailable)। সংযোগ চালু করে আবার চেষ্টা করুন।', 'error');
+        } else {
+          notify(`OTP যাচাই করা যায়নি (${lastErrCode || 'network'})। আবার চেষ্টা করুন।`, 'error');
+        }
+        return;
+      }
+
+      if (!matched) {
+        notify('OTP মেলেনি! কাস্টমারের কাছে থাকা ৪ সংখ্যার সঠিক OTP আবার যাচাই করুন।', 'error');
+        return;
+      }
+    }
+
+    const nowMs = Date.now();
+    try {
+      const batch = writeBatch(db);
+      const localPatches = new Map<string, Partial<Order>>();
+
+      if (nextStatus === 'Delivered' && user) {
+        for (const ord of targets) {
+          const nextPaymentStatus = ord.paymentMethod === 'cod' ? 'collected' : ord.paymentStatus;
+          const nextShopPaymentStatus = ord.shopPaymentStatus || (ord.subtotal > 0 ? 'due' : 'paid');
+          batch.update(doc(db, 'orders', ord.orderId), {
+            status: 'Delivered',
+            paymentStatus: nextPaymentStatus,
+            shopPaymentStatus: nextShopPaymentStatus,
+            deliveredAtMs: nowMs,
+            updatedAt: serverTimestamp(),
+          });
+          batch.set(doc(db, 'riderDeliveryHistory', ord.orderId), {
+            orderId: ord.orderId,
+            riderId: user.uid,
+            shopName: (ord.shopName || 'Shop').slice(0, 120),
+            locationLabel: (ord.locationLabel || ord.locationId || '').slice(0, 200),
+            itemCount: Math.max(1, ord.items.length),
+            totalWeightKg: Math.max(0, Number(ord.totalWeightKg) || 0),
+            finalAmount: Math.max(0, Number(ord.finalAmount) || 0),
+            deliveredAt: serverTimestamp(),
+            deliveredAtMs: nowMs,
+          });
+          localPatches.set(ord.orderId, {
+            status: 'Delivered',
+            paymentStatus: nextPaymentStatus,
+            shopPaymentStatus: nextShopPaymentStatus,
+            deliveredAtMs: nowMs,
+          });
+        }
+        await batch.commit();
+        for (const [oid, patch] of localPatches.entries()) {
+          patchOrderLocally(oid, patch);
+          delete otpCacheRef.current[oid];
+        }
+        setOtpInputs((p) => {
+          const copy = { ...p };
+          delete copy[group.key];
+          return copy;
+        });
+        const prevDelivered = myOrders.filter((o) => o.status === 'Delivered').length;
+        await updateDoc(doc(db, 'publicRiders', user.uid), {
+          phone: (rider?.phone || '').slice(0, 30),
+          vehicleType: rider?.vehicleType || 'motorbike',
+          completedDeliveries: Math.max(
+            prevDelivered + targets.length,
+            (rider?.completedDeliveries || 0) + targets.length
+          ),
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+        notify(
+          lang === 'bn'
+            ? `সব ${targets.length}টি দোকানের একত্রিত অর্ডার ডেলিভারি সম্পন্ন হয়েছে!`
+            : `All ${targets.length} shop orders marked delivered!`,
+          'success'
+        );
+      } else if (nextStatus === 'Picked Up') {
+        for (const ord of targets) {
+          const nextShopPaymentStatus = ord.shopPaymentStatus || 'due';
+          const pickedUpAtMs = ord.pickedUpAtMs || nowMs;
+          batch.update(doc(db, 'orders', ord.orderId), {
+            status: 'Picked Up',
+            shopPaymentStatus: nextShopPaymentStatus,
+            pickedUpAtMs,
+            updatedAt: serverTimestamp(),
+          });
+          localPatches.set(ord.orderId, {
+            status: 'Picked Up',
+            shopPaymentStatus: nextShopPaymentStatus,
+            pickedUpAtMs,
+          });
+        }
+        await batch.commit();
+        for (const [oid, patch] of localPatches.entries()) {
+          patchOrderLocally(oid, patch);
+        }
+        notify(
+          lang === 'bn'
+            ? `সব ${targets.length}টি দোকানের পণ্য পিকআপ সম্পন্ন! স্ট্যাটাস "দোকানের ডিউ" হয়েছে।`
+            : `Picked up all ${targets.length} shops together.`,
+          'success'
+        );
+      } else {
+        for (const ord of targets) {
+          batch.update(doc(db, 'orders', ord.orderId), {
+            status: 'On The Way',
+            updatedAt: serverTimestamp(),
+          });
+          localPatches.set(ord.orderId, { status: 'On The Way' });
+        }
+        await batch.commit();
+        for (const [oid, patch] of localPatches.entries()) {
+          patchOrderLocally(oid, patch);
+        }
+        notify(
+          lang === 'bn'
+            ? `সব ${targets.length}টি দোকানের ডেলিভারি শুরু হয়েছে!`
+            : `Delivery started for all ${targets.length} shops.`,
+          'success'
+        );
+      }
+    } catch (err) {
+      console.error('Advance group status error:', err);
+      notify(
+        err instanceof Error
+          ? err.message
+          : lang === 'bn'
+            ? 'একত্রিত অর্ডারের স্ট্যাটাস আপডেট করা যায়নি।'
+            : 'Unable to update combined order status.',
+        'error'
+      );
+    }
+  };
+
   const handleConfirmShopPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!settleOrder) return;
@@ -3479,22 +3697,50 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
               return renderOrderCard(group.primaryOrder, false);
             }
 
+            const waitingPickupOrders = group.orders.filter((o) =>
+              ['Accepted', 'Shopping / Preparing'].includes(o.status)
+            );
+            const pickedUpOrders = group.orders.filter((o) => o.status === 'Picked Up');
+            const onTheWayOrders = group.orders.filter((o) => o.status === 'On The Way');
+            const hasActiveOrder =
+              waitingPickupOrders.length > 0 || pickedUpOrders.length > 0 || onTheWayOrders.length > 0;
             const deliveredCount = group.orders.filter((o) => o.status === 'Delivered').length;
             const totalDueAmount = group.orders
               .filter((o) => o.shopPaymentStatus === 'due' && o.subtotal > 0)
               .reduce((s, o) => s + o.subtotal, 0);
+            const firstPhotos = group.orders
+              .map((o) => deliveryPhotos[o.orderId])
+              .find(
+                (p) =>
+                  p &&
+                  (p.housePhotoDataUrl || p.roadSidePhoto1DataUrl || p.roadSidePhoto2DataUrl)
+              );
+
+            const groupStatusLabel =
+              waitingPickupOrders.length > 0
+                ? lang === 'bn' ? 'পিকআপ বাকি' : 'Awaiting pickup'
+                : pickedUpOrders.length > 0
+                  ? lang === 'bn' ? 'ডেলিভারির জন্য প্রস্তুত' : 'Picked up'
+                  : onTheWayOrders.length > 0
+                    ? lang === 'bn' ? 'ডেলিভারি চলছে' : 'On The Way'
+                    : allDelivered
+                      ? lang === 'bn' ? 'সম্পন্ন (ডেলিভার্ড)' : 'Delivered'
+                      : anyFailed
+                        ? lang === 'bn' ? 'ফেরত / ক্যানসেল' : 'Returned / Cancelled'
+                        : group.primaryOrder.status;
 
             return (
               <div
                 key={group.key}
-                className={`rounded-2xl p-4 sm:p-5 bg-slate-50/70 space-y-4 border-2 ${
+                className={`rounded-2xl p-4 sm:p-5 bg-white space-y-4 border-2 ${
                   allDelivered
                     ? 'border-emerald-300'
                     : anyFailed
                       ? 'border-red-300'
-                      : 'border-emerald-400/70'
+                      : 'border-emerald-400/80'
                 }`}
               >
+                {/* Unified Header Summary */}
                 <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-200">
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -3506,11 +3752,34 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                       <span className="text-xs font-mono text-slate-500">
                         {group.primaryOrder.parentCheckoutId || group.primaryOrder.orderId}
                       </span>
-                      <span className="text-[11px] font-semibold text-slate-600">
-                        · {lang === 'bn'
-                          ? `${deliveredCount}/${group.orders.length}টি সম্পন্ন`
-                          : `${deliveredCount}/${group.orders.length} delivered`}
+                      <span
+                        className={`text-[11px] font-bold px-2 py-0.5 rounded border ${
+                          allDelivered
+                            ? 'bg-emerald-600 border-emerald-700 text-white'
+                            : anyFailed
+                              ? 'bg-red-600 border-red-700 text-white'
+                              : 'bg-slate-100 border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        {groupStatusLabel} ({deliveredCount}/{group.orders.length})
                       </span>
+                      {group.orders.some(
+                        (o) => o.status === 'Delivered' || (o.status === 'Returned' && o.paymentStatus === 'collected')
+                      ) && (
+                        group.orders.every((o) => feeSettlement.paidOrderIds.has(o.orderId)) ? (
+                          <span className="text-[11px] font-semibold text-emerald-700">
+                            · {lang === 'bn' ? `ইনকাম: পেইড (${formatBDT(group.totalRiderIncome)})` : `Earnings: Paid (${formatBDT(group.totalRiderIncome)})`}
+                          </span>
+                        ) : group.orders.some((o) => feeSettlement.ongoingOrderIds.has(o.orderId)) ? (
+                          <span className="text-[11px] font-semibold text-sky-700">
+                            · {lang === 'bn' ? 'ইনকাম: অনগোয়িং' : 'Earnings: Ongoing'}
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-semibold text-amber-700">
+                            · {lang === 'bn' ? `ইনকাম: পেন্ডিং (${formatBDT(group.totalRiderIncome)})` : `Earnings: Pending (${formatBDT(group.totalRiderIncome)})`}
+                          </span>
+                        )
+                      )}
                       {totalDueAmount > 0 && (
                         <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900">
                           {lang === 'bn'
@@ -3521,13 +3790,34 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                     </div>
                     <h3 className="text-base font-bold text-slate-900">
                       {group.shopNames.join(' + ')}
-                      {firstContact?.customerName ? ` → ${firstContact.customerName}` : ''}
+                      {firstContact?.customerName
+                        ? ` → ${firstContact.customerName}`
+                        : hasActiveOrder
+                          ? ' → Loading customer...'
+                          : ''}
                     </h3>
                     <p className="text-xs text-slate-600">
                       {firstContact
                         ? `${firstContact.deliveryAddress} · ${firstContact.customerPhone}`
                         : group.primaryOrder.locationLabel}
                     </p>
+                    {firstContact?.deliveryInstructions && (
+                      <p className="text-xs text-emerald-800">
+                        Instructions: {firstContact.deliveryInstructions}
+                      </p>
+                    )}
+                    {!hasActiveOrder && !firstContact && (
+                      <button
+                        type="button"
+                        onClick={() => void loadSinglePrivateDetails(group.primaryOrder.orderId)}
+                        disabled={loadingPrivateId === group.primaryOrder.orderId}
+                        className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 hover:underline disabled:opacity-50 cursor-pointer"
+                      >
+                        {loadingPrivateId === group.primaryOrder.orderId
+                          ? lang === 'bn' ? 'লোড হচ্ছে...' : 'Loading...'
+                          : lang === 'bn' ? 'কাস্টমারের ঠিকানা ও ছবি দেখুন' : 'View customer contact & photos'}
+                      </button>
+                    )}
                   </div>
                   <div className="text-right font-mono tabular-nums shrink-0">
                     <p className="text-[11px] text-slate-500">
@@ -3550,8 +3840,303 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                     </p>
                   </div>
                 </div>
-                <div className="space-y-3">
-                  {group.orders.map((ord) => renderOrderCard(ord, true))}
+
+                {/* Unified Packing Checklist grouped by shop inside ONE summary box */}
+                <div className="space-y-3 bg-slate-50/80 border border-slate-200 rounded-xl p-3.5">
+                  <p className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+                    <Package className="w-4 h-4 text-emerald-700 shrink-0" />
+                    {lang === 'bn'
+                      ? `একত্রিত পণ্যের তালিকা (${group.orders.length}টি দোকান · ${group.totalItemsCount}টি পণ্য · ${formatKg(group.totalWeightKg)})`
+                      : `Combined packing checklist (${group.orders.length} shops · ${group.totalItemsCount} items · ${formatKg(group.totalWeightKg)})`}
+                  </p>
+                  <div className="space-y-3">
+                    {group.orders.map((subOrd, idx) => {
+                      const subActive = ['Accepted', 'Shopping / Preparing', 'Picked Up', 'On The Way'].includes(subOrd.status);
+                      return (
+                        <div key={subOrd.orderId} className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                            <div className="flex flex-wrap items-center gap-2 min-w-0">
+                              <span className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                                {lang === 'bn' ? `দোকান ${idx + 1}` : `Shop ${idx + 1}`}
+                              </span>
+                              <span className="text-sm font-semibold text-slate-900 truncate">{subOrd.shopName}</span>
+                              <span className="text-[11px] font-mono text-slate-400">{subOrd.orderId}</span>
+                              {subOrd.shopPaymentStatus === 'due' && subOrd.subtotal > 0 && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900">
+                                  ডিউ: {formatBDT(subOrd.subtotal)}
+                                </span>
+                              )}
+                              {subOrd.shopPaymentStatus === 'paid' && subOrd.returnType !== 'full' && (
+                                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-100 border border-emerald-300 text-emerald-900">
+                                  {`পেইড${subOrd.shopPaymentMethod ? ` (${formatShopPaymentMethod(subOrd.shopPaymentMethod, true)})` : ''}`}
+                                </span>
+                              )}
+                              {subOrd.status === 'Cancelled' && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-100 border border-red-300 text-red-800">
+                                  ক্যানসেল
+                                </span>
+                              )}
+                              {subOrd.status === 'Returned' && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-100 border border-red-300 text-red-800">
+                                  ফেরত
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-xs font-mono font-bold text-slate-900 tabular-nums shrink-0">
+                              {formatBDT(subOrd.subtotal)}
+                            </span>
+                          </div>
+
+                          <div className="divide-y divide-slate-100">
+                            {subOrd.items.map((it) => {
+                              const photo = getItemPhoto(it);
+                              const unitPrice = getItemUnitPrice(it);
+                              const itemName = lang === 'bn' ? it.nameBn || it.name : it.name;
+                              return (
+                                <div key={`${subOrd.orderId}-${it.productId}`} className="py-2 flex items-center gap-3">
+                                  <button
+                                    type="button"
+                                    onClick={() => photo && setZoomedPhoto({ label: itemName, src: photo })}
+                                    className="w-12 h-12 rounded-lg overflow-hidden border border-slate-200 bg-white shrink-0 cursor-pointer"
+                                  >
+                                    <SafeImage src={photo} alt={itemName} className="w-full h-full object-cover" />
+                                  </button>
+                                  <div className="min-w-0 flex-1">
+                                    <p className="text-xs font-semibold text-slate-900 leading-snug">{itemName}</p>
+                                    <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+                                      {it.measureLabel
+                                        ? `${formatBDT(unitPrice)} / ${formatProductPackLabel(it, lang)} · ${formatKg(it.weightKg * it.quantity)}`
+                                        : `${formatBDT(unitPrice)} / ${formatProductPackLabel(it, lang)} · ${formatKg(it.weightKg)} × ${it.quantity}`}
+                                    </p>
+                                  </div>
+                                  <div className="text-right shrink-0">
+                                    <p className="text-xs font-mono font-bold text-slate-900 tabular-nums">
+                                      {formatBDT(getItemLineTotal(it))}
+                                    </p>
+                                    <p className="text-[10px] font-semibold text-emerald-700 tabular-nums">
+                                      {it.measureLabel
+                                        ? it.measureLabel
+                                        : formatMeasureQuantity(it.quantity, it.unit, it.unitType, lang, it.weightKg)}
+                                    </p>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          {/* Compact shop-only secondary actions (no duplicate Pickup/OnTheWay/OTP/Delivered buttons) */}
+                          {(isMemoAvailableForOrder(subOrd) ||
+                            (subActive && ['Accepted', 'Shopping / Preparing'].includes(subOrd.status)) ||
+                            (subActive && ['Picked Up', 'On The Way'].includes(subOrd.status)) ||
+                            (subOrd.shopPaymentStatus === 'due' &&
+                              subOrd.subtotal > 0 &&
+                              ['Delivered', 'Returned'].includes(subOrd.status) &&
+                              (subOrd.paymentMethod !== 'cod' || subOrd.paymentStatus === 'collected')) ||
+                            ((subOrd.returnType === 'partial' || subOrd.returnType === 'full') &&
+                              (subOrd.returnedItems?.length || 0) > 0 &&
+                              subOrd.returnHandoverStatus !== 'handed_over')) && (
+                            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                              {isMemoAvailableForOrder(subOrd) && (
+                                <button
+                                  type="button"
+                                  onClick={() => setMemoOrderId(subOrd.orderId)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold border border-emerald-200 bg-emerald-50 text-emerald-800 rounded-md hover:bg-emerald-100 cursor-pointer"
+                                >
+                                  <FileText className="w-3 h-3" />
+                                  মেমো
+                                </button>
+                              )}
+                              {subActive && ['Accepted', 'Shopping / Preparing'].includes(subOrd.status) && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setShopClosedOrder(subOrd);
+                                    setShopClosedNote('');
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold border border-red-200 bg-red-50 text-red-700 rounded-md hover:bg-red-100 cursor-pointer"
+                                >
+                                  <Store className="w-3 h-3" />
+                                  {lang === 'bn' ? 'দোকান বন্ধ' : 'Shop Closed'}
+                                </button>
+                              )}
+                              {subActive && ['Picked Up', 'On The Way'].includes(subOrd.status) && (
+                                <button
+                                  type="button"
+                                  onClick={() => openDoorstepReturn(subOrd)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold border border-orange-200 bg-orange-50 text-orange-800 rounded-md hover:bg-orange-100 cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  পণ্য ফেরত
+                                </button>
+                              )}
+                              {subOrd.shopPaymentStatus === 'due' &&
+                                subOrd.subtotal > 0 &&
+                                ['Delivered', 'Returned'].includes(subOrd.status) &&
+                                (subOrd.paymentMethod !== 'cod' || subOrd.paymentStatus === 'collected') && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSettleOrder(subOrd);
+                                      setSettleMethod('cash');
+                                      setSettleNote('');
+                                    }}
+                                    className="inline-flex items-center gap-1 px-3 py-1 text-[11px] font-semibold bg-amber-600 text-white rounded-md hover:bg-amber-700 cursor-pointer"
+                                  >
+                                    <Wallet className="w-3 h-3" />
+                                    দোকানের ডিউ পরিশোধ ({formatBDT(subOrd.subtotal)})
+                                  </button>
+                                )}
+                              {(subOrd.returnType === 'partial' || subOrd.returnType === 'full') &&
+                                (subOrd.returnedItems?.length || 0) > 0 &&
+                                subOrd.returnHandoverStatus !== 'handed_over' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setHandoverOrder(subOrd);
+                                      setHandoverNote('');
+                                    }}
+                                    className="inline-flex items-center gap-1 px-3 py-1 text-[11px] font-semibold bg-rose-600 text-white rounded-md hover:bg-rose-700 cursor-pointer"
+                                  >
+                                    <PackageCheck className="w-3 h-3" />
+                                    ফেরত পণ্য দোকানদারকে দিন
+                                  </button>
+                                )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Single Destination Photos Section */}
+                {firstPhotos && (
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-medium text-slate-600 flex items-center gap-1.5">
+                      <Lock className="w-3 h-3 text-emerald-700" />
+                      Destination photos (private — revoked immediately if reassigned)
+                    </p>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                      {firstPhotos.housePhotoDataUrl && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setZoomedPhoto({
+                              label: 'বাড়ির ছবি (House Photo)',
+                              src: firstPhotos.housePhotoDataUrl,
+                            })
+                          }
+                          className="text-left space-y-1 cursor-pointer group"
+                        >
+                          <div className="h-24 rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
+                            <img src={firstPhotos.housePhotoDataUrl} alt="House Photo" className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
+                          </div>
+                          <span className="text-[11px] text-slate-600">বাড়ির ছবি (House)</span>
+                        </button>
+                      )}
+                      {firstPhotos.roadSidePhoto1DataUrl && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setZoomedPhoto({
+                              label: 'রাস্তার পাশের ছবি ১ (Road Side Photo 1)',
+                              src: firstPhotos.roadSidePhoto1DataUrl,
+                            })
+                          }
+                          className="text-left space-y-1 cursor-pointer group"
+                        >
+                          <div className="h-24 rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
+                            <img src={firstPhotos.roadSidePhoto1DataUrl} alt="Road Side Photo 1" className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
+                          </div>
+                          <span className="text-[11px] text-slate-600">রাস্তার পাশ ১ (Road 1)</span>
+                        </button>
+                      )}
+                      {firstPhotos.roadSidePhoto2DataUrl && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setZoomedPhoto({
+                              label: 'রাস্তার পাশের ছবি ২ (Road Side Photo 2)',
+                              src: firstPhotos.roadSidePhoto2DataUrl,
+                            })
+                          }
+                          className="text-left space-y-1 cursor-pointer group"
+                        >
+                          <div className="h-24 rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
+                            <img src={firstPhotos.roadSidePhoto2DataUrl} alt="Road Side Photo 2" className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
+                          </div>
+                          <span className="text-[11px] text-slate-600">রাস্তার পাশ ২ (Road 2)</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* ONE Unified Action Bar & ONE OTP Verification for the whole multi-shop summary */}
+                <div className="flex flex-wrap items-center gap-2.5 pt-1 border-t border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setChatOrder(group.primaryOrder)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium border border-slate-300 text-slate-800 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    {hasActiveOrder ? 'Chat customer' : 'View chat history'}
+                  </button>
+
+                  {waitingPickupOrders.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void advanceGroupStatus(group, 'Picked Up')}
+                      className="px-4 py-2 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800 cursor-pointer"
+                    >
+                      {lang === 'bn'
+                        ? `Confirm Pickup — সব দোকান (${waitingPickupOrders.length}টি)`
+                        : `Confirm Pickup (${waitingPickupOrders.length} shops)`}
+                    </button>
+                  )}
+
+                  {waitingPickupOrders.length === 0 && pickedUpOrders.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void advanceGroupStatus(group, 'On The Way')}
+                      className="px-4 py-2 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800 cursor-pointer"
+                    >
+                      {lang === 'bn'
+                        ? `ডেলিভারি শুরু করুন (${pickedUpOrders.length}টি দোকান)`
+                        : `Start delivery (${pickedUpOrders.length} shops)`}
+                    </button>
+                  )}
+
+                  {waitingPickupOrders.length === 0 &&
+                    pickedUpOrders.length === 0 &&
+                    onTheWayOrders.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          maxLength={4}
+                          value={otpInputs[group.key] || ''}
+                          onChange={(e) =>
+                            setOtpInputs((p) => ({
+                              ...p,
+                              [group.key]: normalizeOtpDigits(e.target.value).slice(0, 4),
+                            }))
+                          }
+                          placeholder={lang === 'bn' ? 'একত্রিত OTP (৪ সংখ্যা)' : 'Shared OTP (4 digits)'}
+                          className="w-44 px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void advanceGroupStatus(group, 'Delivered')}
+                          className="px-4 py-2 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 cursor-pointer"
+                        >
+                          {lang === 'bn'
+                            ? `কাস্টমার ডেলিভার্ড (${onTheWayOrders.length}টি দোকান)`
+                            : `Mark all delivered (${onTheWayOrders.length})`}
+                        </button>
+                      </div>
+                    )}
                 </div>
               </div>
             );
