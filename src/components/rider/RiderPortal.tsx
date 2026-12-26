@@ -92,6 +92,82 @@ const FEE_METHOD_LABELS: Record<RiderFeePaymentMethod, { bn: string; en: string 
 
 type IncomePeriod = 'daily' | 'weekly' | 'monthly' | 'yearly' | 'all';
 
+interface OrderGroup {
+  key: string;
+  primaryOrder: Order;
+  orders: Order[];
+  isMultiShop: boolean;
+  shopNames: string[];
+  totalItemsCount: number;
+  totalWeightKg: number;
+  totalSubtotal: number;
+  totalDeliveryCharge: number;
+  totalPlatformFee: number;
+  totalRiderIncome: number;
+  totalFinalAmount: number;
+  earliestExpiresAtMs?: number;
+}
+
+const getSafeOrderRiderIncome = (o: Order) =>
+  typeof o.riderAllocation === 'number' && Number.isFinite(o.riderAllocation) && o.riderAllocation >= 0
+    ? Number(o.riderAllocation)
+    : 18;
+
+const getSafeOrderPlatformFee = (o: Order) =>
+  typeof o.platformFee === 'number' && Number.isFinite(o.platformFee) && o.platformFee >= 0
+    ? Number(o.platformFee)
+    : 7;
+
+const groupOrdersByCheckout = (orders: Order[]): OrderGroup[] => {
+  const map = new Map<string, Order[]>();
+  const keyOrder: string[] = [];
+  for (const ord of orders) {
+    const key =
+      ord.parentCheckoutId && ord.parentCheckoutId.trim()
+        ? `chk:${ord.parentCheckoutId.trim()}`
+        : `ord:${ord.orderId}`;
+    const existing = map.get(key);
+    if (existing) {
+      existing.push(ord);
+    } else {
+      map.set(key, [ord]);
+      keyOrder.push(key);
+    }
+  }
+  return keyOrder.map((key) => {
+    const list = (map.get(key) || []).slice().sort((a, b) => {
+      const aFee = getSafeOrderPlatformFee(a);
+      const bFee = getSafeOrderPlatformFee(b);
+      if (bFee !== aFee) return bFee - aFee;
+      return a.orderId.localeCompare(b.orderId);
+    });
+    const shopNames: string[] = [];
+    for (const o of list) {
+      if (o.shopName && !shopNames.includes(o.shopName)) {
+        shopNames.push(o.shopName);
+      }
+    }
+    const expiresList = list
+      .map((o) => o.expiresAtMs)
+      .filter((ms): ms is number => typeof ms === 'number' && Number.isFinite(ms) && ms > 0);
+    return {
+      key,
+      primaryOrder: list[0],
+      orders: list,
+      isMultiShop: list.length > 1,
+      shopNames,
+      totalItemsCount: list.reduce((s, o) => s + (o.items?.length || 0), 0),
+      totalWeightKg: list.reduce((s, o) => s + (Number(o.totalWeightKg) || 0), 0),
+      totalSubtotal: list.reduce((s, o) => s + (Number(o.subtotal) || 0), 0),
+      totalDeliveryCharge: list.reduce((s, o) => s + (Number(o.deliveryCharge) || 0), 0),
+      totalPlatformFee: list.reduce((s, o) => s + getSafeOrderPlatformFee(o), 0),
+      totalRiderIncome: list.reduce((s, o) => s + getSafeOrderRiderIncome(o), 0),
+      totalFinalAmount: list.reduce((s, o) => s + (Number(o.finalAmount) || 0), 0),
+      earliestExpiresAtMs: expiresList.length > 0 ? Math.min(...expiresList) : undefined,
+    };
+  });
+};
+
 const getPeriodStartMs = (period: IncomePeriod, nowMs: number): number => {
   if (period === 'all') return 0;
   const d = new Date(nowMs);
@@ -625,9 +701,14 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         'Return Approved',
       ];
       // Only fetch missing product photos for active/opened orders (never blast dozens of reads for incoming/history lists)
+      const previewSiblings = previewOrder
+        ? previewOrder.parentCheckoutId
+          ? availableOrders.filter((o) => o.parentCheckoutId === previewOrder.parentCheckoutId)
+          : [previewOrder]
+        : [];
       const allOrders = [
         ...myOrders.filter((o) => ACTIVE_PHOTO_STATUSES.includes(o.status)),
-        ...(previewOrder ? [previewOrder] : []),
+        ...(previewSiblings.length > 0 ? previewSiblings : previewOrder ? [previewOrder] : []),
         ...(doorstepReturnOrder ? [doorstepReturnOrder] : []),
       ];
 
@@ -1153,20 +1234,28 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     return Math.round(getItemUnitPrice(it) * it.quantity * 100) / 100;
   };
 
-  const handleAutoCancelExpired = async (order: Order) => {
+  const handleAutoCancelExpired = async (orderOrOrders: Order | Order[]) => {
     if (!user || !rider || rider.approvalStatus !== 'approved') return;
-    if (order.riderId || !['Pending', 'Confirmed'].includes(order.status)) return;
+    const targets = (Array.isArray(orderOrOrders) ? orderOrOrders : [orderOrOrders]).filter(
+      (o) => !o.riderId && ['Pending', 'Confirmed'].includes(o.status)
+    );
+    if (targets.length === 0) return;
+    const targetIds = new Set(targets.map((o) => o.orderId));
     try {
-      await updateDoc(doc(db, 'orders', order.orderId), {
-        status: 'Cancelled',
-        cancelReason: 'Auto-cancelled: no rider accepted within the time limit.',
-        updatedAt: serverTimestamp(),
-      });
-      setAvailableOrders((prev) => prev.filter((o) => o.orderId !== order.orderId));
-      setPreviewOrder((prev) => (prev?.orderId === order.orderId ? null : prev));
+      const batch = writeBatch(db);
+      for (const target of targets) {
+        batch.update(doc(db, 'orders', target.orderId), {
+          status: 'Cancelled',
+          cancelReason: 'Auto-cancelled: no rider accepted within the time limit.',
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      setAvailableOrders((prev) => prev.filter((o) => !targetIds.has(o.orderId)));
+      setPreviewOrder((prev) => (prev && targetIds.has(prev.orderId) ? null : prev));
     } catch {
       // Already cancelled or accepted by another user/rider
-      setAvailableOrders((prev) => prev.filter((o) => o.orderId !== order.orderId));
+      setAvailableOrders((prev) => prev.filter((o) => !targetIds.has(o.orderId)));
     }
   };
 
@@ -1236,16 +1325,37 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     }
   };
 
-  const handleIgnoreOrder = async (order: Order) => {
+  const handleIgnoreOrder = async (orderOrOrders: Order | Order[]) => {
     if (!user || !rider || rider.approvalStatus !== 'approved') return;
+    const targets = Array.isArray(orderOrOrders) ? orderOrOrders : [orderOrOrders];
+    if (targets.length === 0) return;
+    const targetIds = new Set(targets.map((o) => o.orderId));
     try {
-      await updateDoc(doc(db, 'orders', order.orderId), {
-        ignoredByRiderIds: arrayUnion(user.uid),
-        updatedAt: serverTimestamp(),
-      });
-      setAvailableOrders((prev) => prev.filter((o) => o.orderId !== order.orderId));
+      if (targets.length === 1) {
+        await updateDoc(doc(db, 'orders', targets[0].orderId), {
+          ignoredByRiderIds: arrayUnion(user.uid),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const batch = writeBatch(db);
+        for (const target of targets) {
+          batch.update(doc(db, 'orders', target.orderId), {
+            ignoredByRiderIds: arrayUnion(user.uid),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+      setAvailableOrders((prev) => prev.filter((o) => !targetIds.has(o.orderId)));
       setPreviewOrder(null);
-      notify(`Order ${order.orderId} ignored. Other eligible riders can still accept it.`, 'info');
+      notify(
+        targets.length > 1
+          ? lang === 'bn'
+            ? `${targets.length}টি দোকানের একত্রিত অর্ডার ইগনোর করা হয়েছে।`
+            : `Ignored combined order across ${targets.length} shops.`
+          : `Order ${targets[0].orderId} ignored. Other eligible riders can still accept it.`,
+        'info'
+      );
     } catch (err) {
       console.error('Ignore order error:', err);
       notify(
@@ -1259,72 +1369,92 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     }
   };
 
-  const handleAtomicAccept = async (order: Order) => {
+  const handleAtomicAccept = async (orderOrOrders: Order | Order[]) => {
     if (!user || !rider) return;
+    const targets = Array.isArray(orderOrOrders) ? orderOrOrders : [orderOrOrders];
+    if (targets.length === 0) return;
     if (rider.approvalStatus !== 'approved') {
       notify('Your rider account must be approved by Admin before accepting orders.', 'error');
       return;
     }
-    if (!authorizedLocationIds.includes(order.locationId)) {
+    if (targets.some((o) => !authorizedLocationIds.includes(o.locationId))) {
       notify('You are not authorized to accept orders outside your assigned locations.', 'error');
       return;
     }
-    const orderRef = doc(db, 'orders', order.orderId);
+    const orderRefs = targets.map((o) => doc(db, 'orders', o.orderId));
     try {
       await runTransaction(db, async (tx) => {
-        const snap = await tx.get(orderRef);
-        if (!snap.exists()) throw new Error('Order no longer exists.');
-        const current = snap.data() as Order;
-        if (current.riderId && current.riderId !== '') {
-          throw new Error('Another rider already accepted this order.');
+        const snaps = await Promise.all(orderRefs.map((ref) => tx.get(ref)));
+        for (const snap of snaps) {
+          if (!snap.exists()) throw new Error('Order no longer exists.');
+          const current = snap.data() as Order;
+          if (current.riderId && current.riderId !== '') {
+            throw new Error('Another rider already accepted this order.');
+          }
+          if ((current.ignoredByRiderIds || []).includes(user.uid)) {
+            throw new Error('You have already ignored this order.');
+          }
+          if (!['Pending', 'Confirmed'].includes(current.status)) {
+            throw new Error('Order is no longer available.');
+          }
         }
-        if ((current.ignoredByRiderIds || []).includes(user.uid)) {
-          throw new Error('You have already ignored this order.');
+        for (const ref of orderRefs) {
+          tx.update(ref, {
+            riderId: user.uid,
+            riderName: rider.fullName,
+            riderPhone: rider.phone,
+            riderVehicle: rider.vehicleType,
+            status: 'Accepted',
+            updatedAt: serverTimestamp(),
+          });
         }
-        if (!['Pending', 'Confirmed'].includes(current.status)) {
-          throw new Error('Order is no longer available.');
-        }
-        tx.update(orderRef, {
-          riderId: user.uid,
-          riderName: rider.fullName,
-          riderPhone: rider.phone,
-          riderVehicle: rider.vehicleType,
-          status: 'Accepted',
-          updatedAt: serverTimestamp(),
-        });
       });
 
-      // Notify customer immediately with accepted rider profile (no OTP)
+      const primary = targets[0];
+      const shopSummary = Array.from(new Set(targets.map((o) => o.shopName))).join(', ');
       const nId = `NTF-${Date.now()}-ACC`;
       await setDoc(doc(db, 'notifications', nId), {
         notificationId: nId,
-        recipientId: order.customerId,
-        title: `Rider assigned for ${order.orderId}`,
-        body: `${rider.fullName} (${rider.vehicleType}) · ${rider.phone} accepted your order. Live chat is now open.`,
+        recipientId: primary.customerId,
+        title:
+          targets.length > 1
+            ? `Rider assigned for ${targets.length} shops (${primary.orderId})`
+            : `Rider assigned for ${primary.orderId}`,
+        body:
+          targets.length > 1
+            ? `${rider.fullName} (${rider.vehicleType}) · ${rider.phone} accepted your combined order (${shopSummary}). Live chat is now open.`
+            : `${rider.fullName} (${rider.vehicleType}) · ${rider.phone} accepted your order. Live chat is now open.`,
         type: 'rider_accepted',
-        orderId: order.orderId,
+        orderId: primary.orderId,
         isRead: false,
         createdAt: serverTimestamp(),
       }).catch(() => {});
 
-      // Update local state immediately so rider sees the accepted order live without refreshing
-      const acceptedOrder: Order = {
-        ...order,
+      const targetIds = new Set(targets.map((o) => o.orderId));
+      const acceptedOrders: Order[] = targets.map((o) => ({
+        ...o,
         riderId: user.uid,
         riderName: rider.fullName,
         riderPhone: rider.phone,
         riderVehicle: rider.vehicleType,
         status: 'Accepted',
-      };
-      setAvailableOrders((prev) => prev.filter((o) => o.orderId !== order.orderId));
+      }));
+      setAvailableOrders((prev) => prev.filter((o) => !targetIds.has(o.orderId)));
       setMyOrders((prev) => {
-        const next = [acceptedOrder, ...prev.filter((o) => o.orderId !== order.orderId)];
+        const next = [...acceptedOrders, ...prev.filter((o) => !targetIds.has(o.orderId))];
         next.sort((a, b) => b.orderId.localeCompare(a.orderId));
         return next;
       });
       setPreviewOrder(null);
       setRiderTab('active');
-      notify(`Accepted ${order.orderId}. Customer contact and chat are now unlocked.`, 'success');
+      notify(
+        targets.length > 1
+          ? lang === 'bn'
+            ? `${targets.length}টি দোকানের একত্রিত অর্ডার গ্রহণ করা হয়েছে। কাস্টমার যোগাযোগ এখন চালু।`
+            : `Accepted combined order across ${targets.length} shops. Customer contact and chat are now unlocked.`
+          : `Accepted ${primary.orderId}. Customer contact and chat are now unlocked.`,
+        'success'
+      );
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to accept order.', 'error');
     }
@@ -2698,6 +2828,8 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
           return true;
         });
         const displayedOrders = riderTab === 'history' ? filteredHistoryList : activeList;
+        const groupedAvailableOrders = groupOrdersByCheckout(availableOrders);
+        const groupedDisplayedOrders = groupOrdersByCheckout(displayedOrders);
         return (
           <>
 
@@ -2724,8 +2856,8 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-lg font-semibold text-slate-900">
             {lang === 'bn'
-              ? `নতুন অর্ডার রিকোয়েস্ট (${availableOrders.length})`
-              : `Incoming order requests (${availableOrders.length})`}
+              ? `নতুন অর্ডার রিকোয়েস্ট (${groupedAvailableOrders.length})`
+              : `Incoming order requests (${groupedAvailableOrders.length})`}
           </h2>
           <button
             type="button"
@@ -2737,109 +2869,155 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
             {lang === 'bn' ? 'রিফ্রেশ' : 'Refresh'}
           </button>
         </div>
-        {availableOrders.length === 0 ? (
+        {groupedAvailableOrders.length === 0 ? (
           <div className="border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
             No unassigned orders in your assigned locations right now.
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {availableOrders.map((ord) => (
-              <div key={ord.orderId} className="border border-slate-200 rounded-xl p-5 bg-white space-y-3">
-                <div className="flex justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2 mb-1">
-                      <p className="text-xs font-mono text-slate-500">{ord.orderId}</p>
-                      {ord.expiresAtMs && (
-                        <OrderCountdown
-                          expiresAtMs={ord.expiresAtMs}
-                          lang={lang}
-                          compact
-                          onExpire={() => void handleAutoCancelExpired(ord)}
-                        />
-                      )}
+            {groupedAvailableOrders.map((group) => {
+              const ord = group.primaryOrder;
+              const allItemsWithShop = group.orders.flatMap((o) =>
+                o.items.map((it) => ({ orderId: o.orderId, shopName: o.shopName, item: it }))
+              );
+              const previewLimit = group.isMultiShop ? 4 : 3;
+              const visibleItems = allItemsWithShop.slice(0, previewLimit);
+              return (
+                <div
+                  key={group.key}
+                  className={`border rounded-xl p-5 bg-white space-y-3 ${
+                    group.isMultiShop ? 'border-emerald-300 ring-1 ring-emerald-100' : 'border-slate-200'
+                  }`}
+                >
+                  <div className="flex justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 mb-1">
+                        <p className="text-xs font-mono text-slate-500">
+                          {group.isMultiShop
+                            ? ord.parentCheckoutId || ord.orderId
+                            : ord.orderId}
+                        </p>
+                        {group.isMultiShop && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800">
+                            {lang === 'bn'
+                              ? `${group.orders.length}টি দোকান একসাথে`
+                              : `${group.orders.length} shops together`}
+                          </span>
+                        )}
+                        {group.earliestExpiresAtMs && (
+                          <OrderCountdown
+                            expiresAtMs={group.earliestExpiresAtMs}
+                            lang={lang}
+                            compact
+                            onExpire={() => void handleAutoCancelExpired(group.orders)}
+                          />
+                        )}
+                      </div>
+                      <h3 className="text-base font-semibold text-slate-900 line-clamp-2">
+                        {group.shopNames.join(' + ')}
+                      </h3>
+                      <p className="text-xs text-slate-600 truncate">{ord.locationLabel}</p>
                     </div>
-                    <h3 className="text-base font-semibold text-slate-900 truncate">{ord.shopName}</h3>
-                    <p className="text-xs text-slate-600 truncate">{ord.locationLabel}</p>
+                    <div className="text-right shrink-0">
+                      <p className="text-xs text-slate-500">{lang === 'bn' ? 'মোট ডেলিভারি' : 'Delivery'}</p>
+                      <p className="font-mono font-bold text-emerald-700 text-lg tabular-nums">
+                        {formatBDT(group.totalDeliveryCharge)}
+                      </p>
+                      <p className="text-[10px] font-mono text-slate-500 tabular-nums">
+                        {lang === 'bn'
+                          ? `ফি: ${formatBDT(group.totalPlatformFee)} · আয়: ${formatBDT(group.totalRiderIncome)}`
+                          : `Fee: ${formatBDT(group.totalPlatformFee)} · Earn: ${formatBDT(group.totalRiderIncome)}`}
+                      </p>
+                    </div>
                   </div>
-                  <div className="text-right shrink-0">
-                    <p className="text-xs text-slate-500">{lang === 'bn' ? 'ডেলিভারি চার্জ' : 'Delivery'}</p>
-                    <p className="font-mono font-bold text-emerald-700 text-lg tabular-nums">
-                      {formatBDT(ord.deliveryCharge)}
-                    </p>
-                    <p className="text-[10px] font-mono text-slate-500 tabular-nums">
-                      {lang === 'bn' ? `প্ল্যাটফর্ম ফি: ${formatBDT(ord.platformFee ?? 7)}` : `Platform fee: ${formatBDT(ord.platformFee ?? 7)}`}
-                    </p>
-                  </div>
-                </div>
 
-                {/* Product photo + name + price preview strip */}
-                <div className="space-y-2 border-t border-b border-slate-100 py-2.5">
-                  {ord.items.slice(0, 3).map((it) => {
-                    const photo = getItemPhoto(it);
-                    const unitPrice = getItemUnitPrice(it);
-                    const itemName = lang === 'bn' ? it.nameBn || it.name : it.name;
-                    return (
-                      <div key={it.productId} className="flex items-center gap-2.5">
-                        <button
-                          type="button"
-                          onClick={() => photo && setZoomedPhoto({ label: itemName, src: photo })}
-                          className="w-11 h-11 rounded-lg overflow-hidden border border-slate-200 bg-slate-50 shrink-0 cursor-pointer"
-                        >
-                          <SafeImage src={photo} alt={itemName} className="w-full h-full object-cover" />
-                        </button>
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-semibold text-slate-900 truncate">{itemName}</p>
-                          <p className="text-[11px] text-slate-500 font-mono tabular-nums">
-                            {it.measureLabel
-                              ? `${it.measureLabel} (${formatBDT(unitPrice)} / ${formatProductPackLabel(it, lang)})`
-                              : `${formatBDT(unitPrice)} / ${formatProductPackLabel(it, lang)} · ${formatMeasureQuantity(it.quantity, it.unit, it.unitType, lang, it.weightKg)}`}
+                  {/* Product photo + name + price preview strip */}
+                  <div className="space-y-2 border-t border-b border-slate-100 py-2.5">
+                    {visibleItems.map(({ orderId, shopName, item: it }) => {
+                      const photo = getItemPhoto(it);
+                      const unitPrice = getItemUnitPrice(it);
+                      const itemName = lang === 'bn' ? it.nameBn || it.name : it.name;
+                      return (
+                        <div key={`${orderId}-${it.productId}`} className="flex items-center gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => photo && setZoomedPhoto({ label: itemName, src: photo })}
+                            className="w-11 h-11 rounded-lg overflow-hidden border border-slate-200 bg-slate-50 shrink-0 cursor-pointer"
+                          >
+                            <SafeImage src={photo} alt={itemName} className="w-full h-full object-cover" />
+                          </button>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-semibold text-slate-900 truncate">{itemName}</p>
+                            {group.isMultiShop && (
+                              <p className="text-[10px] font-medium text-emerald-700 truncate">{shopName}</p>
+                            )}
+                            <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+                              {it.measureLabel
+                                ? `${it.measureLabel} (${formatBDT(unitPrice)} / ${formatProductPackLabel(it, lang)})`
+                                : `${formatBDT(unitPrice)} / ${formatProductPackLabel(it, lang)} · ${formatMeasureQuantity(it.quantity, it.unit, it.unitType, lang, it.weightKg)}`}
+                            </p>
+                          </div>
+                          <p className="text-xs font-mono font-semibold text-slate-900 tabular-nums shrink-0">
+                            {formatBDT(getItemLineTotal(it))}
                           </p>
                         </div>
-                        <p className="text-xs font-mono font-semibold text-slate-900 tabular-nums shrink-0">
-                          {formatBDT(getItemLineTotal(it))}
-                        </p>
-                      </div>
-                    );
-                  })}
-                  {ord.items.length > 3 && (
-                    <p className="text-[11px] text-emerald-700 font-medium">
-                      + {ord.items.length - 3} {lang === 'bn' ? 'টি আরও পণ্য দেখতে বিস্তারিত খুলুন' : 'more item(s) — inspect order'}
-                    </p>
-                  )}
-                </div>
+                      );
+                    })}
+                    {allItemsWithShop.length > previewLimit && (
+                      <p className="text-[11px] text-emerald-700 font-medium">
+                        + {allItemsWithShop.length - previewLimit}{' '}
+                        {lang === 'bn' ? 'টি আরও পণ্য দেখতে বিস্তারিত খুলুন' : 'more item(s) — inspect order'}
+                      </p>
+                    )}
+                  </div>
 
-                <p className="text-xs font-mono text-slate-600 tabular-nums">
-                  {ord.items.length} item(s) · {formatKg(ord.totalWeightKg)} · Total: {formatBDT(ord.finalAmount)}
-                </p>
-                <p className="text-[11px] text-slate-500 flex items-center gap-1">
-                  <Lock className="w-3 h-3 shrink-0" />
-                  Customer contact details &amp; OTP are protected until acceptance.
-                </p>
-                <div className="grid grid-cols-2 gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setPreviewOrder(ord)}
-                    className="col-span-2 py-2 text-xs font-medium border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer"
-                  >
-                    {lang === 'bn' ? 'সব পণ্যের ছবি ও বিস্তারিত দেখুন' : 'Inspect order details'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleIgnoreOrder(ord)}
-                    className="py-2.5 text-xs font-semibold border border-red-200 text-red-700 rounded-lg hover:bg-red-50 cursor-pointer"
-                  >
-                    {t.ignoreOrder}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleAtomicAccept(ord)}
-                    className="py-2.5 bg-emerald-700 text-white text-xs font-semibold rounded-lg hover:bg-emerald-800 cursor-pointer"
-                  >
-                    {t.acceptOrder}
-                  </button>
+                  <p className="text-xs font-mono text-slate-600 tabular-nums">
+                    {group.isMultiShop
+                      ? lang === 'bn'
+                        ? `${group.orders.length}টি দোকান · ${group.totalItemsCount} টি পণ্য · ${formatKg(group.totalWeightKg)} · মোট: ${formatBDT(group.totalFinalAmount)}`
+                        : `${group.orders.length} shops · ${group.totalItemsCount} item(s) · ${formatKg(group.totalWeightKg)} · Total: ${formatBDT(group.totalFinalAmount)}`
+                      : `${group.totalItemsCount} item(s) · ${formatKg(group.totalWeightKg)} · Total: ${formatBDT(group.totalFinalAmount)}`}
+                  </p>
+                  <p className="text-[11px] text-slate-500 flex items-center gap-1">
+                    <Lock className="w-3 h-3 shrink-0" />
+                    Customer contact details &amp; OTP are protected until acceptance.
+                  </p>
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewOrder(ord)}
+                      className="col-span-2 py-2 text-xs font-medium border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer"
+                    >
+                      {group.isMultiShop
+                        ? lang === 'bn'
+                          ? 'সব দোকানের পণ্য ও একত্রিত হিসাব দেখুন'
+                          : 'Inspect combined shops & details'
+                        : lang === 'bn'
+                          ? 'সব পণ্যের ছবি ও বিস্তারিত দেখুন'
+                          : 'Inspect order details'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleIgnoreOrder(group.orders)}
+                      className="py-2.5 text-xs font-semibold border border-red-200 text-red-700 rounded-lg hover:bg-red-50 cursor-pointer"
+                    >
+                      {t.ignoreOrder}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleAtomicAccept(group.orders)}
+                      className="py-2.5 bg-emerald-700 text-white text-xs font-semibold rounded-lg hover:bg-emerald-800 cursor-pointer"
+                    >
+                      {group.isMultiShop
+                        ? lang === 'bn'
+                          ? `সবগুলো গ্রহণ করুন (${group.orders.length})`
+                          : `Accept all (${group.orders.length})`
+                        : t.acceptOrder}
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>
@@ -2895,7 +3073,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
             </div>
           )}
         </div>
-        {displayedOrders.length === 0 ? (
+        {groupedDisplayedOrders.length === 0 ? (
           <div className="border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
             {riderTab === 'history'
               ? lang === 'bn'
@@ -2904,22 +3082,40 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
               : 'Accept an incoming request to start delivering.'}
           </div>
         ) : (
-          displayedOrders.map((ord) => {
-            const active = ['Accepted', 'Shopping / Preparing', 'Picked Up', 'On The Way'].includes(ord.status);
-            const contact = privateContacts[ord.orderId];
-            const dPhotos = deliveryPhotos[ord.orderId];
-            return (
-              <div
-                key={ord.orderId}
-                className={`rounded-xl p-5 bg-white space-y-4 border-2 ${
-                  ord.status === 'Delivered'
-                    ? 'border-emerald-300'
-                    : ord.status === 'Cancelled' || ord.status === 'Returned'
-                      ? 'border-red-300'
-                      : 'border-slate-200'
-                }`}
-              >
-                <div className="flex flex-wrap justify-between gap-2 pb-3 border-b border-slate-100">
+          groupedDisplayedOrders.map((group) => {
+            const firstContact = group.orders
+              .map((o) => privateContacts[o.orderId])
+              .find((c) => Boolean(c));
+            const allDelivered = group.orders.every((o) => o.status === 'Delivered');
+            const anyFailed = group.orders.some(
+              (o) => o.status === 'Cancelled' || o.status === 'Returned'
+            );
+            const renderOrderCard = (ord: Order, nested: boolean) => {
+              const active = ['Accepted', 'Shopping / Preparing', 'Picked Up', 'On The Way'].includes(ord.status);
+              const contact = privateContacts[ord.orderId];
+              const dPhotos = deliveryPhotos[ord.orderId];
+              return (
+                <div
+                  key={ord.orderId}
+                  className={
+                    nested
+                      ? `rounded-xl p-4 bg-white space-y-3 border ${
+                          ord.status === 'Delivered'
+                            ? 'border-emerald-200'
+                            : ord.status === 'Cancelled' || ord.status === 'Returned'
+                              ? 'border-red-200'
+                              : 'border-slate-200'
+                        }`
+                      : `rounded-xl p-5 bg-white space-y-4 border-2 ${
+                          ord.status === 'Delivered'
+                            ? 'border-emerald-300'
+                            : ord.status === 'Cancelled' || ord.status === 'Returned'
+                              ? 'border-red-300'
+                              : 'border-slate-200'
+                        }`
+                  }
+                >
+                  <div className="flex flex-wrap justify-between gap-2 pb-3 border-b border-slate-100">
                   <div>
                     <div className="flex flex-wrap items-center gap-2 mb-1">
                       <p className="text-xs font-mono text-slate-500">{ord.orderId}</p>
@@ -3274,6 +3470,88 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                         ফেরত পণ্য দোকানদারকে বুঝিয়ে দিন
                       </button>
                     )}
+                  </div>
+                </div>
+              );
+            };
+
+            if (!group.isMultiShop) {
+              return renderOrderCard(group.primaryOrder, false);
+            }
+
+            const deliveredCount = group.orders.filter((o) => o.status === 'Delivered').length;
+            const totalDueAmount = group.orders
+              .filter((o) => o.shopPaymentStatus === 'due' && o.subtotal > 0)
+              .reduce((s, o) => s + o.subtotal, 0);
+
+            return (
+              <div
+                key={group.key}
+                className={`rounded-2xl p-4 sm:p-5 bg-slate-50/70 space-y-4 border-2 ${
+                  allDelivered
+                    ? 'border-emerald-300'
+                    : anyFailed
+                      ? 'border-red-300'
+                      : 'border-emerald-400/70'
+                }`}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-200">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] font-bold px-2.5 py-0.5 rounded bg-emerald-700 text-white">
+                        {lang === 'bn'
+                          ? `${group.orders.length}টি দোকান একসাথে`
+                          : `${group.orders.length} shops together`}
+                      </span>
+                      <span className="text-xs font-mono text-slate-500">
+                        {group.primaryOrder.parentCheckoutId || group.primaryOrder.orderId}
+                      </span>
+                      <span className="text-[11px] font-semibold text-slate-600">
+                        · {lang === 'bn'
+                          ? `${deliveredCount}/${group.orders.length}টি সম্পন্ন`
+                          : `${deliveredCount}/${group.orders.length} delivered`}
+                      </span>
+                      {totalDueAmount > 0 && (
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900">
+                          {lang === 'bn'
+                            ? `মোট দোকানের ডিউ: ${formatBDT(totalDueAmount)}`
+                            : `Total shop due: ${formatBDT(totalDueAmount)}`}
+                        </span>
+                      )}
+                    </div>
+                    <h3 className="text-base font-bold text-slate-900">
+                      {group.shopNames.join(' + ')}
+                      {firstContact?.customerName ? ` → ${firstContact.customerName}` : ''}
+                    </h3>
+                    <p className="text-xs text-slate-600">
+                      {firstContact
+                        ? `${firstContact.deliveryAddress} · ${firstContact.customerPhone}`
+                        : group.primaryOrder.locationLabel}
+                    </p>
+                  </div>
+                  <div className="text-right font-mono tabular-nums shrink-0">
+                    <p className="text-[11px] text-slate-500">
+                      {lang === 'bn'
+                        ? `সর্বমোট বিল (${group.primaryOrder.paymentMethod.toUpperCase()})`
+                        : `Combined total (${group.primaryOrder.paymentMethod.toUpperCase()})`}
+                    </p>
+                    <p className="text-lg font-bold text-slate-900">
+                      {formatBDT(group.totalFinalAmount)}
+                    </p>
+                    <p className="text-[11px] text-slate-600">
+                      {lang === 'bn'
+                        ? `ডেলিভারি: ${formatBDT(group.totalDeliveryCharge)} · ফি: ${formatBDT(group.totalPlatformFee)}`
+                        : `Delivery: ${formatBDT(group.totalDeliveryCharge)} · Fee: ${formatBDT(group.totalPlatformFee)}`}
+                    </p>
+                    <p className="text-[11px] font-semibold text-emerald-700">
+                      {lang === 'bn'
+                        ? `মোট রাইডার আয়: ${formatBDT(group.totalRiderIncome)} · ${formatKg(group.totalWeightKg)}`
+                        : `Total earn: ${formatBDT(group.totalRiderIncome)} · ${formatKg(group.totalWeightKg)}`}
+                    </p>
+                  </div>
+                </div>
+                <div className="space-y-3">
+                  {group.orders.map((ord) => renderOrderCard(ord, true))}
                 </div>
               </div>
             );
@@ -3286,106 +3564,169 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       })()}
 
       {/* INCOMING ORDER DETAILS MODAL (Accept / Ignore) */}
-      {previewOrder && (
-        <div className="fixed inset-0 z-[80] bg-slate-900/45 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">
-                  {lang === 'bn' ? 'অর্ডারের বিস্তারিত ও পণ্যের ছবি' : 'Incoming Order Request'}
-                </h3>
-                <div className="flex flex-wrap items-center gap-2 mt-0.5">
-                  <p className="text-xs font-mono text-slate-500">{previewOrder.orderId}</p>
-                  {previewOrder.expiresAtMs && (
-                    <OrderCountdown
-                      expiresAtMs={previewOrder.expiresAtMs}
-                      lang={lang}
-                      compact
-                      onExpire={() => void handleAutoCancelExpired(previewOrder)}
-                    />
-                  )}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPreviewOrder(null)}
-                className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-1.5 text-sm">
-              <p><strong>{lang === 'bn' ? 'দোকান:' : 'Shop:'}</strong> {previewOrder.shopName}</p>
-              <p className="text-xs text-slate-600">{previewOrder.shopAddress}</p>
-              <p><strong>{lang === 'bn' ? 'ডেলিভারি লোকেশন:' : 'Delivery location:'}</strong> {previewOrder.locationLabel || getLocationLabel({ districtId: previewOrder.districtId, upazilaId: previewOrder.upazilaId, unionVillageId: previewOrder.unionVillageId, neighborhoodId: previewOrder.neighborhoodId }, locations, lang)}</p>
-            </div>
-
-            <div className="border-t border-b border-slate-200 py-3 space-y-2.5 max-h-[40vh] overflow-y-auto pr-1">
-              <p className="text-xs font-semibold text-slate-800">
-                {lang === 'bn' ? 'অর্ডারকৃত পণ্যসমূহ (ছবি, নাম ও দাম)' : 'Ordered products (photo, name & price)'}
-              </p>
-              {previewOrder.items.map((it) => {
-                const photo = getItemPhoto(it);
-                const unitPrice = getItemUnitPrice(it);
-                const itemName = lang === 'bn' ? it.nameBn || it.name : it.name;
-                return (
-                  <div key={it.productId} className="flex items-center gap-3 p-2 rounded-lg bg-slate-50 border border-slate-100">
-                    <button
-                      type="button"
-                      onClick={() => photo && setZoomedPhoto({ label: itemName, src: photo })}
-                      className="w-14 h-14 rounded-lg overflow-hidden border border-slate-200 bg-white shrink-0 cursor-pointer"
-                    >
-                      <SafeImage src={photo} alt={itemName} className="w-full h-full object-cover" />
-                    </button>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-semibold text-slate-900 truncate">{itemName}</p>
-                      <p className="text-xs text-slate-600 font-mono tabular-nums">
-                        {it.measureLabel
-                          ? `${it.measureLabel} (${formatBDT(unitPrice)} / ${formatProductPackLabel(it, lang)})`
-                          : `${formatBDT(unitPrice)} / ${formatProductPackLabel(it, lang)} · ${formatMeasureQuantity(it.quantity, it.unit, it.unitType, lang, it.weightKg)}`}
-                      </p>
-                    </div>
-                    <p className="text-sm font-mono font-bold text-slate-900 tabular-nums shrink-0">
-                      {formatBDT(getItemLineTotal(it))}
+      {previewOrder && (() => {
+        const previewSiblings = previewOrder.parentCheckoutId
+          ? availableOrders.filter((o) => o.parentCheckoutId === previewOrder.parentCheckoutId)
+          : [previewOrder];
+        const previewGroup = groupOrdersByCheckout(
+          previewSiblings.length > 0 ? previewSiblings : [previewOrder]
+        )[0];
+        return (
+          <div className="fixed inset-0 z-[80] bg-slate-900/45 flex items-center justify-center p-4">
+            <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg p-6 space-y-4 shadow-xl">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    {previewGroup.isMultiShop
+                      ? lang === 'bn'
+                        ? `একত্রিত অর্ডার বিস্তারিত (${previewGroup.orders.length}টি দোকান)`
+                        : `Combined Order Request (${previewGroup.orders.length} shops)`
+                      : lang === 'bn'
+                        ? 'অর্ডারের বিস্তারিত ও পণ্যের ছবি'
+                        : 'Incoming Order Request'}
+                  </h3>
+                  <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                    <p className="text-xs font-mono text-slate-500">
+                      {previewGroup.isMultiShop
+                        ? previewGroup.primaryOrder.parentCheckoutId || previewGroup.primaryOrder.orderId
+                        : previewGroup.primaryOrder.orderId}
                     </p>
+                    {previewGroup.earliestExpiresAtMs && (
+                      <OrderCountdown
+                        expiresAtMs={previewGroup.earliestExpiresAtMs}
+                        lang={lang}
+                        compact
+                        onExpire={() => void handleAutoCancelExpired(previewGroup.orders)}
+                      />
+                    )}
                   </div>
-                );
-              })}
-            </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPreviewOrder(null)}
+                  className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
 
-            <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums bg-slate-50 p-3 rounded-lg">
-              <span>{lang === 'bn' ? 'মোট বিল:' : 'Order total:'} <strong>{formatBDT(previewOrder.finalAmount)}</strong></span>
-              <span>{lang === 'bn' ? 'ডেলিভারি চার্জ:' : 'Delivery charge:'} <strong>{formatBDT(previewOrder.deliveryCharge)}</strong></span>
-              <span>{lang === 'bn' ? 'প্ল্যাটফর্ম ফি:' : 'Platform fee:'} <strong className="text-slate-900">{formatBDT(previewOrder.platformFee ?? 7)}</strong></span>
-              <span>{lang === 'bn' ? 'মোট ওজন:' : 'Weight:'} <strong>{formatKg(previewOrder.totalWeightKg)}</strong></span>
-            </div>
+              <div className="space-y-1.5 text-sm">
+                <p>
+                  <strong>{lang === 'bn' ? (previewGroup.isMultiShop ? 'দোকানসমূহ:' : 'দোকান:') : previewGroup.isMultiShop ? 'Shops:' : 'Shop:'}</strong>{' '}
+                  {previewGroup.shopNames.join(' + ')}
+                </p>
+                {!previewGroup.isMultiShop && previewGroup.primaryOrder.shopAddress && (
+                  <p className="text-xs text-slate-600">{previewGroup.primaryOrder.shopAddress}</p>
+                )}
+                <p>
+                  <strong>{lang === 'bn' ? 'ডেলিভারি লোকেশন:' : 'Delivery location:'}</strong>{' '}
+                  {previewGroup.primaryOrder.locationLabel ||
+                    getLocationLabel(
+                      {
+                        districtId: previewGroup.primaryOrder.districtId,
+                        upazilaId: previewGroup.primaryOrder.upazilaId,
+                        unionVillageId: previewGroup.primaryOrder.unionVillageId,
+                        neighborhoodId: previewGroup.primaryOrder.neighborhoodId,
+                      },
+                      locations,
+                      lang
+                    )}
+                </p>
+              </div>
 
-            <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
-              <Lock className="w-3.5 h-3.5 shrink-0" />
-              Customer phone, full street address, and delivery OTP remain protected until you accept this order.
-            </p>
+              <div className="border-t border-b border-slate-200 py-3 space-y-3 max-h-[42vh] overflow-y-auto pr-1">
+                {previewGroup.orders.map((subOrd, idx) => (
+                  <div key={subOrd.orderId} className="space-y-2">
+                    {previewGroup.isMultiShop && (
+                      <div className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-emerald-50 border border-emerald-200">
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-emerald-900 truncate">
+                            {lang === 'bn' ? `দোকান ${idx + 1}: ` : `Shop ${idx + 1}: `}
+                            {subOrd.shopName}
+                          </p>
+                          {subOrd.shopAddress && (
+                            <p className="text-[10px] text-emerald-800/80 truncate">{subOrd.shopAddress}</p>
+                          )}
+                        </div>
+                        <span className="text-xs font-mono font-semibold text-emerald-900 shrink-0 tabular-nums">
+                          {formatBDT(subOrd.subtotal)}
+                        </span>
+                      </div>
+                    )}
+                    {!previewGroup.isMultiShop && (
+                      <p className="text-xs font-semibold text-slate-800">
+                        {lang === 'bn' ? 'অর্ডারকৃত পণ্যসমূহ (ছবি, নাম ও দাম)' : 'Ordered products (photo, name & price)'}
+                      </p>
+                    )}
+                    {subOrd.items.map((it) => {
+                      const photo = getItemPhoto(it);
+                      const unitPrice = getItemUnitPrice(it);
+                      const itemName = lang === 'bn' ? it.nameBn || it.name : it.name;
+                      return (
+                        <div key={`${subOrd.orderId}-${it.productId}`} className="flex items-center gap-3 p-2 rounded-lg bg-slate-50 border border-slate-100">
+                          <button
+                            type="button"
+                            onClick={() => photo && setZoomedPhoto({ label: itemName, src: photo })}
+                            className="w-14 h-14 rounded-lg overflow-hidden border border-slate-200 bg-white shrink-0 cursor-pointer"
+                          >
+                            <SafeImage src={photo} alt={itemName} className="w-full h-full object-cover" />
+                          </button>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-semibold text-slate-900 truncate">{itemName}</p>
+                            <p className="text-xs text-slate-600 font-mono tabular-nums">
+                              {it.measureLabel
+                                ? `${it.measureLabel} (${formatBDT(unitPrice)} / ${formatProductPackLabel(it, lang)})`
+                                : `${formatBDT(unitPrice)} / ${formatProductPackLabel(it, lang)} · ${formatMeasureQuantity(it.quantity, it.unit, it.unitType, lang, it.weightKg)}`}
+                            </p>
+                          </div>
+                          <p className="text-sm font-mono font-bold text-slate-900 tabular-nums shrink-0">
+                            {formatBDT(getItemLineTotal(it))}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
 
-            <div className="grid grid-cols-2 gap-3 pt-1">
-              <button
-                type="button"
-                onClick={() => void handleIgnoreOrder(previewOrder)}
-                className="py-2.5 border border-red-200 text-red-700 text-sm font-semibold rounded-lg hover:bg-red-50 cursor-pointer"
-              >
-                {t.ignoreOrder}
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleAtomicAccept(previewOrder)}
-                className="inline-flex items-center justify-center gap-1.5 py-2.5 bg-emerald-700 text-white text-sm font-semibold rounded-lg hover:bg-emerald-800 cursor-pointer"
-              >
-                <Check className="w-4 h-4" />
-                {t.acceptOrder}
-              </button>
+              <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums bg-slate-50 p-3 rounded-lg">
+                <span>{lang === 'bn' ? 'মোট বিল:' : 'Order total:'} <strong>{formatBDT(previewGroup.totalFinalAmount)}</strong></span>
+                <span>{lang === 'bn' ? 'ডেলিভারি চার্জ:' : 'Delivery charge:'} <strong>{formatBDT(previewGroup.totalDeliveryCharge)}</strong></span>
+                <span>{lang === 'bn' ? 'প্ল্যাটফর্ম ফি:' : 'Platform fee:'} <strong className="text-slate-900">{formatBDT(previewGroup.totalPlatformFee)}</strong></span>
+                <span>{lang === 'bn' ? 'রাইডার আয়:' : 'Rider earn:'} <strong className="text-emerald-700">{formatBDT(previewGroup.totalRiderIncome)}</strong></span>
+                <span className="col-span-2">{lang === 'bn' ? 'মোট ওজন:' : 'Weight:'} <strong>{formatKg(previewGroup.totalWeightKg)}</strong></span>
+              </div>
+
+              <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                Customer phone, full street address, and delivery OTP remain protected until you accept this order.
+              </p>
+
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void handleIgnoreOrder(previewGroup.orders)}
+                  className="py-2.5 border border-red-200 text-red-700 text-sm font-semibold rounded-lg hover:bg-red-50 cursor-pointer"
+                >
+                  {t.ignoreOrder}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleAtomicAccept(previewGroup.orders)}
+                  className="inline-flex items-center justify-center gap-1.5 py-2.5 bg-emerald-700 text-white text-sm font-semibold rounded-lg hover:bg-emerald-800 cursor-pointer"
+                >
+                  <Check className="w-4 h-4" />
+                  {previewGroup.isMultiShop
+                    ? lang === 'bn'
+                      ? `সব গ্রহণ করুন (${previewGroup.orders.length})`
+                      : `Accept all (${previewGroup.orders.length})`
+                    : t.acceptOrder}
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {zoomedPhoto && (
         <div
