@@ -93,6 +93,11 @@ import { OrderChatModal } from '../OrderChatModal';
 import { OrderCountdown } from '../OrderCountdown';
 import { OrderMemoModal } from '../OrderMemoModal';
 import { formatShopPaymentMethod, isMemoAvailableForOrder } from '../../lib/memoExport';
+import {
+  buildCombinedMemoOrder,
+  getGroupOverallStatus,
+  groupOrdersByCheckout,
+} from '../../lib/orderGroups';
 import { LocationManagementSection } from './LocationManagementSection';
 import { CatalogManagementSection } from './CatalogManagementSection';
 import { HeroBannerManagementSection } from './HeroBannerManagementSection';
@@ -1225,23 +1230,32 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   };
 
-  const handleReassignOrderRider = async (order: Order, nextRiderId: string) => {
+  const handleReassignOrderRider = async (orderOrOrders: Order | Order[], nextRiderId: string) => {
+    const targets = Array.isArray(orderOrOrders) ? orderOrOrders : [orderOrOrders];
+    if (targets.length === 0) return;
+    const primary = targets[0];
+    const refLabel =
+      targets.length > 1 ? primary.parentCheckoutId || primary.orderId : primary.orderId;
     try {
+      const batch = writeBatch(db);
       if (!nextRiderId) {
-        await updateDoc(doc(db, 'orders', order.orderId), {
-          riderId: '',
-          riderName: '',
-          riderPhone: '',
-          riderVehicle: '',
-          status: 'Pending',
-          updatedAt: serverTimestamp(),
-        });
+        for (const target of targets) {
+          batch.update(doc(db, 'orders', target.orderId), {
+            riderId: '',
+            riderName: '',
+            riderPhone: '',
+            riderVehicle: '',
+            status: 'Pending',
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
         await recordAudit(
           'order_unassign_rider',
-          `orders/${order.orderId}`,
-          `Removed rider ${order.riderId}; returned to Pending`
+          `orders/${primary.orderId}`,
+          `Removed rider ${primary.riderId} from ${refLabel} (${targets.length} shop order(s)); returned to Pending`
         );
-        notify(`Order ${order.orderId} unassigned and returned to Pending.`, 'success');
+        notify(`Order ${refLabel} unassigned and returned to Pending.`, 'success');
         return;
       }
 
@@ -1250,41 +1264,47 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         notify('Select an approved rider.', 'error');
         return;
       }
-      const nextStatus =
-        order.status === 'Pending' || order.status === 'Confirmed' ? 'Accepted' : order.status;
+      for (const target of targets) {
+        const nextStatus =
+          target.status === 'Pending' || target.status === 'Confirmed' ? 'Accepted' : target.status;
+        batch.update(doc(db, 'orders', target.orderId), {
+          riderId: rider.riderId,
+          riderName: rider.fullName,
+          riderPhone: rider.phone,
+          riderVehicle: rider.vehicleType,
+          status: nextStatus,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
 
-      await updateDoc(doc(db, 'orders', order.orderId), {
-        riderId: rider.riderId,
-        riderName: rider.fullName,
-        riderPhone: rider.phone,
-        riderVehicle: rider.vehicleType,
-        status: nextStatus,
-        updatedAt: serverTimestamp(),
-      });
-
+      const shopNamesLabel = Array.from(new Set(targets.map((o) => o.shopName))).join(' + ');
       const notifId = `NOTIF-REASSIGN-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
       await setDoc(doc(db, 'notifications', notifId), {
         notificationId: notifId,
         recipientId: rider.riderId,
-        title: `Assigned Order ${order.orderId}`,
-        body: `Super Admin assigned you to deliver from ${order.shopName} (${order.locationLabel || order.locationId}).`,
+        title:
+          targets.length > 1
+            ? `Assigned Order ${refLabel} (${targets.length} shops)`
+            : `Assigned Order ${primary.orderId}`,
+        body: `Super Admin assigned you to deliver from ${shopNamesLabel} (${primary.locationLabel || primary.locationId}).`,
         type: 'order_update',
-        orderId: order.orderId,
+        orderId: primary.orderId,
         isRead: false,
         createdAt: serverTimestamp(),
       });
 
       await recordAudit(
         'order_reassign_rider',
-        `orders/${order.orderId}`,
-        `Reassigned from ${order.riderId || 'none'} to ${rider.riderId} (${rider.fullName})`
+        `orders/${primary.orderId}`,
+        `Reassigned ${refLabel} (${targets.length} shop order(s)) from ${primary.riderId || 'none'} to ${rider.riderId} (${rider.fullName})`
       );
       notify(
-        `Order ${order.orderId} assigned to ${rider.fullName}. Previous rider access revoked.`,
+        `Order ${refLabel} assigned to ${rider.fullName}. Previous rider access revoked.`,
         'success'
       );
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `orders/${order.orderId}`);
+      handleFirestoreError(err, OperationType.UPDATE, `orders/${primary.orderId}`);
     }
   };
 
@@ -2261,104 +2281,139 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       </td>
                     </tr>
                   ) : (
-                    orders.map((o) => (
-                      <tr key={o.orderId}>
-                        <td className="px-4 py-3 font-mono text-xs">{o.orderId}</td>
-                        <td className="px-4 py-3">
-                          <p className="font-medium text-slate-900">{o.shopName}</p>
-                          <p className="text-xs text-slate-500">{o.locationLabel || o.locationId}</p>
-                        </td>
-                        <td className="px-4 py-3 text-xs font-medium space-y-1">
-                          <p className={o.status === 'Cancelled' || o.status === 'Returned' ? 'text-red-700' : 'text-slate-900'}>
-                            {o.status === 'Delivered'
-                              ? 'কাস্টমার ডেলিভার্ড'
-                              : o.status === 'Returned'
-                                ? 'সম্পূর্ণ ফেরত'
-                                : o.status}
-                          </p>
-                          {o.shopPaymentStatus === 'due' && o.subtotal > 0 && (
-                            <span className="inline-block px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-bold">
-                              দোকানের ডিউ: {formatBDT(o.subtotal)}
-                            </span>
-                          )}
-                          {o.shopPaymentStatus === 'paid' && o.returnType !== 'full' && (
-                            <span className="inline-block px-1.5 py-0.5 rounded bg-emerald-100 border border-emerald-300 text-emerald-900 text-[10px] font-semibold">
-                              {`পেইড${o.shopPaymentMethod ? ` (${formatShopPaymentMethod(o.shopPaymentMethod, true)})` : ''}`}
-                            </span>
-                          )}
-                          {o.returnType === 'partial' && (
-                            <span className="inline-block px-1.5 py-0.5 rounded bg-orange-50 border border-orange-200 text-orange-800 text-[10px] font-semibold">
-                              আংশিক ফেরত
-                            </span>
-                          )}
-                          {(o.returnType === 'partial' || o.returnType === 'full') &&
-                            (o.returnHandoverStatus === 'handed_over' ? (
-                              <span
-                                className="inline-block px-1.5 py-0.5 rounded bg-emerald-100 border border-emerald-300 text-emerald-900 text-[10px] font-semibold"
-                                title={o.returnHandoverNote || ''}
-                              >
+                    groupOrdersByCheckout(orders).map((group) => {
+                      const o = group.primaryOrder;
+                      const overallStatus = getGroupOverallStatus(group);
+                      const riderOrd = group.orders.find((x) => Boolean(x.riderId)) || o;
+                      const totalDue = group.orders
+                        .filter((x) => x.shopPaymentStatus === 'due' && x.subtotal > 0)
+                        .reduce((s, x) => s + x.subtotal, 0);
+                      const allPaid =
+                        group.orders.length > 0 &&
+                        group.orders
+                          .filter((x) => x.status !== 'Cancelled' && x.subtotal > 0)
+                          .every((x) => x.shopPaymentStatus === 'paid');
+                      const anyPartialReturn = group.orders.some((x) => x.returnType === 'partial');
+                      const anyReturnPending = group.orders.some(
+                        (x) =>
+                          (x.returnType === 'partial' || x.returnType === 'full') &&
+                          x.returnHandoverStatus !== 'handed_over'
+                      );
+                      const anyReturnHandedOver =
+                        group.orders.some(
+                          (x) => x.returnType === 'partial' || x.returnType === 'full'
+                        ) && !anyReturnPending;
+                      const isLocked = group.orders.every((x) =>
+                        ['Delivered', 'Cancelled', 'Refunded', 'Returned'].includes(x.status)
+                      );
+                      const cancelWithReason = group.orders.find(
+                        (x) => x.status === 'Cancelled' && x.cancelReason
+                      );
+                      return (
+                        <tr key={group.key}>
+                          <td className="px-4 py-3 font-mono text-xs">
+                            <p>{group.isMultiShop ? o.parentCheckoutId || o.orderId : o.orderId}</p>
+                            {group.isMultiShop && (
+                              <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-sans font-bold">
+                                {group.orders.length}টি দোকান একসাথে
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3">
+                            <p className="font-medium text-slate-900">{group.shopNames.join(' + ')}</p>
+                            <p className="text-xs text-slate-500">{o.locationLabel || o.locationId}</p>
+                          </td>
+                          <td className="px-4 py-3 text-xs font-medium space-y-1">
+                            <p className={overallStatus === 'Cancelled' || overallStatus === 'Returned' ? 'text-red-700' : 'text-slate-900'}>
+                              {overallStatus === 'Delivered'
+                                ? 'কাস্টমার ডেলিভার্ড'
+                                : overallStatus === 'Returned'
+                                  ? 'সম্পূর্ণ ফেরত'
+                                  : overallStatus}
+                            </p>
+                            {totalDue > 0 && (
+                              <span className="inline-block px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-bold">
+                                দোকানের ডিউ: {formatBDT(totalDue)}
+                              </span>
+                            )}
+                            {totalDue === 0 && allPaid && overallStatus !== 'Returned' && (
+                              <span className="inline-block px-1.5 py-0.5 rounded bg-emerald-100 border border-emerald-300 text-emerald-900 text-[10px] font-semibold">
+                                {`পেইড${o.shopPaymentMethod ? ` (${formatShopPaymentMethod(o.shopPaymentMethod, true)})` : ''}`}
+                              </span>
+                            )}
+                            {anyPartialReturn && (
+                              <span className="inline-block px-1.5 py-0.5 rounded bg-orange-50 border border-orange-200 text-orange-800 text-[10px] font-semibold">
+                                আংশিক ফেরত
+                              </span>
+                            )}
+                            {anyReturnHandedOver && (
+                              <span className="inline-block px-1.5 py-0.5 rounded bg-emerald-100 border border-emerald-300 text-emerald-900 text-[10px] font-semibold">
                                 দোকানদারকে ফেরত সম্পন্ন
                               </span>
-                            ) : (
+                            )}
+                            {anyReturnPending && (
                               <span className="inline-block px-1.5 py-0.5 rounded bg-rose-100 border border-rose-300 text-rose-900 text-[10px] font-bold">
                                 দোকানে ফেরত বাকি
                               </span>
-                            ))}
-                          {['Pending', 'Confirmed'].includes(o.status) && !o.riderId && o.expiresAtMs && (
-                            <OrderCountdown expiresAtMs={o.expiresAtMs} lang="bn" compact />
-                          )}
-                          {o.status === 'Cancelled' && o.cancelReason && (
-                            <p className="text-[10px] text-red-600 max-w-[180px] truncate" title={o.cancelReason}>
-                              {o.cancelReason}
-                            </p>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-right font-mono tabular-nums">{formatBDT(o.finalAmount)}</td>
-                        <td className="px-4 py-3">
-                          <select
-                            value={o.riderId || ''}
-                            disabled={['Delivered', 'Cancelled', 'Refunded', 'Returned'].includes(o.status)}
-                            onChange={(e) => void handleReassignOrderRider(o, e.target.value)}
-                            className="px-2 py-1 text-xs border border-slate-300 rounded-md bg-white disabled:bg-slate-50 disabled:text-slate-500 max-w-[190px]"
-                          >
-                            <option value="">Unassigned</option>
-                            {approvedRiders.map((r) => (
-                              <option key={r.riderId} value={r.riderId}>
-                                {r.fullName} ({r.vehicleType})
-                              </option>
-                            ))}
-                          </select>
-                        </td>
-                        <td className="px-4 py-3 text-right space-x-3 whitespace-nowrap">
-                          {isMemoAvailableForOrder(o) && (
+                            )}
+                            {['Pending', 'Confirmed'].includes(overallStatus) && !riderOrd.riderId && group.earliestExpiresAtMs && (
+                              <OrderCountdown expiresAtMs={group.earliestExpiresAtMs} lang="bn" compact />
+                            )}
+                            {overallStatus === 'Cancelled' && cancelWithReason?.cancelReason && (
+                              <p className="text-[10px] text-red-600 max-w-[180px] truncate" title={cancelWithReason.cancelReason}>
+                                {cancelWithReason.cancelReason}
+                              </p>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums">
+                            {formatBDT(group.totalFinalAmount)}
+                          </td>
+                          <td className="px-4 py-3">
+                            <select
+                              value={riderOrd.riderId || ''}
+                              disabled={isLocked}
+                              onChange={(e) => void handleReassignOrderRider(group.orders, e.target.value)}
+                              className="px-2 py-1 text-xs border border-slate-300 rounded-md bg-white disabled:bg-slate-50 disabled:text-slate-500 max-w-[190px]"
+                            >
+                              <option value="">Unassigned</option>
+                              {approvedRiders.map((r) => (
+                                <option key={r.riderId} value={r.riderId}>
+                                  {r.fullName} ({r.vehicleType})
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="px-4 py-3 text-right space-x-3 whitespace-nowrap">
+                            {group.orders.some((x) => isMemoAvailableForOrder(x)) && (
+                              <button
+                                type="button"
+                                onClick={() => void handleOpenMemo(o)}
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
+                              >
+                                <FileText className="w-3.5 h-3.5" />
+                                মেমো
+                              </button>
+                            )}
                             <button
                               type="button"
-                              onClick={() => void handleOpenMemo(o)}
-                              className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
+                              onClick={() => void handleOpenOrderPhotos(o)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:underline cursor-pointer"
                             >
-                              <FileText className="w-3.5 h-3.5" />
-                              মেমো
+                              <Lock className="w-3.5 h-3.5 text-emerald-700" />
+                              Photos
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => void handleOpenOrderPhotos(o)}
-                            className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:underline cursor-pointer"
-                          >
-                            <Lock className="w-3.5 h-3.5 text-emerald-700" />
-                            Photos
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setMonitorOrder(o)}
-                            className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:underline cursor-pointer"
-                          >
-                            <MessageSquare className="w-3.5 h-3.5" />
-                            View chat
-                          </button>
-                        </td>
-                      </tr>
-                    ))
+                            <button
+                              type="button"
+                              onClick={() => setMonitorOrder(riderOrd)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:underline cursor-pointer"
+                            >
+                              <MessageSquare className="w-3.5 h-3.5" />
+                              View chat
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -2853,11 +2908,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       )}
 
       {memoState && (() => {
-        const liveOrd = orders.find((o) => o.orderId === memoState.orderId);
-        if (!liveOrd) return null;
+        const grp = groupOrdersByCheckout(orders).find((g) =>
+          g.orders.some((o) => o.orderId === memoState.orderId)
+        );
+        if (!grp) return null;
         return (
           <OrderMemoModal
-            order={liveOrd}
+            order={buildCombinedMemoOrder(grp)}
             contact={memoState.contact}
             viewer="admin"
             onClose={() => setMemoState(null)}

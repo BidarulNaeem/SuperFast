@@ -81,6 +81,7 @@ import {
   isMemoAvailableForOrder,
   SHOP_PAYMENT_METHODS,
 } from '../../lib/memoExport';
+import { buildCombinedMemoOrder, groupOrdersByCheckout as groupCheckoutOrders } from '../../lib/orderGroups';
 
 const FEE_METHOD_LABELS: Record<RiderFeePaymentMethod, { bn: string; en: string }> = {
   cash: { bn: 'ক্যাশ', en: 'Cash' },
@@ -3925,7 +3926,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                           </div>
 
                           {/* Compact shop-only secondary actions (no duplicate Pickup/OnTheWay/OTP/Delivered buttons) */}
-                          {(isMemoAvailableForOrder(subOrd) ||
+                          {(
                             (subActive && ['Accepted', 'Shopping / Preparing'].includes(subOrd.status)) ||
                             (subActive && ['Picked Up', 'On The Way'].includes(subOrd.status)) ||
                             (subOrd.shopPaymentStatus === 'due' &&
@@ -3936,16 +3937,6 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                               (subOrd.returnedItems?.length || 0) > 0 &&
                               subOrd.returnHandoverStatus !== 'handed_over')) && (
                             <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
-                              {isMemoAvailableForOrder(subOrd) && (
-                                <button
-                                  type="button"
-                                  onClick={() => setMemoOrderId(subOrd.orderId)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold border border-emerald-200 bg-emerald-50 text-emerald-800 rounded-md hover:bg-emerald-100 cursor-pointer"
-                                >
-                                  <FileText className="w-3 h-3" />
-                                  মেমো
-                                </button>
-                              )}
                               {subActive && ['Accepted', 'Shopping / Preparing'].includes(subOrd.status) && (
                                 <button
                                   type="button"
@@ -4082,6 +4073,17 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                     <MessageSquare className="w-3.5 h-3.5" />
                     {hasActiveOrder ? 'Chat customer' : 'View chat history'}
                   </button>
+
+                  {group.orders.some((o) => isMemoAvailableForOrder(o)) && (
+                    <button
+                      type="button"
+                      onClick={() => setMemoOrderId(group.primaryOrder.orderId)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold border border-emerald-300 bg-emerald-50 text-emerald-800 rounded-lg hover:bg-emerald-100 cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      {lang === 'bn' ? 'একত্রিত মেমো / প্রিন্ট' : 'Combined Memo'}
+                    </button>
+                  )}
 
                   {waitingPickupOrders.length > 0 && (
                     <button
@@ -4809,12 +4811,18 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       })()}
 
       {memoOrderId && (() => {
-        const liveOrd = myOrders.find((o) => o.orderId === memoOrderId);
-        if (!liveOrd) return null;
+        const grp = groupCheckoutOrders(myOrders).find((g) =>
+          g.orders.some((o) => o.orderId === memoOrderId)
+        );
+        if (!grp) return null;
+        const combinedOrd = buildCombinedMemoOrder(grp);
+        const firstContact = grp.orders
+          .map((o) => privateContacts[o.orderId])
+          .find((c) => Boolean(c));
         return (
           <OrderMemoModal
-            order={liveOrd}
-            contact={privateContacts[liveOrd.orderId]}
+            order={combinedOrd}
+            contact={firstContact}
             viewer="rider"
             onClose={() => setMemoOrderId(null)}
           />

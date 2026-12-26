@@ -72,6 +72,13 @@ import {
 } from '../../lib/pricing';
 import { generateDeliveryOtp } from '../../lib/geo';
 import { getLocationLabel, resolveLocationChain } from '../../lib/locations';
+import {
+  buildCombinedMemoOrder,
+  getGroupOverallStatus,
+  groupOrdersByCheckout,
+  isGroupOngoing,
+  isGroupReturned,
+} from '../../lib/orderGroups';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../Toast';
 import { SafeImage } from '../SafeImage';
@@ -509,27 +516,30 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const isCustomerOrderOngoing = (ord: Order) =>
     ['Pending', 'Confirmed', 'Accepted', 'Shopping / Preparing', 'Picked Up', 'On The Way'].includes(ord.status);
 
+  const groupedCustomerOrders = useMemo(() => groupOrdersByCheckout(orders), [orders]);
+
   const orderFilterCounts = useMemo(
     () => ({
-      all: orders.length,
-      ongoing: orders.filter(isCustomerOrderOngoing).length,
-      completed: orders.filter((o) => o.status === 'Delivered').length,
-      cancelled: orders.filter((o) => o.status === 'Cancelled').length,
-      returned: orders.filter(isCustomerOrderReturned).length,
+      all: groupedCustomerOrders.length,
+      ongoing: groupedCustomerOrders.filter(isGroupOngoing).length,
+      completed: groupedCustomerOrders.filter((g) => getGroupOverallStatus(g) === 'Delivered').length,
+      cancelled: groupedCustomerOrders.filter((g) => getGroupOverallStatus(g) === 'Cancelled').length,
+      returned: groupedCustomerOrders.filter(isGroupReturned).length,
     }),
-    [orders]
+    [groupedCustomerOrders]
   );
 
-  const filteredCustomerOrders = useMemo(
+  const filteredCustomerOrderGroups = useMemo(
     () =>
-      orders.filter((ord) => {
-        if (orderHistoryFilter === 'ongoing') return isCustomerOrderOngoing(ord);
-        if (orderHistoryFilter === 'completed') return ord.status === 'Delivered';
-        if (orderHistoryFilter === 'cancelled') return ord.status === 'Cancelled';
-        if (orderHistoryFilter === 'returned') return isCustomerOrderReturned(ord);
+      groupedCustomerOrders.filter((group) => {
+        const overallStatus = getGroupOverallStatus(group);
+        if (orderHistoryFilter === 'ongoing') return isGroupOngoing(group);
+        if (orderHistoryFilter === 'completed') return overallStatus === 'Delivered';
+        if (orderHistoryFilter === 'cancelled') return overallStatus === 'Cancelled';
+        if (orderHistoryFilter === 'returned') return isGroupReturned(group);
         return true;
       }),
-    [orders, orderHistoryFilter]
+    [groupedCustomerOrders, orderHistoryFilter]
   );
 
   // Filter strictly to Admin-activated shops assigned to the exact selected location
@@ -1038,6 +1048,12 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       const baseDeliveryCharge = checkoutCombined.baseDeliveryCharge ?? (checkoutCombined.deliveryCharge - (totalShopCount > 1 ? totalShopCount * MULTI_SHOP_FEE_PER_SHOP : 0));
       const extraPerShop = totalShopCount > 1 ? MULTI_SHOP_FEE_PER_SHOP : 0;
       const baseRiderAllocation = checkoutCombined.riderAllocation - (totalShopCount > 1 ? totalShopCount * MULTI_SHOP_FEE_PER_SHOP : 0);
+      const placedSummary: Array<{
+        orderId: string;
+        shopName: string;
+        totalWeightKg: number;
+        finalAmount: number;
+      }> = [];
 
       for (let i = 0; i < totalShopCount; i++) {
         const group = cartByShop[i];
@@ -1242,33 +1258,55 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           createdAt: serverTimestamp(),
         });
 
-        // Customer confirmation notification (no OTP inside notification text)
-        const custNotifId = `NTF-${Date.now()}-${i + 1}-C`;
-        batch.set(doc(db, 'notifications', custNotifId), {
+        await batch.commit();
+        placedSummary.push({
+          orderId,
+          shopName: liveShop.nameBn || liveShop.name,
+          totalWeightKg: breakdown.totalWeightKg,
+          finalAmount: breakdown.finalAmount,
+        });
+      }
+
+      if (placedSummary.length > 0) {
+        const primaryPlaced = placedSummary[0];
+        const shopNamesLabel = Array.from(new Set(placedSummary.map((p) => p.shopName))).join(' + ');
+        const isMulti = placedSummary.length > 1;
+        const combinedFinal = Math.round(
+          placedSummary.reduce((s, p) => s + p.finalAmount, 0) * 100
+        ) / 100;
+        const combinedWeight = Math.round(
+          placedSummary.reduce((s, p) => s + p.totalWeightKg, 0) * 1000
+        ) / 1000;
+        const notifRefId = isMulti ? parentCheckoutId : primaryPlaced.orderId;
+
+        // ONE customer confirmation notification per checkout (no duplicate notifications across shops)
+        const custNotifId = `NTF-${Date.now()}-C`;
+        await setDoc(doc(db, 'notifications', custNotifId), {
           notificationId: custNotifId,
           recipientId: user.uid,
-          title: `Order ${orderId} placed`,
-          body: `${group.shop.name} · ${formatBDT(breakdown.finalAmount)} · ${locationLabel}`,
+          title: isMulti
+            ? `Order ${notifRefId} placed (${placedSummary.length} shops)`
+            : `Order ${primaryPlaced.orderId} placed`,
+          body: `${shopNamesLabel} · ${formatBDT(combinedFinal)} · ${locationLabel}`,
           type: 'order_placed',
-          orderId,
+          orderId: primaryPlaced.orderId,
           isRead: false,
           createdAt: serverTimestamp(),
-        });
+        }).catch((err) => console.warn('Customer confirmation notif failed:', err));
 
-        await batch.commit();
-
-        // Dispatch incoming order notifications ONLY to eligible riders assigned to this location
-        // (No customer phone, no full address, NO OTP in notification body!)
+        // ONE incoming order notification per eligible rider for the whole combined checkout
         for (const r of eligibleRiders) {
-          const rNotifId = `NTF-${Date.now()}-${i + 1}-R-${r.riderId.slice(0, 6)}`;
+          const rNotifId = `NTF-${Date.now()}-R-${r.riderId.slice(0, 6)}`;
           try {
             await setDoc(doc(db, 'notifications', rNotifId), {
               notificationId: rNotifId,
               recipientId: r.riderId,
-              title: `নতুন অর্ডার এসেছে! (${orderId})`,
-              body: `${group.shop.name} · ${locationLabel} · ${formatKg(breakdown.totalWeightKg)}`,
+              title: isMulti
+                ? `নতুন অর্ডার এসেছে! (${placedSummary.length}টি দোকান একসাথে)`
+                : `নতুন অর্ডার এসেছে! (${primaryPlaced.orderId})`,
+              body: `${shopNamesLabel} · ${locationLabel} · ${formatKg(combinedWeight)}`,
               type: 'order_request',
-              orderId,
+              orderId: primaryPlaced.orderId,
               isRead: false,
               createdAt: serverTimestamp(),
             });
@@ -1296,31 +1334,55 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     }
   };
 
-  const handleCancelOrder = async (order: Order) => {
+  const handleCancelOrder = async (orderOrOrders: Order | Order[]) => {
+    const targets = (Array.isArray(orderOrOrders) ? orderOrOrders : [orderOrOrders]).filter((o) =>
+      ['Pending', 'Confirmed'].includes(o.status)
+    );
+    if (targets.length === 0) return;
     try {
-      await updateDoc(doc(db, 'orders', order.orderId), {
-        status: 'Cancelled',
-        cancelReason: 'Cancelled by customer before acceptance',
-        updatedAt: serverTimestamp(),
-      });
-      notify(`Order ${order.orderId} cancelled. Chat history preserved.`, 'info');
+      const batch = writeBatch(db);
+      for (const target of targets) {
+        batch.update(doc(db, 'orders', target.orderId), {
+          status: 'Cancelled',
+          cancelReason: 'Cancelled by customer before acceptance',
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      notify(
+        targets.length > 1
+          ? lang === 'bn'
+            ? `সব ${targets.length}টি দোকানের একত্রিত অর্ডার বাতিল হয়েছে।`
+            : `Combined order across ${targets.length} shops cancelled.`
+          : `Order ${targets[0].orderId} cancelled. Chat history preserved.`,
+        'info'
+      );
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `orders/${order.orderId}`);
+      handleFirestoreError(err, OperationType.UPDATE, `orders/${targets[0].orderId}`);
     }
   };
 
-  const handleAutoCancelExpiredOrder = async (order: Order) => {
-    if (!['Pending', 'Confirmed'].includes(order.status) || order.riderId) return;
+  const handleAutoCancelExpiredOrder = async (orderOrOrders: Order | Order[]) => {
+    const targets = (Array.isArray(orderOrOrders) ? orderOrOrders : [orderOrOrders]).filter(
+      (o) => ['Pending', 'Confirmed'].includes(o.status) && !o.riderId
+    );
+    if (targets.length === 0) return;
     try {
-      await updateDoc(doc(db, 'orders', order.orderId), {
-        status: 'Cancelled',
-        cancelReason: 'Auto-cancelled: no rider accepted within the time limit.',
-        updatedAt: serverTimestamp(),
-      });
+      const batch = writeBatch(db);
+      for (const target of targets) {
+        batch.update(doc(db, 'orders', target.orderId), {
+          status: 'Cancelled',
+          cancelReason: 'Auto-cancelled: no rider accepted within the time limit.',
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
       notify(
         lang === 'bn'
-          ? `অর্ডার ${order.orderId} সময়সীমার মধ্যে রাইডার গ্রহণ না করায় অটো ক্যানসেল হয়েছে।`
-          : `Order ${order.orderId} was auto-cancelled because no rider accepted in time.`,
+          ? targets.length > 1
+            ? `একত্রিত অর্ডার সময়সীমার মধ্যে রাইডার গ্রহণ না করায় অটো ক্যানসেল হয়েছে।`
+            : `অর্ডার ${targets[0].orderId} সময়সীমার মধ্যে রাইডার গ্রহণ না করায় অটো ক্যানসেল হয়েছে।`
+          : `Order was auto-cancelled because no rider accepted in time.`,
         'info'
       );
     } catch {
@@ -1974,64 +2036,105 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                   </button>
                 ))}
               </div>
-              {filteredCustomerOrders.length === 0 ? (
+              {filteredCustomerOrderGroups.length === 0 ? (
                 <div className="border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
                   {lang === 'bn' ? 'এই তালিকায় কোনো অর্ডার নেই।' : 'No orders in this category.'}
                 </div>
-              ) : filteredCustomerOrders.map((ord) => {
-                const chatUnlocked = Boolean(ord.riderId);
-                const riderReview = riderReviewsByOrder[ord.orderId];
-                const isWaitingForRider = ['Pending', 'Confirmed'].includes(ord.status) && !ord.riderId;
+              ) : filteredCustomerOrderGroups.map((group) => {
+                const ord = group.primaryOrder;
+                const overallStatus = getGroupOverallStatus(group);
+                const riderOrder = group.orders.find((o) => Boolean(o.riderId)) || ord;
+                const chatUnlocked = Boolean(riderOrder.riderId);
+                const riderReview =
+                  group.orders
+                    .map((o) => riderReviewsByOrder[o.orderId])
+                    .find((r) => Boolean(r)) || undefined;
+                const pendingOrders = group.orders.filter((o) =>
+                  ['Pending', 'Confirmed'].includes(o.status)
+                );
+                const isWaitingForRider = pendingOrders.length > 0 && !riderOrder.riderId;
+                const groupOtp =
+                  group.orders
+                    .map((o) => orderOtps[o.orderId])
+                    .find((code) => Boolean(code)) || '';
+                const totalTax = group.orders.reduce((s, o) => s + (Number(o.statutoryTax) || 0), 0);
+                const cancelledWithReason = group.orders.find(
+                  (o) => o.status === 'Cancelled' && o.cancelReason
+                );
+                const canOpenMemo = group.orders.some((o) => isMemoAvailableForOrder(o));
+                const anyDelivered = group.orders.some((o) => o.status === 'Delivered');
+                const anyPartialReturn = group.orders.some((o) => o.returnType === 'partial');
+                const isActiveChat = isGroupOngoing(group);
+                const displayRefId = group.isMultiShop
+                  ? ord.parentCheckoutId || ord.orderId
+                  : ord.orderId;
+
                 return (
-                  <div key={ord.orderId} className="border border-slate-200 rounded-xl p-5 bg-white space-y-3">
+                  <div
+                    key={group.key}
+                    className={`border rounded-xl p-5 bg-white space-y-3 ${
+                      group.isMultiShop ? 'border-emerald-300 ring-1 ring-emerald-50' : 'border-slate-200'
+                    }`}
+                  >
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
                       <div>
-                        <p className="text-xs font-mono text-slate-500">
-                          {ord.orderId} · {ord.locationLabel}
-                        </p>
-                        <h3 className="text-base font-semibold text-slate-900">{ord.shopName}</h3>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-xs font-mono text-slate-500">
+                            {displayRefId} · {ord.locationLabel}
+                          </p>
+                          {group.isMultiShop && (
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800">
+                              {lang === 'bn'
+                                ? `${group.orders.length}টি দোকান একসাথে`
+                                : `${group.orders.length} shops together`}
+                            </span>
+                          )}
+                        </div>
+                        <h3 className="text-base font-semibold text-slate-900 mt-0.5">
+                          {group.shopNames.join(' + ')}
+                        </h3>
                       </div>
                       <div className="flex flex-wrap sm:flex-col items-start sm:items-end gap-1.5">
-                        <p className={`text-sm font-semibold ${ord.status === 'Cancelled' || ord.status === 'Returned' ? 'text-red-700' : 'text-emerald-800'}`}>
-                          {ord.status === 'Delivered'
+                        <p className={`text-sm font-semibold ${overallStatus === 'Cancelled' || overallStatus === 'Returned' ? 'text-red-700' : 'text-emerald-800'}`}>
+                          {overallStatus === 'Delivered'
                             ? lang === 'bn'
                               ? 'কাস্টমার ডেলিভার্ড'
                               : 'Delivered'
-                            : ord.status === 'Returned'
+                            : overallStatus === 'Returned'
                               ? lang === 'bn'
                                 ? 'সম্পূর্ণ ফেরত (শুধু ডেলিভারি চার্জ)'
                                 : 'Returned (Delivery charge only)'
-                              : ord.status}
+                              : overallStatus}
                         </p>
-                        {ord.returnType === 'partial' && (
+                        {anyPartialReturn && (
                           <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-orange-50 border border-orange-200 text-orange-800">
                             {lang === 'bn' ? 'আংশিক ফেরতসহ' : 'Partial return'}
                           </span>
                         )}
-                        {isWaitingForRider && ord.expiresAtMs && (
+                        {isWaitingForRider && group.earliestExpiresAtMs && (
                           <OrderCountdown
-                            expiresAtMs={ord.expiresAtMs}
+                            expiresAtMs={group.earliestExpiresAtMs}
                             lang={lang}
                             compact
-                            onExpire={() => void handleAutoCancelExpiredOrder(ord)}
+                            onExpire={() => void handleAutoCancelExpiredOrder(pendingOrders)}
                           />
                         )}
-                        {orderOtps[ord.orderId] && (
+                        {groupOtp && (
                           <p className="text-xs font-mono text-slate-600 tabular-nums">
-                            Delivery OTP: <strong className="text-slate-900">{orderOtps[ord.orderId]}</strong>
+                            Delivery OTP: <strong className="text-slate-900">{groupOtp}</strong>
                           </p>
                         )}
                       </div>
                     </div>
 
-                    {ord.status === 'Cancelled' && ord.cancelReason && (
+                    {overallStatus === 'Cancelled' && cancelledWithReason?.cancelReason && (
                       <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                        <p className="leading-relaxed">{ord.cancelReason}</p>
-                        {(ord.cancelReason.includes('দোকান বন্ধ') ||
-                          ord.cancelReason.toLowerCase().includes('shop closed')) && (() => {
+                        <p className="leading-relaxed">{cancelledWithReason.cancelReason}</p>
+                        {(cancelledWithReason.cancelReason.includes('দোকান বন্ধ') ||
+                          cancelledWithReason.cancelReason.toLowerCase().includes('shop closed')) && (() => {
                           const targetCat =
-                            ord.shopCategory ||
-                            shops.find((s) => s.shopId === ord.shopId)?.category ||
+                            cancelledWithReason.shopCategory ||
+                            shops.find((s) => s.shopId === cancelledWithReason.shopId)?.category ||
                             'All';
                           return (
                             <button
@@ -2062,39 +2165,70 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4 py-1 text-sm">
                       <div>
-                        <p className="text-xs text-slate-500 mb-1">Items ({ord.items.length})</p>
-                        <ul className="text-xs text-slate-700 space-y-0.5">
-                          {ord.items.map((it) => (
-                            <li key={it.productId}>
-                              {lang === 'bn' ? it.nameBn || it.name : it.name}{' '}
-                              {it.measureLabel
-                                ? `· ${it.measureLabel}${it.customAmount ? ` (${formatBDT(it.customAmount)})` : ''}`
-                                : `· ${formatMeasureQuantity(it.quantity, it.unit, it.unitType, lang, it.weightKg)}`}
-                            </li>
-                          ))}
-                        </ul>
+                        <p className="text-xs text-slate-500 mb-1">
+                          {lang === 'bn'
+                            ? `পণ্যসমূহ (${group.totalItemsCount})`
+                            : `Items (${group.totalItemsCount})`}
+                        </p>
+                        {group.isMultiShop ? (
+                          <div className="space-y-2">
+                            {group.orders.map((subOrd) => (
+                              <div key={subOrd.orderId} className="text-xs text-slate-700">
+                                <p className="font-semibold text-emerald-800 flex items-center justify-between gap-2">
+                                  <span className="truncate">{subOrd.shopName}</span>
+                                  <span className="font-mono text-slate-600 shrink-0 tabular-nums">
+                                    {formatBDT(subOrd.subtotal)}
+                                  </span>
+                                </p>
+                                <ul className="space-y-0.5 pl-2 border-l-2 border-emerald-100 mt-0.5">
+                                  {subOrd.items.map((it) => (
+                                    <li key={`${subOrd.orderId}-${it.productId}`}>
+                                      {lang === 'bn' ? it.nameBn || it.name : it.name}{' '}
+                                      {it.measureLabel
+                                        ? `· ${it.measureLabel}${it.customAmount ? ` (${formatBDT(it.customAmount)})` : ''}`
+                                        : `· ${formatMeasureQuantity(it.quantity, it.unit, it.unitType, lang, it.weightKg)}`}
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <ul className="text-xs text-slate-700 space-y-0.5">
+                            {ord.items.map((it) => (
+                              <li key={it.productId}>
+                                {lang === 'bn' ? it.nameBn || it.name : it.name}{' '}
+                                {it.measureLabel
+                                  ? `· ${it.measureLabel}${it.customAmount ? ` (${formatBDT(it.customAmount)})` : ''}`
+                                  : `· ${formatMeasureQuantity(it.quantity, it.unit, it.unitType, lang, it.weightKg)}`}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
                       </div>
                       <div className="font-mono text-xs space-y-1 text-slate-600 tabular-nums">
-                        <p>{lang === 'bn' ? 'পণ্যের দাম:' : 'Subtotal:'} {formatBDT(ord.subtotal)}</p>
-                        <p>{lang === 'bn' ? 'ডেলিভারি চার্জ:' : 'Delivery:'} {formatBDT(ord.deliveryCharge)}</p>
-                        {ord.statutoryTax > 0 && (
-                          <p>{lang === 'bn' ? 'ভ্যাট / ট্যাক্স:' : 'Tax:'} {formatBDT(ord.statutoryTax)}</p>
+                        <p>{lang === 'bn' ? 'পণ্যের দাম:' : 'Subtotal:'} {formatBDT(group.totalSubtotal)}</p>
+                        <p>{lang === 'bn' ? 'ডেলিভারি চার্জ:' : 'Delivery:'} {formatBDT(group.totalDeliveryCharge)}</p>
+                        {totalTax > 0 && (
+                          <p>{lang === 'bn' ? 'ভ্যাট / ট্যাক্স:' : 'Tax:'} {formatBDT(totalTax)}</p>
                         )}
-                        <p className="font-semibold text-slate-900 text-sm">{lang === 'bn' ? 'সর্বমোট:' : 'Total:'} {formatBDT(ord.finalAmount)}</p>
+                        <p className="font-semibold text-slate-900 text-sm">
+                          {lang === 'bn' ? 'সর্বমোট:' : 'Total:'} {formatBDT(group.totalFinalAmount)}
+                        </p>
                       </div>
                       <div>
                         <p className="text-xs text-slate-500">Delivery Rider</p>
-                        {ord.riderId ? (
+                        {riderOrder.riderId ? (
                           <button
                             type="button"
-                            onClick={() => setProfileRiderState({ order: ord, tab: 'history' })}
+                            onClick={() => setProfileRiderState({ order: riderOrder, tab: 'history' })}
                             className="text-left group mt-0.5 cursor-pointer"
                           >
                             <p className="text-slate-900 font-semibold group-hover:text-emerald-700 group-hover:underline">
-                              {ord.riderName} ({ord.riderVehicle})
+                              {riderOrder.riderName} ({riderOrder.riderVehicle})
                             </p>
-                            {ord.riderPhone && (
-                              <p className="text-xs font-mono text-slate-600">{ord.riderPhone}</p>
+                            {riderOrder.riderPhone && (
+                              <p className="text-xs font-mono text-slate-600">{riderOrder.riderPhone}</p>
                             )}
                           </button>
                         ) : (
@@ -2126,27 +2260,27 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
-                      {ord.riderId && (
+                      {riderOrder.riderId && (
                         <button
                           type="button"
-                          onClick={() => setProfileRiderState({ order: ord, tab: 'history' })}
+                          onClick={() => setProfileRiderState({ order: riderOrder, tab: 'history' })}
                           className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-100 border border-slate-200 text-slate-800 rounded-lg hover:bg-slate-200/70 cursor-pointer"
                         >
                           <UserCheck className="w-3.5 h-3.5 text-emerald-700" />
                           {lang === 'bn' ? 'রাইডার প্রোফাইল' : 'Rider Profile'}
                         </button>
                       )}
-                      {ord.riderId && (
+                      {riderOrder.riderId && (
                         <button
                           type="button"
-                          onClick={() => setProfileRiderState({ order: ord, tab: 'report' })}
+                          onClick={() => setProfileRiderState({ order: riderOrder, tab: 'report' })}
                           className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-red-200 text-red-700 rounded-lg hover:bg-red-50 cursor-pointer"
                         >
                           <Flag className="w-3.5 h-3.5" />
                           {lang === 'bn' ? 'রিপোর্ট' : 'Report'}
                         </button>
                       )}
-                      {isMemoAvailableForOrder(ord) && (
+                      {canOpenMemo && (
                         <button
                           type="button"
                           onClick={() => setMemoOrderId(ord.orderId)}
@@ -2159,28 +2293,26 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                       {chatUnlocked && (
                         <button
                           type="button"
-                          onClick={() => setChatOrder(ord)}
+                          onClick={() => setChatOrder(riderOrder)}
                           className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 cursor-pointer"
                         >
                           <MessageSquare className="w-3.5 h-3.5" />
-                          {['Accepted', 'Shopping / Preparing', 'Picked Up', 'On The Way'].includes(ord.status)
-                            ? t.chatTitle
-                            : 'View chat history'}
+                          {isActiveChat ? t.chatTitle : 'View chat history'}
                         </button>
                       )}
-                      {['Pending', 'Confirmed'].includes(ord.status) && (
+                      {pendingOrders.length > 0 && (
                         <button
                           type="button"
-                          onClick={() => void handleCancelOrder(ord)}
+                          onClick={() => void handleCancelOrder(pendingOrders)}
                           className="px-3.5 py-2 text-xs font-medium border border-red-200 text-red-700 rounded-lg hover:bg-red-50 cursor-pointer"
                         >
                           {t.cancelOrder}
                         </button>
                       )}
-                      {ord.status === 'Delivered' && ord.riderId && (
+                      {anyDelivered && riderOrder.riderId && (
                         <button
                           type="button"
-                          onClick={() => setReviewRiderOrder(ord)}
+                          onClick={() => setReviewRiderOrder(riderOrder)}
                           className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-amber-50 border border-amber-300 text-amber-900 rounded-lg hover:bg-amber-100 cursor-pointer"
                         >
                           <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
@@ -2193,7 +2325,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                               : 'Rate Rider'}
                         </button>
                       )}
-                      {ord.status === 'Delivered' && (
+                      {!group.isMultiShop && ord.status === 'Delivered' && (
                         <button
                           type="button"
                           onClick={() => openReturnModal(ord)}
@@ -2202,6 +2334,19 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                           {t.requestReturn}
                         </button>
                       )}
+                      {group.isMultiShop &&
+                        group.orders
+                          .filter((o) => o.status === 'Delivered')
+                          .map((subOrd) => (
+                            <button
+                              key={`ret-${subOrd.orderId}`}
+                              type="button"
+                              onClick={() => openReturnModal(subOrd)}
+                              className="px-3 py-1.5 text-[11px] font-medium border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer"
+                            >
+                              {lang === 'bn' ? `ফেরত (${subOrd.shopName})` : `Return (${subOrd.shopName})`}
+                            </button>
+                          ))}
                     </div>
                   </div>
                 );
@@ -2939,19 +3084,22 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         />
       )}
       {memoOrderId && (() => {
-        const liveOrd = orders.find((o) => o.orderId === memoOrderId);
-        if (!liveOrd) return null;
+        const group = groupedCustomerOrders.find((g) =>
+          g.orders.some((o) => o.orderId === memoOrderId)
+        );
+        if (!group) return null;
+        const combinedOrd = buildCombinedMemoOrder(group);
         return (
           <OrderMemoModal
-            order={liveOrd}
+            order={combinedOrd}
             contact={
               profile
                 ? {
-                    orderId: liveOrd.orderId,
-                    customerId: liveOrd.customerId,
+                    orderId: combinedOrd.orderId,
+                    customerId: combinedOrd.customerId,
                     customerName: profile.displayName || '',
                     customerPhone: profile.phone || '',
-                    deliveryAddress: profile.residentialAddress || liveOrd.locationLabel || '',
+                    deliveryAddress: profile.residentialAddress || combinedOrd.locationLabel || '',
                     deliveryInstructions: '',
                   }
                 : null
