@@ -168,8 +168,8 @@ export async function compressPrivateImage(
 }
 
 /**
- * Validates and compresses a shop or product photo into an ultra-compact WebP/JPEG data URL
- * (~3–8 KB) so Firestore chunks stay tiny (1–10 KB) and read units stay minimal.
+ * Validates and compresses a shop or product photo into a crisp WebP/JPEG data URL
+ * so images stay sharp on Retina/high-DPI phones while keeping Firestore docs compact.
  */
 export async function compressCatalogImage(
   file: File,
@@ -182,8 +182,8 @@ export async function compressCatalogImage(
     throw new Error('ছবির সাইজ সর্বোচ্চ ৫ MB হতে পারে।');
   }
 
-  const maxDim = options?.maxDim ?? 240;
-  const maxLength = options?.maxLength ?? 10_500;
+  const maxDim = options?.maxDim ?? 600;
+  const maxLength = options?.maxLength ?? 40_000;
 
   const objectUrl = URL.createObjectURL(file);
   try {
@@ -204,9 +204,9 @@ export async function compressCatalogImage(
   }
 }
 
-/** Compact variant photo compressor (~3–6 KB WebP) to keep Firestore read units tiny. */
+/** Crisp variant photo compressor for high-DPI mobile and desktop displays. */
 export async function compressVariantImage(file: File): Promise<string> {
-  return compressCatalogImage(file, { maxDim: 180, maxLength: 7_500 });
+  return compressCatalogImage(file, { maxDim: 480, maxLength: 28_000 });
 }
 
 /**
@@ -242,8 +242,8 @@ function encodeCanvasToBudget(
 
   for (let pass = 0; pass < 3; pass += 1) {
     for (const mime of mimes) {
-      let quality = pass === 0 ? 0.62 : pass === 1 ? 0.46 : 0.34;
-      while (quality >= 0.22) {
+      let quality = pass === 0 ? 0.86 : pass === 1 ? 0.74 : 0.6;
+      while (quality >= 0.42) {
         const candidate = canvas.toDataURL(mime, quality);
         if (candidate.startsWith(`data:${mime}`) && (!best || candidate.length < best.length)) {
           best = candidate;
@@ -254,23 +254,23 @@ function encodeCanvasToBudget(
         quality -= 0.1;
       }
     }
-    curMaxDim = Math.max(96, Math.round(curMaxDim * 0.72));
+    curMaxDim = Math.max(180, Math.round(curMaxDim * 0.78));
     renderAt(curMaxDim);
   }
   return best;
 }
 
 /**
- * Re-compresses an existing inline base64 data URL (e.g. legacy 50-150 KB image from Firestore)
- * down to ~2–10 KB WebP/JPEG without requiring the Admin to manually re-upload every photo.
+ * Re-compresses an oversized inline base64 data URL only when it exceeds maxLength,
+ * preserving sharp quality for banners, shops, products, and logos.
  */
 export async function shrinkExistingDataUrl(
   dataUrl: string,
   options?: { maxDim?: number; maxLength?: number; preserveTransparency?: boolean }
 ): Promise<string> {
   if (!dataUrl || !dataUrl.startsWith('data:image/')) return dataUrl;
-  const maxDim = options?.maxDim ?? 220;
-  const maxLength = options?.maxLength ?? 9_500;
+  const maxDim = options?.maxDim ?? 600;
+  const maxLength = options?.maxLength ?? 40_000;
   if (dataUrl.length <= maxLength) return dataUrl;
   if (typeof document === 'undefined' || typeof Image === 'undefined') return dataUrl;
 
@@ -300,8 +300,8 @@ export async function compressLogoImage(file: File): Promise<string> {
     throw new Error('ছবির সাইজ সর্বোচ্চ ৫ MB হতে পারে।');
   }
 
-  const maxDim = 180;
-  const maxLength = 9_500;
+  const maxDim = 320;
+  const maxLength = 22_000;
   const objectUrl = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {

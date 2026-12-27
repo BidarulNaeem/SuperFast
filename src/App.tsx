@@ -108,10 +108,10 @@ const STORAGE_BRANDING_KEY = 'superfast_portal_branding_v1';
 const STORAGE_CATALOG_TS_KEY = 'superfast_catalog_fetched_at_v1';
 const CATALOG_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7-day permanent fallback cache for returning devices
 const CATALOG_VERSION_CHECK_INTERVAL_MS = 2 * 60 * 1000; // 2-min fallback check (live updates arrive instantly via single-doc catalogMeta/version listener)
-const IDB_FULL_CATALOG_KEY = 'catalog_full_v2';
+const IDB_FULL_CATALOG_KEY = 'catalog_full_v3';
 const IDB_RIDER_META_KEY = 'catalog_rider_meta_v1';
 const IDB_ADMIN_META_KEY = 'admin_meta_v1';
-const IDB_MEDIA_CACHE_KEY = 'catalog_media_v1';
+const IDB_MEDIA_CACHE_KEY = 'catalog_media_v2';
 const MAX_ITEMS_CACHE_BYTES = 1_800_000;
 
 function readCatalogCacheTimestamp(): number {

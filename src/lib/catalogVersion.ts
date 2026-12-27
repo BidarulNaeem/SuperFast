@@ -38,10 +38,10 @@ export const CATALOG_VERSION_DOC_ID = 'version';
 export const CATALOG_BUNDLE_DOC_ID = 'bundle';
 export const RIDER_BUNDLE_DOC_ID = 'riderBundle';
 
-const TARGET_MEDIA_CHUNK_BYTES = 10_000; // 1–10 KB target chunk size so updates cost 1–3 read units!
+const TARGET_MEDIA_CHUNK_BYTES = 48_000; // Crisp Retina images fit cleanly with fast incremental chunk updates
 const MAX_MEDIA_CHUNK_DOCS = 95; // Safely under media_[0-9]{1,2} (0..99)
 const MAX_MEDIA_CHUNKS_TO_CLEAN = 100;
-const IDB_ADMIN_MEDIA_LAYOUT_KEY = 'admin_media_layout_v1';
+const IDB_ADMIN_MEDIA_LAYOUT_KEY = 'admin_media_layout_v2';
 
 const CATALOG_AFFECTING_PREFIXES = [
   'products',
@@ -581,12 +581,12 @@ export async function publishCatalogBundle(
           (mediaAliasValues.has(key) &&
             Object.entries(mediaAliases).some(([lk, hk]) => hk === key && lk.startsWith('var:')));
         const targetOpts = isSlide
-          ? { maxDim: 480, maxLength: 12_000 }
+          ? { maxDim: 1200, maxLength: 85_000 }
           : isLogo
-            ? { maxDim: 160, maxLength: 8_000, preserveTransparency: true }
+            ? { maxDim: 320, maxLength: 22_000, preserveTransparency: true }
             : isVar
-              ? { maxDim: 180, maxLength: 6_500 }
-              : { maxDim: 220, maxLength: 8_500 };
+              ? { maxDim: 480, maxLength: 28_000 }
+              : { maxDim: 600, maxLength: 40_000 };
         mediaEntries[key] = await shrinkExistingDataUrl(val, targetOpts);
       })
     );
