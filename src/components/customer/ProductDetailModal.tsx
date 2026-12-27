@@ -263,7 +263,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 className={`w-14 h-14 rounded-lg overflow-hidden border-2 shrink-0 cursor-pointer ${
                   slideIndex === 0 ? 'border-emerald-700' : 'border-slate-200 hover:border-slate-300'
                 }`}
-                title={lang === 'bn' ? 'সব ভেরিয়েশন' : 'All variations'}
+                title={lang === 'bn' ? 'সব অপশন' : 'All options'}
               >
                 <ProductCollageFrame
                   variants={variants}
@@ -315,7 +315,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
           {hasMultipleVariants && (
             <div className="space-y-1.5">
               <label className="block text-xs font-semibold text-slate-800">
-                {lang === 'bn' ? 'ভেরিয়েশন নির্বাচন করুন *' : 'Select variation *'}
+                {lang === 'bn' ? 'অপশন নির্বাচন করুন *' : 'Select option *'}
               </label>
               <select
                 value={selectedVariantId}
@@ -323,7 +323,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 className="w-full px-3.5 py-2.5 text-sm font-medium border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700"
               >
                 <option value="">
-                  {lang === 'bn' ? '— ভেরিয়েশন সিলেক্ট করুন —' : '— Select variation —'}
+                  {lang === 'bn' ? '— অপশন সিলেক্ট করুন —' : '— Select option —'}
                 </option>
                 {variants.map((v) => {
                   const vPrice = getEffectiveUnitPrice(v.price, v.discountPercent || 0);
@@ -375,7 +375,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
             <div className="text-right text-xs text-slate-600 tabular-nums">
               {hasMultipleVariants && !selectedVariant ? (
                 <p className="font-semibold text-emerald-800">
-                  {lang === 'bn' ? `${variants.length}টি ভেরিয়েশন` : `${variants.length} variations`}
+                  {lang === 'bn' ? `${variants.length}টি অপশন` : `${variants.length} options`}
                 </p>
               ) : (
                 <p className="text-[11px] text-slate-600 font-mono">
@@ -433,8 +433,8 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
               <ShoppingCart className="w-4 h-4" />
               {hasMultipleVariants && !selectedVariant
                 ? lang === 'bn'
-                  ? 'ভেরিয়েশন সিলেক্ট করুন'
-                  : 'Select a variation'
+                  ? 'অপশন সিলেক্ট করুন'
+                  : 'Select an option'
                 : lang === 'bn'
                   ? `কার্টে যোগ (${formatBDT(effPrice * qty)})`
                   : `Add (${formatBDT(effPrice * qty)})`}
