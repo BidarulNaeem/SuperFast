@@ -436,6 +436,16 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
 
     let cleanedVariants: ProductVariant[] = [];
     if (prodHasVariants) {
+      const invalidVariantUrlIdx = variantDrafts.findIndex(
+        (v) => v.label.trim() && Number(v.price) > 0 && v.imageUrl.trim() && !isSafeImageInput(v.imageUrl)
+      );
+      if (invalidVariantUrlIdx >= 0) {
+        notify(
+          `সাইজ / ছবি #${invalidVariantUrlIdx + 1} এর লিংকটি সঠিক নয়। https://, http:// অথবা / দিয়ে শুরু হওয়া লিংক দিন।`,
+          'error'
+        );
+        return;
+      }
       cleanedVariants = variantDrafts
         .filter((v) => v.label.trim() && Number(v.price) > 0)
         .map((v, idx) => ({
@@ -1569,6 +1579,14 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                         />
                       </label>
                     </div>
+
+                    <input
+                      type="text"
+                      value={v.imageUrl.startsWith('data:') ? '' : v.imageUrl}
+                      onChange={(e) => updateVariantField(idx, 'imageUrl', e.target.value)}
+                      placeholder="অথবা ছবির লিংক পেস্ট করুন (https://...)"
+                      className="w-full px-2.5 py-1.5 text-[11px] border border-slate-300 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-700"
+                    />
 
                     <input
                       value={v.label}

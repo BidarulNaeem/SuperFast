@@ -383,6 +383,7 @@ function SuperFastShell() {
   const lastCatalogFetchRef = useRef<number>(0);
   const currentCatalogVersionRef = useRef<number | null>(null);
   const loadingCatalogVersionRef = useRef<number | null>(null);
+  const inFlightCatalogPortalRef = useRef<PortalView | null>(null);
 
   const t = COPY[lang];
 
@@ -436,11 +437,26 @@ function SuperFastShell() {
           const safeRiderSettings = riderBundle.settings
             ? normalizeDeliverySettings(riderBundle.settings)
             : undefined;
+          let resolvedBranding = riderBundle.branding;
+          if (!resolvedBranding?.riderLogoUrl) {
+            const brandingSnap = await getDoc(doc(db, 'portalBranding', 'global')).catch(() => null);
+            if (!isCancelled() && brandingSnap && brandingSnap.exists()) {
+              const data = brandingSnap.data() as Partial<PortalBranding>;
+              resolvedBranding = {
+                brandingId: 'global',
+                customerLogoUrl: data.customerLogoUrl || '',
+                riderLogoUrl: data.riderLogoUrl || '',
+                adminLogoUrl: data.adminLogoUrl || '',
+                showBrandText: data.showBrandText !== false,
+              };
+            }
+          }
+          if (isCancelled()) return;
           setLocations(riderBundle.locations);
           if (safeRiderSettings) setSettings(safeRiderSettings);
-          if (riderBundle.branding) {
-            setPortalBranding(riderBundle.branding);
-            writeCachedBranding(riderBundle.branding);
+          if (resolvedBranding) {
+            setPortalBranding(resolvedBranding);
+            writeCachedBranding(resolvedBranding);
           }
           const nowTs = Date.now();
           lastCatalogFetchRef.current = nowTs;
@@ -451,7 +467,7 @@ function SuperFastShell() {
             catalogVersion: riderBundle.version,
             locations: riderBundle.locations,
             settings: safeRiderSettings,
-            branding: riderBundle.branding,
+            branding: resolvedBranding,
           });
           return;
         }
@@ -503,75 +519,171 @@ function SuperFastShell() {
     }
 
     // Customer portal: try 1-doc compact catalogMeta/bundle FIRST (1 doc read instead of 484!)
-    const bundle = await fetchCatalogBundle(db);
-    if (isCancelled()) return;
-    if (bundle) {
-      let mediaMap: Record<string, string> = {};
-      if (bundle.mediaChunks > 0) {
-        const cachedMedia = await idbGet<{
-          mediaVersion?: string;
-          map?: Record<string, string>;
-          chunkVersions?: Record<string, string>;
-          chunksData?: Record<string, Record<string, string>>;
-        }>(IDB_MEDIA_CACHE_KEY);
-        if (cachedMedia && cachedMedia.mediaVersion === bundle.mediaVersion && cachedMedia.map) {
-          mediaMap = cachedMedia.map;
-        } else {
-          const synced = await fetchCatalogMediaMap(db, bundle.mediaChunks, {
-            remoteChunkVersions: bundle.mediaChunkVersions,
-            cachedChunkVersions: cachedMedia?.chunkVersions,
-            cachedChunksData: cachedMedia?.chunksData,
-          });
-          mediaMap = synced.map;
-          await idbSet(IDB_MEDIA_CACHE_KEY, {
-            mediaVersion: bundle.mediaVersion,
-            map: synced.map,
-            chunkVersions: synced.chunkVersions,
-            chunksData: synced.chunksData,
+    inFlightCatalogPortalRef.current = 'customer';
+    try {
+      const bundle = await fetchCatalogBundle(db);
+      if (isCancelled()) return;
+      if (bundle) {
+        let mediaMap: Record<string, string> = {};
+        let mediaIncomplete = false;
+        if (bundle.mediaChunks > 0) {
+          const cachedMedia = await idbGet<{
+            mediaVersion?: string;
+            map?: Record<string, string>;
+            chunkVersions?: Record<string, string>;
+            chunksData?: Record<string, Record<string, string>>;
+          }>(IDB_MEDIA_CACHE_KEY);
+          if (cachedMedia && cachedMedia.mediaVersion === bundle.mediaVersion && cachedMedia.map) {
+            mediaMap = cachedMedia.map;
+          } else {
+            const synced = await fetchCatalogMediaMap(db, bundle.mediaChunks, {
+              remoteChunkVersions: bundle.mediaChunkVersions,
+              cachedChunkVersions: cachedMedia?.chunkVersions,
+              cachedChunksData: cachedMedia?.chunksData,
+            });
+            mediaMap = synced.map;
+            mediaIncomplete = synced.missingChunks > 0;
+            if (!mediaIncomplete) {
+              await idbSet(IDB_MEDIA_CACHE_KEY, {
+                mediaVersion: bundle.mediaVersion,
+                map: synced.map,
+                chunkVersions: synced.chunkVersions,
+                chunksData: synced.chunksData,
+              });
+            }
+          }
+        }
+        if (isCancelled()) return;
+        const hydrated = applyMediaMapToCatalog(bundle, mediaMap);
+        let finalShops = hydrated.shops;
+        let finalProducts = hydrated.products;
+        let finalSlides = hydrated.heroSlides;
+        let finalBranding = hydrated.branding;
+
+        // Self-healing fallback: if any banner, logo, shop, or product image is still empty
+        // (e.g. a media chunk was missing or failed after clearing app cache), fetch those
+        // live docs directly from Firestore so images NEVER disappear!
+        const missingBrandingLogo =
+          !finalBranding?.customerLogoUrl &&
+          !finalBranding?.riderLogoUrl &&
+          !finalBranding?.adminLogoUrl;
+        const missingSlideImages = finalSlides.some((sl) => !sl.imageUrl?.trim());
+        const missingShopImages = finalShops.some((s) => !s.imageUrl?.trim());
+        const missingProductImages = finalProducts.some(
+          (p) =>
+            !p.imageUrl?.trim() ||
+            (Array.isArray(p.variants) && p.variants.some((v) => !v.imageUrl?.trim()))
+        );
+
+        let fallbackFailed = false;
+        if (
+          mediaIncomplete ||
+          missingBrandingLogo ||
+          missingSlideImages ||
+          missingShopImages ||
+          missingProductImages
+        ) {
+          const [brandingFb, slidesFb, shopsFb, prodsFb] = await Promise.all([
+            missingBrandingLogo
+              ? getDoc(doc(db, 'portalBranding', 'global')).catch(() => {
+                  fallbackFailed = true;
+                  return null;
+                })
+              : Promise.resolve(null),
+            missingSlideImages
+              ? getDocs(query(collection(db, 'heroSlides'), where('isActive', '==', true), limit(12))).catch(() => {
+                  fallbackFailed = true;
+                  return null;
+                })
+              : Promise.resolve(null),
+            missingShopImages
+              ? getDocs(query(collection(db, 'shops'), where('isActive', '==', true), limit(80))).catch(() => {
+                  fallbackFailed = true;
+                  return null;
+                })
+              : Promise.resolve(null),
+            missingProductImages
+              ? getDocs(query(collection(db, 'products'), where('isActive', '==', true), limit(150))).catch(() => {
+                  fallbackFailed = true;
+                  return null;
+                })
+              : Promise.resolve(null),
+          ]);
+          if (isCancelled()) return;
+          if (brandingFb && brandingFb.exists()) {
+            const data = brandingFb.data() as Partial<PortalBranding>;
+            finalBranding = {
+              brandingId: 'global',
+              customerLogoUrl: data.customerLogoUrl || finalBranding?.customerLogoUrl || '',
+              riderLogoUrl: data.riderLogoUrl || finalBranding?.riderLogoUrl || '',
+              adminLogoUrl: data.adminLogoUrl || finalBranding?.adminLogoUrl || '',
+              showBrandText: data.showBrandText !== false,
+            };
+          }
+          if (slidesFb && !slidesFb.empty) {
+            finalSlides = slidesFb.docs
+              .map((d) => d.data() as HeroSlide)
+              .sort(
+                (a, b) =>
+                  (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0) ||
+                  a.slideId.localeCompare(b.slideId)
+              );
+          }
+          if (shopsFb && !shopsFb.empty) {
+            finalShops = shopsFb.docs.map((d) => d.data() as Shop);
+          }
+          if (prodsFb && !prodsFb.empty) {
+            finalProducts = prodsFb.docs.map((d) => d.data() as Product);
+          }
+        }
+
+        const safeBundleSettings = bundle.settings
+          ? normalizeDeliverySettings(bundle.settings)
+          : undefined;
+        setLocations(bundle.locations);
+        setCategories(bundle.categories);
+        setPublicRiders(bundle.publicRiders);
+        if (safeBundleSettings) setSettings(safeBundleSettings);
+        if (finalBranding) {
+          setPortalBranding(finalBranding);
+          writeCachedBranding(finalBranding);
+        }
+        setShops(finalShops);
+        setProducts(finalProducts);
+        setHeroSlides(finalSlides);
+        setLocationsLoading(false);
+        writeCachedMeta({
+          locations: bundle.locations,
+          categories: bundle.categories,
+          publicRiders: bundle.publicRiders,
+          settings: safeBundleSettings,
+        });
+        const savedAt = Date.now();
+        lastCatalogFetchRef.current = savedAt;
+        // Only lock in catalogVersion when all media resolved cleanly so a retry happens otherwise
+        if (!mediaIncomplete && !fallbackFailed) {
+          currentCatalogVersionRef.current = bundle.version;
+          writeCatalogCacheTimestamp(savedAt);
+          await idbSet(IDB_FULL_CATALOG_KEY, {
+            ts: savedAt,
+            checkedAt: savedAt,
+            catalogVersion: bundle.version,
+            locations: bundle.locations,
+            categories: bundle.categories,
+            publicRiders: bundle.publicRiders,
+            settings: safeBundleSettings,
+            branding: finalBranding,
+            shops: finalShops,
+            products: finalProducts,
+            heroSlides: finalSlides,
           });
         }
+        return;
       }
-      if (isCancelled()) return;
-      const hydrated = applyMediaMapToCatalog(bundle, mediaMap);
-      const safeBundleSettings = bundle.settings
-        ? normalizeDeliverySettings(bundle.settings)
-        : undefined;
-      setLocations(bundle.locations);
-      setCategories(bundle.categories);
-      setPublicRiders(bundle.publicRiders);
-      if (safeBundleSettings) setSettings(safeBundleSettings);
-      if (hydrated.branding) {
-        setPortalBranding(hydrated.branding);
-        writeCachedBranding(hydrated.branding);
+    } finally {
+      if (inFlightCatalogPortalRef.current === 'customer') {
+        inFlightCatalogPortalRef.current = null;
       }
-      setShops(hydrated.shops);
-      setProducts(hydrated.products);
-      setHeroSlides(hydrated.heroSlides);
-      setLocationsLoading(false);
-      writeCachedMeta({
-        locations: bundle.locations,
-        categories: bundle.categories,
-        publicRiders: bundle.publicRiders,
-        settings: safeBundleSettings,
-      });
-      const savedAt = Date.now();
-      lastCatalogFetchRef.current = savedAt;
-      currentCatalogVersionRef.current = bundle.version;
-      writeCatalogCacheTimestamp(savedAt);
-      await idbSet(IDB_FULL_CATALOG_KEY, {
-        ts: savedAt,
-        checkedAt: savedAt,
-        catalogVersion: bundle.version,
-        locations: bundle.locations,
-        categories: bundle.categories,
-        publicRiders: bundle.publicRiders,
-        settings: safeBundleSettings,
-        branding: hydrated.branding,
-        shops: hydrated.shops,
-        products: hydrated.products,
-        heroSlides: hydrated.heroSlides,
-      });
-      return;
     }
 
     // Fallback when Admin hasn't published catalogMeta/bundle yet
@@ -769,7 +881,7 @@ function SuperFastShell() {
             currentCatalogVersionRef.current = hit.catalogVersion;
           }
           const lastCheck = Number(hit.checkedAt || hit.ts || 0);
-          if (now - lastCheck < CATALOG_VERSION_CHECK_INTERVAL_MS) {
+          if (hit.branding?.riderLogoUrl && now - lastCheck < CATALOG_VERSION_CHECK_INTERVAL_MS) {
             lastCatalogFetchRef.current = lastCheck;
             return;
           }
@@ -824,10 +936,18 @@ function SuperFastShell() {
           currentCatalogVersionRef.current = idbFull.catalogVersion;
         }
 
+        const hasMissingCachedImages =
+          (Array.isArray(idbFull.heroSlides) && idbFull.heroSlides.some((sl) => !sl.imageUrl?.trim())) ||
+          (Array.isArray(idbFull.shops) && idbFull.shops.some((s) => !s.imageUrl?.trim())) ||
+          (Array.isArray(idbFull.products) && idbFull.products.some((p) => !p.imageUrl?.trim()));
         const lastCheck = Number(idbFull.checkedAt || idbFull.ts || 0);
-        // Fresh check window: rely on live catalogMeta/version listener (zero redundant fetches)
-        if (now - lastCheck < CATALOG_VERSION_CHECK_INTERVAL_MS) {
+        // Fresh check window: rely on live catalogMeta/version listener (unless images were missing)
+        if (!hasMissingCachedImages && now - lastCheck < CATALOG_VERSION_CHECK_INTERVAL_MS) {
           lastCatalogFetchRef.current = lastCheck;
+          return;
+        }
+        if (hasMissingCachedImages) {
+          void loadCatalog(() => !active, 'customer');
           return;
         }
         // New hour / new day: 1 single read on catalogMeta/version (< 1 KB)
@@ -873,6 +993,7 @@ function SuperFastShell() {
         if (typeof rawVer !== 'number' || !Number.isFinite(rawVer)) return;
         if (currentCatalogVersionRef.current === rawVer) return;
         if (loadingCatalogVersionRef.current === rawVer) return;
+        if (inFlightCatalogPortalRef.current === portal) return;
         loadingCatalogVersionRef.current = rawVer;
         void loadCatalog(() => !active, portal, rawVer).finally(() => {
           if (loadingCatalogVersionRef.current === rawVer) {

@@ -299,7 +299,22 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
       );
       onCompleted(locationChain);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `customer-registration/${user?.uid || 'new'}`);
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      console.error('Customer registration error:', rawMsg);
+      const lower = rawMsg.toLowerCase();
+      if (lower.includes('quota') || lower.includes('resource-exhausted')) {
+        setFormError(
+          'কারিগরি ত্রুটির জন্য আমাদের সার্ভিস সাময়িকভাবে বন্ধ আছে। কিছুক্ষণ পর আবার চেষ্টা করুন।'
+        );
+      } else if (lower.includes('permission-denied') || lower.includes('insufficient permissions')) {
+        setFormError(
+          'অ্যাকাউন্ট সংরক্ষণে অনুমতি সমস্যা হয়েছে। অনুগ্রহ করে পেজটি রিফ্রেশ করে আবার চেষ্টা করুন।'
+        );
+      } else if (lower.includes('network') || lower.includes('unavailable') || lower.includes('offline')) {
+        setFormError('ইন্টারনেট সংযোগে সমস্যা হচ্ছে। নেটওয়ার্ক চেক করে আবার চেষ্টা করুন।');
+      } else {
+        setFormError('অ্যাকাউন্ট তৈরি করা যায়নি। অনুগ্রহ করে তথ্যগুলো যাচাই করে আবার চেষ্টা করুন।');
+      }
     } finally {
       setSubmitting(false);
     }

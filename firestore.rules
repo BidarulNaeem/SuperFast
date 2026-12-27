@@ -462,8 +462,8 @@ service cloud.firestore {
                 incoming().status == 'active' &&
                 incoming().registrationComplete == true &&
                 (!('hasHousePhoto' in incoming()) || incoming().hasHousePhoto is bool) &&
-                incoming().hasRoadSidePhoto1 == true &&
-                incoming().hasRoadSidePhoto2 == true &&
+                (!('hasRoadSidePhoto1' in incoming()) || incoming().hasRoadSidePhoto1 is bool) &&
+                (!('hasRoadSidePhoto2' in incoming()) || incoming().hasRoadSidePhoto2 is bool) &&
                 incoming().selectedLocation is map &&
                 isActiveLocation(incoming().selectedLocation.neighborhoodId)
               )
@@ -497,8 +497,8 @@ service cloud.firestore {
               incoming().status == 'active' &&
               incoming().registrationComplete == true &&
               (!('hasHousePhoto' in incoming()) || incoming().hasHousePhoto is bool) &&
-              incoming().hasRoadSidePhoto1 == true &&
-              incoming().hasRoadSidePhoto2 == true &&
+              (!('hasRoadSidePhoto1' in incoming()) || incoming().hasRoadSidePhoto1 is bool) &&
+              (!('hasRoadSidePhoto2' in incoming()) || incoming().hasRoadSidePhoto2 is bool) &&
               incoming().selectedLocation is map &&
               isActiveLocation(incoming().selectedLocation.neighborhoodId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([

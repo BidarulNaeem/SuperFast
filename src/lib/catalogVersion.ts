@@ -202,12 +202,18 @@ export async function fetchCatalogMediaMap(
   map: Record<string, string>;
   chunkVersions: Record<string, string>;
   chunksData: Record<string, Record<string, string>>;
+  missingChunks: number;
 }> {
   const merged: Record<string, string> = {};
   const nextChunkVersions: Record<string, string> = {};
   const nextChunksData: Record<string, Record<string, string>> = {};
   if (!chunkCount || chunkCount <= 0) {
-    return { map: merged, chunkVersions: nextChunkVersions, chunksData: nextChunksData };
+    return {
+      map: merged,
+      chunkVersions: nextChunkVersions,
+      chunksData: nextChunksData,
+      missingChunks: 0,
+    };
   }
   const count = Math.min(MAX_MEDIA_CHUNKS_TO_CLEAN, Math.max(0, Math.floor(chunkCount)));
   const remoteVers = options?.remoteChunkVersions;
@@ -229,31 +235,46 @@ export async function fetchCatalogMediaMap(
     }
   }
 
-  if (toFetchIndices.length > 0) {
-    const snaps = await Promise.all(
-      toFetchIndices.map((idx) =>
-        getDoc(doc(db, CATALOG_META_COLLECTION, `media_${idx}`)).catch(() => null)
-      )
-    );
-    for (let i = 0; i < toFetchIndices.length; i += 1) {
-      const idx = toFetchIndices[i];
-      const key = String(idx);
-      const snap = snaps[i];
-      if (!snap || !snap.exists()) continue;
-      const raw = snap.data()?.imagesJson;
-      if (typeof raw !== 'string') continue;
+  let missingChunks = 0;
+  const fetchOneChunk = async (idx: number): Promise<boolean> => {
+    const key = String(idx);
+    const ref = doc(db, CATALOG_META_COLLECTION, `media_${idx}`);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
+        const snap = await getDoc(ref);
+        if (!snap.exists()) return false;
+        const raw = snap.data()?.imagesJson;
+        if (typeof raw !== 'string') return false;
         const part = JSON.parse(raw) as Record<string, string>;
         nextChunksData[key] = part;
         nextChunkVersions[key] = remoteVers?.[key] || computeSimpleHash(raw);
         Object.assign(merged, part);
+        return true;
       } catch {
-        // Ignore malformed chunk
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 250));
+        }
       }
+    }
+    return false;
+  };
+
+  // Gentle batches of 6 prevent mobile/WebView burst drops after clearing app cache
+  const FETCH_BATCH_SIZE = 6;
+  for (let start = 0; start < toFetchIndices.length; start += FETCH_BATCH_SIZE) {
+    const batch = toFetchIndices.slice(start, start + FETCH_BATCH_SIZE);
+    const results = await Promise.all(batch.map((idx) => fetchOneChunk(idx)));
+    for (const ok of results) {
+      if (!ok) missingChunks += 1;
     }
   }
 
-  return { map: merged, chunkVersions: nextChunkVersions, chunksData: nextChunksData };
+  return {
+    map: merged,
+    chunkVersions: nextChunkVersions,
+    chunksData: nextChunksData,
+    missingChunks,
+  };
 }
 
 /**

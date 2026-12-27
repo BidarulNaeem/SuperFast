@@ -482,7 +482,18 @@ export function usePortalAuth(portal: PortalView): AuthContextValue {
             updatedAt: serverTimestamp(),
           };
           await setDoc(doc(pDb, 'users', cred.user.uid), riderUserProfile);
-          store.setPortalProfile(portal, riderUserProfile);
+          store.setPortalState(portal, {
+            authReady: true,
+            user: cred.user,
+            profile: riderUserProfile,
+          });
+          writeCachedProfile(portal, riderUserProfile);
+        } else {
+          store.setPortalState(portal, {
+            authReady: true,
+            user: cred.user,
+            profile: null,
+          });
         }
         return cred.user;
       } catch (err) {
