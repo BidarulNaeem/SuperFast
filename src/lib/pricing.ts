@@ -1,6 +1,7 @@
 import { CartItem, FaultType, OrderItem, PlatformSettings, ReturnItem, WeightTier } from '../types';
 
 export const MULTI_SHOP_FEE_PER_SHOP = 3;
+export const DEFAULT_MIN_CUSTOM_AMOUNT_BDT = 20;
 
 export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   settingsId: 'global',
@@ -14,6 +15,7 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   taxLabel: 'Statutory VAT / Tax (Bangladesh)',
   multiShopCheckoutEnabled: true,
   orderTimeoutMinutes: 10,
+  minCustomAmountBDT: DEFAULT_MIN_CUSTOM_AMOUNT_BDT,
   paymentMethods: [
     { id: 'cod', label: 'Cash on Delivery', labelBn: 'ক্যাশ অন ডেলিভারি', enabled: true, requiresGateway: false },
     { id: 'bkash', label: 'bKash (Gateway Pending)', labelBn: 'বিকাশ (গেটওয়ে কনফিগারেশন বাকি)', enabled: false, requiresGateway: true },
@@ -74,9 +76,18 @@ export function normalizeWeightTiers(tiers?: WeightTier[]): WeightTier[] {
   });
 }
 
+export function getMinCustomAmountBDT(settings?: Partial<PlatformSettings> | null): number {
+  const raw = Number(settings?.minCustomAmountBDT);
+  if (Number.isFinite(raw) && raw >= 1 && raw <= 10000) {
+    return Math.round(raw);
+  }
+  return DEFAULT_MIN_CUSTOM_AMOUNT_BDT;
+}
+
 export function normalizeDeliverySettings(settings: PlatformSettings): PlatformSettings {
   return {
     ...settings,
+    minCustomAmountBDT: getMinCustomAmountBDT(settings),
     weightTiers: normalizeWeightTiers(settings.weightTiers),
   };
 }

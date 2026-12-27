@@ -389,6 +389,7 @@ service cloud.firestore {
         data.weightTiers is list && data.weightTiers.size() >= 1 && data.weightTiers.size() <= 10 &&
         (!('voluntaryReturnFee' in data) || (data.voluntaryReturnFee is number && data.voluntaryReturnFee >= 0)) &&
         (!('orderTimeoutMinutes' in data) || (data.orderTimeoutMinutes is number && data.orderTimeoutMinutes >= 1 && data.orderTimeoutMinutes <= 120)) &&
+        (!('minCustomAmountBDT' in data) || (data.minCustomAmountBDT is number && data.minCustomAmountBDT >= 1 && data.minCustomAmountBDT <= 10000)) &&
         (!('supportWhatsApp' in data) || (data.supportWhatsApp is string && data.supportWhatsApp.size() <= 300)) &&
         (!('facebookPageUrl' in data) || (data.facebookPageUrl is string && data.facebookPageUrl.size() <= 300)) &&
         data.statutoryTaxPercent is number && data.statutoryTaxPercent >= 0 && data.statutoryTaxPercent <= 50 &&

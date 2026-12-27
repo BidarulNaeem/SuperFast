@@ -483,6 +483,7 @@ export interface PlatformSettings {
   taxLabel: string;
   multiShopCheckoutEnabled: boolean;
   orderTimeoutMinutes?: number;
+  minCustomAmountBDT?: number;
   supportWhatsApp?: string;
   facebookPageUrl?: string;
   paymentMethods: PaymentMethodConfig[];

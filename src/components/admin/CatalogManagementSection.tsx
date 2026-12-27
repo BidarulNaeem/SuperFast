@@ -39,6 +39,7 @@ interface CatalogManagementSectionProps {
   shops: Shop[];
   products: Product[];
   onAudit: (action: string, targetPath: string, details: string) => Promise<void>;
+  minCustomAmountBDT?: number;
   productShopFilter?: string;
   onChangeProductShopFilter?: (shopId: string) => void;
   onOpenShopProducts?: (shopId: string) => void;
@@ -80,6 +81,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
   shops,
   products,
   onAudit,
+  minCustomAmountBDT = 20,
   productShopFilter = 'all',
   onChangeProductShopFilter,
   onOpenShopProducts,
@@ -211,6 +213,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
     return list;
   }, [products, productShopFilter, prodListSearch, shopById]);
 
+  const effectiveMinCustom = Math.max(1, Math.round(Number(minCustomAmountBDT) || 20));
   const productPricePreview = useMemo(() => {
     const base = {
       price: Number(prodPrice) || 0,
@@ -219,11 +222,18 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       unit: prodUnit.trim() || getUnitOption(prodUnitType).defaultUnitTextBn,
       unitType: prodUnitType,
     };
-    return [10, 20, 50].map((amt) => ({
+    const tiers = Array.from(
+      new Set([
+        effectiveMinCustom,
+        Math.max(effectiveMinCustom + 30, 50),
+        Math.max(effectiveMinCustom * 2, 100),
+      ])
+    ).slice(0, 3);
+    return tiers.map((amt) => ({
       amt,
       calc: calculateAmountPurchase(base, amt, 'bn'),
     }));
-  }, [prodPrice, prodDiscount, prodWeight, prodUnit, prodUnitType]);
+  }, [prodPrice, prodDiscount, prodWeight, prodUnit, prodUnitType, effectiveMinCustom]);
 
   const toggleShopSelection = (shopId: string) => {
     setSelectedShopIds((prev) =>
@@ -1631,7 +1641,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
               <strong className="text-emerald-900">টাকার পরিমাণে কেনার সুবিধা চালু করুন (ঐচ্ছিক)</strong>
               <br />
               <span className="text-[11px] text-slate-600">
-                শুধুমাত্র এই বক্সে টিক দিলে ক্রেতারা ১০ টাকা, ২০ টাকা বা যেকোনো টাকা লিখে পণ্যটি কিনতে পারবে। পরে তালিকা থেকেও চালু/বন্ধ করা যাবে।
+                শুধুমাত্র এই বক্সে টিক দিলে ক্রেতারা সর্বনিম্ন ৳{effectiveMinCustom} বা তার বেশি যেকোনো টাকা লিখে পণ্যটি কিনতে পারবে। (সেটিংস থেকে সর্বনিম্ন পরিমাণ পরিবর্তন করা যাবে।)
               </span>
             </span>
           </label>

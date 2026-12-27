@@ -16,6 +16,7 @@ interface CustomAmountModalProps {
   product: Product;
   lang: AppLang;
   initialAmount?: number;
+  minAmount?: number;
   onClose: () => void;
   onConfirm: (payload: {
     product: Product;
@@ -25,17 +26,26 @@ interface CustomAmountModalProps {
   }) => void;
 }
 
-const PRESET_AMOUNTS = [10, 20, 30, 50, 100];
+export const MIN_CUSTOM_AMOUNT_BDT = 20;
 
 export const CustomAmountModal: React.FC<CustomAmountModalProps> = ({
   product,
   lang,
-  initialAmount = 20,
+  initialAmount,
+  minAmount = MIN_CUSTOM_AMOUNT_BDT,
   onClose,
   onConfirm,
 }) => {
+  const effectiveMin = Math.max(1, Math.round(Number(minAmount) || MIN_CUSTOM_AMOUNT_BDT));
+  const presetAmounts = useMemo(() => {
+    const base = [effectiveMin, Math.max(effectiveMin + 10, 30), Math.max(effectiveMin + 30, 50), Math.max(effectiveMin * 2, 100), Math.max(effectiveMin * 5, 200)];
+    return Array.from(new Set(base.filter((v) => v >= effectiveMin))).slice(0, 4).sort((a, b) => a - b);
+  }, [effectiveMin]);
+
   const [inputMode, setInputMode] = useState<'amount' | 'quantity'>('amount');
-  const [amountStr, setAmountStr] = useState(String(initialAmount));
+  const [amountStr, setAmountStr] = useState(
+    String(Math.max(effectiveMin, Number(initialAmount) || effectiveMin))
+  );
   const [qtyStr, setQtyStr] = useState('0.5');
 
   const unitType = inferUnitType(product.unit, product.unitType);
@@ -52,7 +62,8 @@ export const CustomAmountModal: React.FC<CustomAmountModalProps> = ({
   }, [inputMode, amountStr, qtyStr, product, lang]);
 
   const maxStockExceeded = calc.quantity > product.stock;
-  const canConfirm = calc.quantity > 0 && calc.amountBDT > 0 && !maxStockExceeded;
+  const belowMinimum = calc.amountBDT < effectiveMin;
+  const canConfirm = calc.quantity > 0 && !belowMinimum && !maxStockExceeded;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -134,8 +145,8 @@ export const CustomAmountModal: React.FC<CustomAmountModalProps> = ({
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
                 {lang === 'bn'
-                  ? 'কত টাকার পণ্য নিতে চান? (যেমন: ১০, ২০, ৫০)'
-                  : 'How much (৳) would you like to buy?'}
+                  ? `কত টাকার পণ্য নিতে চান? (সর্বনিম্ন ${effectiveMin} টাকা)`
+                  : `How much (৳) would you like to buy? (Minimum ৳${effectiveMin})`}
               </label>
               <div className="relative">
                 <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-base font-bold text-slate-500">
@@ -143,20 +154,20 @@ export const CustomAmountModal: React.FC<CustomAmountModalProps> = ({
                 </span>
                 <input
                   type="number"
-                  min="1"
+                  min={effectiveMin}
                   step="1"
                   required
                   value={amountStr}
                   onChange={(e) => setAmountStr(e.target.value)}
                   className="w-full pl-9 pr-4 py-2.5 text-lg font-mono font-bold border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700"
-                  placeholder="20"
+                  placeholder={String(effectiveMin)}
                   autoFocus
                 />
               </div>
             </div>
 
             <div className="flex flex-wrap gap-1.5">
-              {PRESET_AMOUNTS.map((amt) => {
+              {presetAmounts.map((amt) => {
                 const active = Number(amountStr) === amt;
                 return (
                   <button
@@ -228,6 +239,14 @@ export const CustomAmountModal: React.FC<CustomAmountModalProps> = ({
             </span>
           </div>
         </div>
+
+        {calc.amountBDT > 0 && belowMinimum && (
+          <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+            {lang === 'bn'
+              ? `টাকা দিয়ে কেনার ক্ষেত্রে সর্বনিম্ন ${effectiveMin} টাকা থেকে অর্ডার করতে হবে।`
+              : `Minimum purchase amount is ৳${effectiveMin}.`}
+          </p>
+        )}
 
         {maxStockExceeded && (
           <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">

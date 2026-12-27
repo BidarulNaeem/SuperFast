@@ -1094,11 +1094,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanTimeout = Math.max(1, Math.min(120, Number(draftSettings.orderTimeoutMinutes) || 10));
+    const cleanMinCustom = Math.max(
+      1,
+      Math.min(10000, Math.round(Number(draftSettings.minCustomAmountBDT) || 20))
+    );
     const cleanWhatsApp = (draftSettings.supportWhatsApp || '').trim().slice(0, 300);
     const cleanFacebook = (draftSettings.facebookPageUrl || '').trim().slice(0, 300);
     const nextSettings: PlatformSettings = {
       ...draftSettings,
       orderTimeoutMinutes: cleanTimeout,
+      minCustomAmountBDT: cleanMinCustom,
       supportWhatsApp: cleanWhatsApp,
       facebookPageUrl: cleanFacebook,
       settingsId: 'global',
@@ -1114,7 +1119,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       await recordAudit(
         'update_pricing',
         'platformSettings/global',
-        `Tax=${draftSettings.statutoryTaxPercent}%, timeout=${cleanTimeout}m, support updated`
+        `Tax=${draftSettings.statutoryTaxPercent}%, timeout=${cleanTimeout}m, minCustom=৳${cleanMinCustom}, support updated`
       );
       notify('সেটিংস সাথে সাথেই সংরক্ষণ হয়েছে।', 'success');
     } catch (err) {
@@ -1628,6 +1633,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             shops={adminShops}
             products={adminProducts}
             onAudit={recordAudit}
+            minCustomAmountBDT={draftSettings.minCustomAmountBDT ?? settings.minCustomAmountBDT ?? 20}
             productShopFilter={productShopFilter}
             onChangeProductShopFilter={setProductShopFilter}
             onOpenShopProducts={(shopId) => {
@@ -2593,7 +2599,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </div>
               ))}
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div>
                 <label className="text-xs text-slate-600">Statutory VAT / Tax (%)</label>
                 <input type="number" step="0.5" min="0" max="50" value={draftSettings.statutoryTaxPercent} onChange={(e) => setDraftSettings({ ...draftSettings, statutoryTaxPercent: Number(e.target.value) })} className="w-full mt-1 px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
@@ -2613,6 +2619,26 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   }
                   className="w-full mt-1 px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
                 />
+              </div>
+              <div>
+                <label className="text-xs text-slate-600">সর্বনিম্ন কাস্টম টাকার পরিমাণ (৳)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={10000}
+                  step={1}
+                  value={draftSettings.minCustomAmountBDT ?? 20}
+                  onChange={(e) =>
+                    setDraftSettings({
+                      ...draftSettings,
+                      minCustomAmountBDT: Math.max(1, Math.min(10000, Math.round(Number(e.target.value) || 1))),
+                    })
+                  }
+                  className="w-full mt-1 px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                />
+                <p className="text-[10px] text-slate-500 mt-1">
+                  টাকা দিয়ে কেনার ক্ষেত্রে কাস্টমার অন্তত এত টাকা থেকে শুরু করবে।
+                </p>
               </div>
               <label className="flex items-center gap-2 text-sm text-slate-700 pt-6 cursor-pointer">
                 <input type="checkbox" checked={draftSettings.multiShopCheckoutEnabled} onChange={(e) => setDraftSettings({ ...draftSettings, multiShopCheckoutEnabled: e.target.checked })} />

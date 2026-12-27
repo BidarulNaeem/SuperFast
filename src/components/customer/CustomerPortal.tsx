@@ -66,6 +66,7 @@ import { idbGet, idbSet } from '../../lib/catalogCache';
 import {
   calculateOrderPricingServer,
   calculateReturnPricingServer,
+  getMinCustomAmountBDT,
   MULTI_SHOP_FEE_PER_SHOP,
   PricingBreakdown,
   ReturnPricingBreakdown,
@@ -147,6 +148,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const t = COPY[lang];
   const { user, profile, authReady, setProfileState } = useAuth();
   const { notify } = useToast();
+  const minCustomAmount = getMinCustomAmountBDT(settings);
 
   const [selectedShop, setSelectedShop] = useState<Shop | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
@@ -943,6 +945,15 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       );
       return;
     }
+    if (customAmount < minCustomAmount) {
+      notify(
+        lang === 'bn'
+          ? `টাকা দিয়ে কেনার ক্ষেত্রে সর্বনিম্ন ${minCustomAmount} টাকা থেকে শুরু হবে।`
+          : `Minimum custom purchase amount is ৳${minCustomAmount}.`,
+        'error'
+      );
+      return;
+    }
     setCart((prev) => {
       const idx = prev.findIndex((c) => getCartItemKey(c) === product.productId);
       const nextItem: CartItem = { product, shop, quantity, customAmount, measureLabel };
@@ -967,7 +978,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         .map((c) => {
           if (getCartItemKey(c) !== cartKey || !c.customAmount) return c;
           const nextAmount = Math.round((c.customAmount + deltaBDT) * 100) / 100;
-          if (nextAmount <= 0) return { ...c, quantity: 0, customAmount: 0 };
+          if (nextAmount < minCustomAmount) return { ...c, quantity: 0, customAmount: 0 };
           const calc = calculateAmountPurchase(c.product, nextAmount, lang);
           if (calc.quantity > c.product.stock) return c;
           return {
@@ -3227,8 +3238,10 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         <CustomAmountModal
           product={customAmountProduct}
           lang={lang}
+          minAmount={minCustomAmount}
           initialAmount={
-            cart.find((c) => getCartItemKey(c) === customAmountProduct.productId)?.customAmount || 20
+            cart.find((c) => getCartItemKey(c) === customAmountProduct.productId)?.customAmount ||
+            minCustomAmount
           }
           onClose={() => setCustomAmountProduct(null)}
           onConfirm={addCustomAmountToCart}
