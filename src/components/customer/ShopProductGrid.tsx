@@ -106,7 +106,7 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
           className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-emerald-700 text-white text-xs font-semibold rounded-lg hover:bg-emerald-800 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
         >
           <Layers className="w-3.5 h-3.5" />
-          <span>{lang === 'bn' ? (qtyInCart > 0 ? `সাইজ (${Number.isInteger(qtyInCart) ? qtyInCart : qtyInCart.toFixed(1)})` : 'সাইজ দেখুন') : 'Select size'}</span>
+          <span>{lang === 'bn' ? (qtyInCart > 0 ? `ভেরিয়েশন (${Number.isInteger(qtyInCart) ? qtyInCart : qtyInCart.toFixed(1)})` : 'ভেরিয়েশন দেখুন') : 'Variations'}</span>
         </button>
       );
     }
@@ -232,7 +232,7 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
           )}
           {isMultiVariant && (
             <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-emerald-800/90 text-white text-[10px] font-semibold tabular-nums">
-              {lang === 'bn' ? `${variants.length} সাইজ` : `${variants.length} sizes`}
+              {lang === 'bn' ? `${variants.length} ভেরিয়েশন` : `${variants.length} variations`}
             </span>
           )}
           <button
@@ -284,7 +284,7 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
 
           {isMultiVariant && (
             <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
-              {lang === 'bn' ? 'ক্লিক করে পরিমাণ সিলেক্ট করুন' : 'Tap to choose size'}
+              {lang === 'bn' ? 'ভেরিয়েশন দেখতে ক্লিক করুন' : 'Tap to view variations'}
             </p>
           )}
 
@@ -298,7 +298,7 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
                       : formatBDT(priceRange.min)}
                   </p>
                   <p className="text-[10px] font-medium text-emerald-700 truncate leading-tight mt-0.5">
-                    {lang === 'bn' ? `${variants.length}টি ভিন্ন ওজন/দাম` : `${variants.length} options`}
+                    {lang === 'bn' ? `${variants.length}টি ভেরিয়েশন` : `${variants.length} variations`}
                   </p>
                 </>
               ) : (
@@ -404,7 +404,7 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
             )}
             {isMultiVariant && (
               <span className="text-[11px] text-slate-500 tabular-nums">
-                · {lang === 'bn' ? `${variants.length} সাইজ` : `${variants.length} sizes`}
+                · {lang === 'bn' ? `${variants.length} ভেরিয়েশন` : `${variants.length} variations`}
               </span>
             )}
           </div>
