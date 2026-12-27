@@ -6,8 +6,6 @@ import {
   formatProductPackLabel,
   getEffectiveUnitPrice,
   getProductVariants,
-  getUnitOption,
-  inferUnitType,
   productSupportsCustomAmount,
   resolveProductForVariant,
 } from '../../lib/units';
@@ -90,7 +88,6 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
   const effPrice = getEffectiveUnitPrice(activeProduct.price, activeProduct.discountPercent);
   const hasDiscount = Number(activeProduct.discountPercent) > 0;
-  const unitShort = getUnitOption(inferUnitType(activeProduct.unit, activeProduct.unitType)).shortBn;
 
   const handleSelectVariant = (nextId: string) => {
     setSelectedVariantId(nextId);
@@ -139,8 +136,8 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     hasMultipleVariants && slideIndex > 0 ? variants[slideIndex - 1] : undefined;
 
   const canAddToCart = hasMultipleVariants
-    ? Boolean(selectedVariant && selectedVariant.stock > 0)
-    : product.stock > 0;
+    ? Boolean(selectedVariant)
+    : true;
 
   const handleAdd = () => {
     if (!canAddToCart) return;
@@ -333,7 +330,6 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   return (
                     <option key={v.variantId} value={v.variantId}>
                       {v.label} — {formatBDT(vPrice)}
-                      {v.stock <= 0 ? (lang === 'bn' ? ' (স্টক শেষ)' : ' (Out of stock)') : ''}
                     </option>
                   );
                 })}
@@ -341,7 +337,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
             </div>
           )}
 
-          {/* Price / Stock Summary */}
+          {/* Price / Weight Summary */}
           <div className="flex items-center justify-between gap-3 bg-emerald-50/60 border border-emerald-200 rounded-xl p-3.5">
             <div>
               {hasMultipleVariants && !selectedVariant ? (
@@ -382,27 +378,16 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   {lang === 'bn' ? `${variants.length} টি সাইজ আছে` : `${variants.length} sizes`}
                 </p>
               ) : (
-                <>
-                  <p className="font-semibold text-slate-800">
-                    {activeProduct.stock > 0
-                      ? lang === 'bn'
-                        ? `স্টক: ${activeProduct.stock} ${unitShort}`
-                        : `Stock: ${activeProduct.stock}`
-                      : lang === 'bn'
-                        ? 'স্টক শেষ'
-                        : 'Out of stock'}
-                  </p>
-                  <p className="text-[11px] text-slate-500 font-mono">
-                    {lang === 'bn' ? 'ওজন:' : 'Weight:'} {formatKg(activeProduct.weightKg)}
-                  </p>
-                </>
+                <p className="text-[11px] text-slate-600 font-mono">
+                  {lang === 'bn' ? 'ওজন:' : 'Weight:'} {formatKg(activeProduct.weightKg)}
+                </p>
               )}
             </div>
           </div>
 
           {/* Quantity & Actions */}
           <div className="flex flex-wrap items-center gap-2.5 pt-1">
-            {(!hasMultipleVariants || selectedVariant) && activeProduct.stock > 0 && (
+            {(!hasMultipleVariants || selectedVariant) && (
               <div className="inline-flex items-center border border-slate-300 rounded-xl overflow-hidden shrink-0">
                 <button
                   type="button"
@@ -417,9 +402,8 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 </span>
                 <button
                   type="button"
-                  disabled={qty >= activeProduct.stock}
-                  onClick={() => setQty((q) => Math.min(activeProduct.stock, q + 1))}
-                  className="w-10 h-10 flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                  onClick={() => setQty((q) => q + 1)}
+                  className="w-10 h-10 flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer"
                   aria-label="Increase"
                 >
                   <Plus className="w-4 h-4" />

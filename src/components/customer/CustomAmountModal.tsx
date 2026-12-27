@@ -61,9 +61,8 @@ export const CustomAmountModal: React.FC<CustomAmountModalProps> = ({
     return calculateQuantityPurchase(product, Number(qtyStr) || 0, lang);
   }, [inputMode, amountStr, qtyStr, product, lang]);
 
-  const maxStockExceeded = calc.quantity > product.stock;
   const belowMinimum = calc.amountBDT < effectiveMin;
-  const canConfirm = calc.quantity > 0 && !belowMinimum && !maxStockExceeded;
+  const canConfirm = calc.quantity > 0 && !belowMinimum;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -96,11 +95,6 @@ export const CustomAmountModal: React.FC<CustomAmountModalProps> = ({
               <h3 className="text-base font-bold text-slate-900 truncate">{displayName}</h3>
               <p className="text-xs font-mono text-emerald-800 font-semibold mt-0.5 tabular-nums">
                 {formatBDT(effPrice)} / {formatProductPackLabel(product, lang)}
-              </p>
-              <p className="text-[11px] text-slate-500 tabular-nums">
-                {lang === 'bn'
-                  ? `স্টক: ${product.stock} (${formatProductPackLabel(product, lang)})`
-                  : `Stock: ${product.stock} (${formatProductPackLabel(product, lang)})`}
               </p>
             </div>
           </div>
@@ -245,14 +239,6 @@ export const CustomAmountModal: React.FC<CustomAmountModalProps> = ({
             {lang === 'bn'
               ? `টাকা দিয়ে কেনার ক্ষেত্রে সর্বনিম্ন ${effectiveMin} টাকা থেকে অর্ডার করতে হবে।`
               : `Minimum purchase amount is ৳${effectiveMin}.`}
-          </p>
-        )}
-
-        {maxStockExceeded && (
-          <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
-            {lang === 'bn'
-              ? `দুঃখিত, এই পণ্যের স্টকে সর্বোচ্চ ${product.stock} (${product.unit}) আছে।`
-              : `Exceeds available stock (${product.stock} × ${product.unit}).`}
           </p>
         )}
 

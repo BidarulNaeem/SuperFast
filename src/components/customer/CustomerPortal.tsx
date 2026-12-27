@@ -153,7 +153,6 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [sortBy, setSortBy] = useState<'popular' | 'price_asc' | 'price_desc'>('popular');
-  const [inStockOnly, setInStockOnly] = useState(false);
   const [viewMode, setViewMode] = useState<CatalogViewMode>('grid');
 
   const [checkoutOpen, setCheckoutOpen] = useState(false);
@@ -447,8 +446,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         liveShop.isAvailable === false ||
         liveShop.locationId !== leafLocationId ||
         !liveProd ||
-        !liveProd.isActive ||
-        liveProd.stock <= 0
+        !liveProd.isActive
       ) {
         invalid.add(item.product.productId);
       }
@@ -632,9 +630,6 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     if (selectedCategory !== 'All') {
       list = list.filter((p) => p.category === selectedCategory);
     }
-    if (inStockOnly) {
-      list = list.filter((p) => p.stock > 0);
-    }
     if (searchTerm.trim()) {
       const q = searchTerm.toLowerCase();
       list = list.filter(
@@ -652,7 +647,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       list = [...list].sort((a, b) => Number(b.isPopular) - Number(a.isPopular));
     }
     return list;
-  }, [locationProducts, selectedShop, selectedCategory, inStockOnly, searchTerm, sortBy]);
+  }, [locationProducts, selectedShop, selectedCategory, searchTerm, sortBy]);
 
   const cartByShop = useMemo(() => {
     const groups: Record<string, { shop: Shop; items: CartItem[] }> = {};
@@ -890,7 +885,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         copy[idx] = {
           ...copy[idx],
           product: resolvedProduct,
-          quantity: Math.min(resolvedProduct.stock, copy[idx].quantity + qtyToAdd),
+          quantity: copy[idx].quantity + qtyToAdd,
         };
         return copy;
       }
@@ -899,7 +894,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         {
           product: resolvedProduct,
           shop,
-          quantity: Math.min(resolvedProduct.stock, qtyToAdd),
+          quantity: qtyToAdd,
           ...(variant ? { variantId: variant.variantId, variantLabel: variant.label } : {}),
         },
       ];
@@ -982,7 +977,6 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
             return { ...c, quantity: 0, customAmount: 0 };
           }
           const calc = calculateAmountPurchase(c.product, nextAmount, lang);
-          if (calc.quantity > c.product.stock) return c;
           return {
             ...c,
             quantity: calc.quantity,
@@ -1002,7 +996,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           if (c.customAmount) {
             return delta < 0 ? { ...c, quantity: 0 } : c;
           }
-          return { ...c, quantity: Math.min(c.product.stock, c.quantity + delta) };
+          return { ...c, quantity: c.quantity + delta };
         })
         .filter((c) => c.quantity > 0)
     );
@@ -1839,15 +1833,6 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                           <List className="w-4 h-4" />
                         </button>
                       </div>
-                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none px-1.5">
-                        <input
-                          type="checkbox"
-                          checked={inStockOnly}
-                          onChange={(e) => setInStockOnly(e.target.checked)}
-                          className="rounded border-slate-300 text-emerald-700"
-                        />
-                        {t.inStock}
-                      </label>
                     </div>
                   </div>
 

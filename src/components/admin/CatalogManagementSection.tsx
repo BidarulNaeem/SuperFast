@@ -57,7 +57,6 @@ interface VariantDraft {
   price: string;
   discountPercent: string;
   weightKg: string;
-  stock: string;
   imageUrl: string;
 }
 
@@ -68,7 +67,6 @@ function makeEmptyVariantDrafts(): VariantDraft[] {
     price: '',
     discountPercent: '0',
     weightKg: '1',
-    stock: '20',
     imageUrl: '',
   }));
 }
@@ -122,7 +120,6 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
   const [prodHasVariants, setProdHasVariants] = useState(false);
   const [variantDrafts, setVariantDrafts] = useState<VariantDraft[]>(makeEmptyVariantDrafts);
   const [variantUploadBusyIdx, setVariantUploadBusyIdx] = useState<number | null>(null);
-  const [prodStock, setProdStock] = useState('25');
   const [prodImg, setProdImg] = useState(GENERATED_IMAGES.pantryBundle);
   const [prodImgBusy, setProdImgBusy] = useState(false);
   const [prodDesc, setProdDesc] = useState('');
@@ -309,7 +306,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
         price: Math.max(0, Number(v.price) || 0),
         discountPercent: Math.min(90, Math.max(0, Number(v.discountPercent) || 0)),
         weightKg: Math.max(0.01, Number(v.weightKg) || 0.5),
-        stock: Math.max(0, Math.floor(Number(v.stock) || 0)),
+        stock: 9999,
         imageUrl: v.imageUrl.trim() || prodImg.trim() || GENERATED_IMAGES.pantryBundle,
       }));
   }, [variantDrafts, prodImg]);
@@ -417,7 +414,6 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
     setProdMinCustomAmount('20');
     setProdHasVariants(false);
     setVariantDrafts(makeEmptyVariantDrafts());
-    setProdStock('25');
   };
 
   const handleSaveProduct = async (e: React.FormEvent) => {
@@ -448,7 +444,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
           price: Math.max(0, Number(v.price) || 0),
           discountPercent: Math.min(90, Math.max(0, Number(v.discountPercent) || 0)),
           weightKg: Math.max(0.01, Number(v.weightKg) || 0.5),
-          stock: Math.max(0, Math.floor(Number(v.stock) || 0)),
+          stock: 9999,
           imageUrl: (v.imageUrl.trim() && isSafeImageInput(v.imageUrl)
             ? v.imageUrl.trim()
             : prodImg.trim() || GENERATED_IMAGES.pantryBundle),
@@ -505,9 +501,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       hasVariants: prodHasVariants && cleanedVariants.length > 0,
       variants: prodHasVariants ? cleanedVariants : [],
       weightKg: safeWeightKg,
-      stock: primaryVariant
-        ? cleanedVariants.reduce((s, v) => s + v.stock, 0)
-        : Math.max(0, Math.floor(Number(prodStock) || 0)),
+      stock: 9999,
       imageUrl: primaryVariant
         ? primaryVariant.imageUrl
         : prodImg.trim() || GENERATED_IMAGES.pantryBundle,
@@ -672,7 +666,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       price: Math.max(0, Number(v.price) || 0),
       discountPercent: Math.min(90, Math.max(0, Number(v.discountPercent) || 0)),
       weightKg: Math.max(0.01, Number(v.weightKg) || 0.5),
-      stock: Math.max(0, Math.floor(Number(v.stock) || 0)),
+      stock: 9999,
       imageUrl: isSafeImageInput(v.imageUrl || '') && v.imageUrl
         ? v.imageUrl
         : GENERATED_IMAGES.pantryBundle,
@@ -701,7 +695,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       hasVariants: srcVariants.length > 0,
       variants: srcVariants,
       weightKg: safeWeightKg,
-      stock: Math.max(0, Math.floor(Number(src.stock) || 0)),
+      stock: 9999,
       imageUrl: safeImageUrl,
     };
 
@@ -1400,7 +1394,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
               )}
             </div>
             <p className="text-[11px] text-slate-500">
-              সেভ করার পর প্রতিটি সিলেক্টেড দোকানে পণ্যটি আলাদাভাবে যোগ হবে; পরে প্রতিটি দোকানে গিয়ে আলাদা করে দাম/স্টক এডিট করতে পারবেন।
+              সেভ করার পর প্রতিটি সিলেক্টেড দোকানে পণ্যটি আলাদাভাবে যোগ হবে; পরে প্রতিটি দোকানে গিয়ে আলাদা করে দাম বা ছবি এডিট করতে পারবেন।
             </p>
           </div>
         )}
@@ -1472,13 +1466,9 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                 </label>
                 <input required type="number" step="0.01" min="0.01" value={prodWeight} onChange={(e) => setProdWeight(e.target.value)} placeholder="Weight (kg)" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
               </div>
-              <div>
+              <div className="col-span-2 sm:col-span-1">
                 <label className="block text-[11px] font-medium text-slate-600 mb-1">ছাড় (%)</label>
                 <input type="number" min="0" max="90" value={prodDiscount} onChange={(e) => setProdDiscount(e.target.value)} placeholder="Discount %" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
-              </div>
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">স্টক পরিমাণ *</label>
-                <input required type="number" min="0" value={prodStock} onChange={(e) => setProdStock(e.target.value)} placeholder="Stock qty" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
               </div>
             </>
           )}
@@ -1586,7 +1576,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                       placeholder="পরিমাণ (যেমন: 500 মি.লি., 1 লিটার)"
                       className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
                     />
-                    <div className="grid grid-cols-2 gap-1.5">
+                    <div className="grid grid-cols-3 gap-1.5">
                       <input
                         type="number"
                         min="0"
@@ -1603,14 +1593,6 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                         value={v.weightKg}
                         onChange={(e) => updateVariantField(idx, 'weightKg', e.target.value)}
                         placeholder="ওজন (kg)"
-                        className="px-2 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
-                      />
-                      <input
-                        type="number"
-                        min="0"
-                        value={v.stock}
-                        onChange={(e) => updateVariantField(idx, 'stock', e.target.value)}
-                        placeholder="স্টক"
                         className="px-2 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
                       />
                       <input
@@ -1790,14 +1772,13 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                 <th className="px-4 py-3 font-medium">পণ্য ও দোকান</th>
                 <th className="px-4 py-3 font-medium text-right">দাম / একক</th>
                 <th className="px-4 py-3 font-medium text-right">ডেলিভারি ওজন</th>
-                <th className="px-4 py-3 font-medium text-right">স্টক</th>
                 <th className="px-4 py-3 font-medium text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filteredProductsList.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
+                  <td colSpan={4} className="px-4 py-10 text-center text-slate-500">
                     <Package className="w-5 h-5 mx-auto mb-1 text-slate-400" />
                     কোনো পণ্য পাওয়া যায়নি। বাম পাশের ফর্ম থেকে একাধিক দোকানে পণ্য যোগ করুন।
                   </td>
@@ -1884,7 +1865,6 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                         </p>
                       </td>
                       <td className="px-4 py-3 text-right font-mono tabular-nums whitespace-nowrap text-xs text-slate-500">{formatKg(p.weightKg)}</td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums">{p.stock}</td>
                       <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
                         {confirming ? (
                           <>
@@ -1936,7 +1916,6 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                                       : 20
                                   )
                                 );
-                                setProdStock(String(p.stock));
                                 setProdImg(p.imageUrl);
                                 setProdDesc(p.description);
                                 const existingVars = getProductVariants(p);
@@ -1950,7 +1929,6 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                                       price: String(ev.price ?? ''),
                                       discountPercent: String(ev.discountPercent || 0),
                                       weightKg: String(ev.weightKg ?? 0.5),
-                                      stock: String(ev.stock ?? 0),
                                       imageUrl: ev.imageUrl || '',
                                     };
                                   });
@@ -2183,7 +2161,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                     )}
                   </div>
                   <p className="text-[11px] text-slate-500">
-                    যোগ করার পর প্রতিটি দোকানের পণ্যের তালিকায় গিয়ে আলাদাভাবে দাম, স্টক বা ছবি ইডিট করতে পারবেন।
+                    যোগ করার পর প্রতিটি দোকানের পণ্যের তালিকায় গিয়ে আলাদাভাবে দাম বা ছবি এডিট করতে পারবেন।
                   </p>
                 </div>
               </div>
