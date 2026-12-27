@@ -204,9 +204,9 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
         setProducts(fetchedProducts);
         setShops(fetchedShops);
         setCategories(fetchedCategories);
-        void idbSet('admin_col_products_v1', { ts: Date.now(), data: fetchedProducts });
-        void idbSet('admin_col_shops_v1', { ts: Date.now(), data: fetchedShops });
-        void idbSet('admin_col_categories_v1', { ts: Date.now(), data: fetchedCategories });
+        void idbSet('admin_col_products_v2', { ts: Date.now(), data: fetchedProducts });
+        void idbSet('admin_col_shops_v2', { ts: Date.now(), data: fetchedShops });
+        void idbSet('admin_col_categories_v2', { ts: Date.now(), data: fetchedCategories });
         if (isManualRefresh) {
           notify('মাস্টার পণ্য তালিকা রিফ্রেশ হয়েছে।', 'success');
         }
@@ -617,14 +617,15 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
         targetIdSet.has(p.productId) ? { ...p, ...sharedUpdate } : p
       );
       setProducts(nextAllProducts);
-      await idbSet('admin_col_products_v1', { ts: Date.now(), data: nextAllProducts });
+      await idbSet('admin_col_products_v2', { ts: Date.now(), data: nextAllProducts });
 
       await clearCatalogCacheTimestamp();
-      await publishCatalogBundle(db, {
+      const pubRes = await publishCatalogBundle(db, {
         products: nextAllProducts,
         shops,
         categories,
       });
+      await idbSet('admin_col_products_v2', { ts: Date.now(), version: pubRes.version, data: nextAllProducts });
 
       notify(
         `"${safeNameBn}" মোট ${targetItems.length}টি দোকানে সব তথ্যসহ একসাথে আপডেট হয়েছে এবং কাস্টমার অ্যাপে লাইভ হয়েছে!`,
@@ -658,14 +659,15 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
       }
       const nextAllProducts = products.filter((p) => !targetIdSet.has(p.productId));
       setProducts(nextAllProducts);
-      await idbSet('admin_col_products_v1', { ts: Date.now(), data: nextAllProducts });
+      await idbSet('admin_col_products_v2', { ts: Date.now(), data: nextAllProducts });
 
       await clearCatalogCacheTimestamp();
-      await publishCatalogBundle(db, {
+      const pubRes = await publishCatalogBundle(db, {
         products: nextAllProducts,
         shops,
         categories,
       });
+      await idbSet('admin_col_products_v2', { ts: Date.now(), version: pubRes.version, data: nextAllProducts });
 
       notify(`মোট ${targetItems.length}টি দোকান থেকে পণ্যটি মুছে ফেলা হয়েছে।`, 'info');
       setEditingGroup(null);

@@ -88,6 +88,7 @@ import { formatCustomerContact, isSyntheticPhoneEmail } from '../../lib/photos';
 import { adminDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { clearCatalogCacheTimestamp, idbGet, idbSet } from '../../lib/catalogCache';
 import {
+  fetchRemoteCatalogVersion,
   isCatalogAffectingPath,
   publishCatalogBundle,
 } from '../../lib/catalogVersion';
@@ -440,7 +441,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     loadedCollectionsRef.current.add(key);
 
     const ADMIN_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-    const cacheKey = `admin_col_${key}_v1`;
+    const isCatalogCol =
+      key === 'products' || key === 'shops' || key === 'categories' || key === 'locations';
+    const cacheKey = isCatalogCol ? `admin_col_${key}_v2` : `admin_col_${key}_v1`;
 
     const applyData = (k: string, data: unknown) => {
       switch (k) {
@@ -464,9 +467,23 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       }
     };
 
+    let remoteCatalogVer: number | null = null;
+    if (isCatalogCol) {
+      remoteCatalogVer = await fetchRemoteCatalogVersion(db);
+    }
+
     if (!force) {
-      const cached = await idbGet<{ ts: number; data: unknown }>(cacheKey);
-      if (cached && Date.now() - Number(cached.ts || 0) < ADMIN_CACHE_TTL_MS) {
+      const cached = await idbGet<{ ts: number; version?: number | null; data: unknown }>(cacheKey);
+      const versionFresh =
+        !isCatalogCol ||
+        (remoteCatalogVer !== null &&
+          typeof cached?.version === 'number' &&
+          cached.version === remoteCatalogVer);
+      if (
+        cached &&
+        versionFresh &&
+        Date.now() - Number(cached.ts || 0) < ADMIN_CACHE_TTL_MS
+      ) {
         applyData(key, cached.data);
         return;
       }
@@ -584,7 +601,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       }
       if (data !== null) {
         applyData(key, data);
-        void idbSet(cacheKey, { ts: Date.now(), data });
+        void idbSet(cacheKey, {
+          ts: Date.now(),
+          ...(isCatalogCol && remoteCatalogVer !== null ? { version: remoteCatalogVer } : {}),
+          data,
+        });
       }
     } catch (err) {
       loadedCollectionsRef.current.delete(key);
@@ -669,7 +690,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       case 'branding':
         return ['portalBranding'];
       case 'shops':
-        return ['shops', 'locations', 'categories'];
+        return ['shops', 'products', 'locations', 'categories'];
       case 'products':
         return ['products', 'shops', 'categories'];
       case 'riders':
@@ -699,10 +720,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     void Promise.all(keys.map((k) => fetchCollection(k, false)));
   }, [isSuperAdmin, section, getCollectionsForSection, fetchCollection]);
 
-  const handleRefreshCurrentTab = () => {
+  const handleRefreshCurrentTab = async () => {
     if (tabRefreshing) return;
     setTabRefreshing(true);
-    window.location.reload();
+    try {
+      const keys = getCollectionsForSection(section);
+      const uniqueKeys = Array.from(
+        new Set(keys.length > 0 ? keys : ['products', 'shops', 'categories'])
+      );
+      await Promise.all(uniqueKeys.map((k) => fetchCollection(k, true)));
+      notify('সব ডেটা নতুন করে লোড হয়েছে।', 'success');
+    } catch {
+      notify('ডেটা রিফ্রেশ করা যায়নি।', 'error');
+    } finally {
+      setTabRefreshing(false);
+    }
   };
 
   const handleUpdateRiderReport = async (rep: RiderReport, status: RiderReportStatus) => {
@@ -771,6 +803,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   };
 
   const handleProductsMutated = (mutatedProducts: Product[], deletedIds: string[] = []) => {
+    if (!loadedCollectionsRef.current.has('products')) {
+      void fetchCollection('products', true);
+      return;
+    }
     const deleteSet = new Set(deletedIds);
     const mutatedMap = new Map(mutatedProducts.map((p) => [p.productId, p]));
     const base = latestCatalogRef.current.products;
@@ -779,7 +815,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     const next = [...mutatedProducts, ...kept];
     latestCatalogRef.current.products = next;
     setAdminProducts(next);
-    void idbSet('admin_col_products_v1', { ts: Date.now(), data: next });
+    void idbSet('admin_col_products_v2', { ts: Date.now(), data: next });
     scheduleBundlePublish({ products: next });
   };
 
@@ -828,7 +864,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         );
         const updatedList = snap.exists() ? [snap.data() as T, ...filtered] : filtered;
         setter(updatedList);
-        void idbSet(`admin_col_${collectionKey}_v1`, { ts: Date.now(), data: updatedList });
+        const cacheSuffix =
+          collectionKey === 'products' ||
+          collectionKey === 'shops' ||
+          collectionKey === 'categories' ||
+          collectionKey === 'locations'
+            ? 'v2'
+            : 'v1';
+        void idbSet(`admin_col_${collectionKey}_${cacheSuffix}`, { ts: Date.now(), data: updatedList });
         return updatedList;
       } catch {
         return null;
@@ -980,6 +1023,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       };
       const res = await publishCatalogBundle(db, preload);
       await clearCatalogCacheTimestamp();
+      if (merged.products.length > 0 && loadedCollectionsRef.current.has('products')) {
+        void idbSet('admin_col_products_v2', { ts: Date.now(), version: res.version, data: merged.products });
+      }
+      if (merged.shops.length > 0 && loadedCollectionsRef.current.has('shops')) {
+        void idbSet('admin_col_shops_v2', { ts: Date.now(), version: res.version, data: merged.shops });
+      }
+      if (merged.categories.length > 0 && loadedCollectionsRef.current.has('categories')) {
+        void idbSet('admin_col_categories_v2', { ts: Date.now(), version: res.version, data: merged.categories });
+      }
       const summary = `v${res.version} · কাস্টমার বান্ডেল ${Math.ceil(res.bundleBytes / 1024)} KB · রাইডার ${Math.ceil(res.riderBundleBytes / 1024)} KB${
         res.mediaChunks > 0 ? ` · ছবি ${res.mediaChunks} চ্যাংক (${Math.ceil(res.mediaBytes / 1024)} KB)` : ' · সব ছবি URL'
       }`;
@@ -1517,9 +1569,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           <p className="text-xs font-medium text-slate-500">Super Admin</p>
           <button
             type="button"
-            onClick={handleRefreshCurrentTab}
+            onClick={() => void handleRefreshCurrentTab()}
             disabled={tabRefreshing}
-            title="পুরো সাইট রিফ্রেশ করুন"
+            title="বর্তমান ট্যাবের ডেটা নতুন করে লোড করুন"
             className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-emerald-700 bg-white border border-emerald-200 rounded-md hover:bg-emerald-50 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3 h-3 ${tabRefreshing ? 'animate-spin' : ''}`} />

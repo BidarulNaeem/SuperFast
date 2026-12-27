@@ -2067,10 +2067,14 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                                   updatedAt: serverTimestamp(),
                                 })
                                   .then(() => {
+                                    if (onProductsMutated) {
+                                      onProductsMutated([{ ...p, isActive: nextActive }]);
+                                    }
                                     void onAudit(
                                       'toggle_product',
                                       `products/${p.productId}`,
-                                      `${p.name} isActive=${nextActive}`
+                                      `${p.name} isActive=${nextActive}`,
+                                      Boolean(onProductsMutated)
                                     );
                                     notify(
                                       `"${p.nameBn || p.name}": ${nextActive ? 'চালু' : 'লুকানো'} হয়েছে।`,
