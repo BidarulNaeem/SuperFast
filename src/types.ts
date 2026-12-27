@@ -199,6 +199,7 @@ export interface Product {
   unit: string;
   unitType?: ProductUnitType;
   allowCustomAmount?: boolean;
+  minCustomAmountBDT?: number;
   hasVariants?: boolean;
   variants?: ProductVariant[];
   weightKg: number;

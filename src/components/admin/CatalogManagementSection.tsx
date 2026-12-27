@@ -39,7 +39,6 @@ interface CatalogManagementSectionProps {
   shops: Shop[];
   products: Product[];
   onAudit: (action: string, targetPath: string, details: string) => Promise<void>;
-  minCustomAmountBDT?: number;
   productShopFilter?: string;
   onChangeProductShopFilter?: (shopId: string) => void;
   onOpenShopProducts?: (shopId: string) => void;
@@ -81,7 +80,6 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
   shops,
   products,
   onAudit,
-  minCustomAmountBDT = 20,
   productShopFilter = 'all',
   onChangeProductShopFilter,
   onOpenShopProducts,
@@ -120,6 +118,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
   const [prodUnitType, setProdUnitType] = useState<ProductUnitType>('kg');
   const [prodUnit, setProdUnit] = useState('1 কেজি');
   const [prodAllowCustomAmount, setProdAllowCustomAmount] = useState(false);
+  const [prodMinCustomAmount, setProdMinCustomAmount] = useState('20');
   const [prodHasVariants, setProdHasVariants] = useState(false);
   const [variantDrafts, setVariantDrafts] = useState<VariantDraft[]>(makeEmptyVariantDrafts);
   const [variantUploadBusyIdx, setVariantUploadBusyIdx] = useState<number | null>(null);
@@ -213,7 +212,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
     return list;
   }, [products, productShopFilter, prodListSearch, shopById]);
 
-  const effectiveMinCustom = Math.max(1, Math.round(Number(minCustomAmountBDT) || 20));
+  const effectiveMinCustom = Math.max(1, Math.min(10000, Math.round(Number(prodMinCustomAmount) || 20)));
   const productPricePreview = useMemo(() => {
     const base = {
       price: Number(prodPrice) || 0,
@@ -415,6 +414,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       setProdWeight('1');
     }
     setProdAllowCustomAmount(false);
+    setProdMinCustomAmount('20');
     setProdHasVariants(false);
     setVariantDrafts(makeEmptyVariantDrafts());
     setProdStock('25');
@@ -501,6 +501,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       unit: normalizedUnit,
       unitType: inferUnitType(normalizedUnit, effectiveUnitType),
       allowCustomAmount: prodAllowCustomAmount,
+      minCustomAmountBDT: effectiveMinCustom,
       hasVariants: prodHasVariants && cleanedVariants.length > 0,
       variants: prodHasVariants ? cleanedVariants : [],
       weightKg: safeWeightKg,
@@ -693,6 +694,10 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       unit: safeUnit,
       unitType: safeUnitType,
       allowCustomAmount: src.allowCustomAmount === true,
+      minCustomAmountBDT:
+        typeof src.minCustomAmountBDT === 'number' && src.minCustomAmountBDT >= 1
+          ? Math.min(10000, Math.round(src.minCustomAmountBDT))
+          : 20,
       hasVariants: srcVariants.length > 0,
       variants: srcVariants,
       weightKg: safeWeightKg,
@@ -1628,8 +1633,8 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
           )}
         </div>
 
-        {/* Custom price-by-amount toggle + live rate preview */}
-        <div className="border border-emerald-200 bg-emerald-50/50 rounded-xl p-3 space-y-2">
+        {/* Custom price-by-amount toggle + per-product minimum + live rate preview */}
+        <div className="border border-emerald-200 bg-emerald-50/50 rounded-xl p-3 space-y-2.5">
           <label className="flex items-start gap-2.5 text-xs text-slate-800 cursor-pointer select-none">
             <input
               type="checkbox"
@@ -1641,18 +1646,40 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
               <strong className="text-emerald-900">টাকার পরিমাণে কেনার সুবিধা চালু করুন (ঐচ্ছিক)</strong>
               <br />
               <span className="text-[11px] text-slate-600">
-                শুধুমাত্র এই বক্সে টিক দিলে ক্রেতারা সর্বনিম্ন ৳{effectiveMinCustom} বা তার বেশি যেকোনো টাকা লিখে পণ্যটি কিনতে পারবে। (সেটিংস থেকে সর্বনিম্ন পরিমাণ পরিবর্তন করা যাবে।)
+                এই বক্সে টিক দিলে ক্রেতারা নির্দিষ্ট সর্বনিম্ন টাকা বা তার বেশি লিখে পণ্যটি কিনতে পারবে।
               </span>
             </span>
           </label>
-          {prodAllowCustomAmount && !prodHasVariants && Number(prodPrice) > 0 && (
-            <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-emerald-200/70 text-[11px]">
-              {productPricePreview.map(({ amt, calc }) => (
-                <div key={amt} className="bg-white rounded-lg px-2 py-1.5 border border-emerald-100 text-center">
-                  <p className="font-mono font-bold text-emerald-800">৳{amt}</p>
-                  <p className="text-slate-700 font-medium truncate">{calc.measureLabel}</p>
+          {prodAllowCustomAmount && (
+            <div className="pt-2 border-t border-emerald-200/70 space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <label className="text-xs font-semibold text-emerald-950">
+                  সর্বনিম্ন কত টাকা থেকে কিনতে পারবে (৳):
+                </label>
+                <div className="relative w-28">
+                  <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-500">৳</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10000}
+                    step={1}
+                    value={prodMinCustomAmount}
+                    onChange={(e) => setProdMinCustomAmount(e.target.value)}
+                    placeholder="20"
+                    className="w-full pl-6 pr-2 py-1.5 text-sm font-mono font-bold bg-white border border-emerald-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/30"
+                  />
                 </div>
-              ))}
+              </div>
+              {!prodHasVariants && Number(prodPrice) > 0 && (
+                <div className="grid grid-cols-3 gap-2 text-[11px]">
+                  {productPricePreview.map(({ amt, calc }) => (
+                    <div key={amt} className="bg-white rounded-lg px-2 py-1.5 border border-emerald-100 text-center">
+                      <p className="font-mono font-bold text-emerald-800">৳{amt}</p>
+                      <p className="text-slate-700 font-medium truncate">{calc.measureLabel}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1833,7 +1860,13 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                                   : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100'
                               }`}
                             >
-                              {p.allowCustomAmount === true ? '✓ ৳ দিয়ে কেনা চালু' : '৳ দিয়ে কেনা বন্ধ'}
+                              {p.allowCustomAmount === true
+                                ? `✓ ৳ দিয়ে কেনা চালু (সর্বনিম্ন ৳${
+                                    typeof p.minCustomAmountBDT === 'number' && p.minCustomAmountBDT >= 1
+                                      ? Math.round(p.minCustomAmountBDT)
+                                      : 20
+                                  })`
+                                : '৳ দিয়ে কেনা বন্ধ'}
                             </button>
                           </div>
                         </div>
@@ -1896,6 +1929,13 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                                 setProdUnitType(inferred);
                                 setProdUnit(p.unit || getUnitOption(inferred).defaultUnitTextBn);
                                 setProdAllowCustomAmount(p.allowCustomAmount === true);
+                                setProdMinCustomAmount(
+                                  String(
+                                    typeof p.minCustomAmountBDT === 'number' && p.minCustomAmountBDT >= 1
+                                      ? Math.round(p.minCustomAmountBDT)
+                                      : 20
+                                  )
+                                );
                                 setProdStock(String(p.stock));
                                 setProdImg(p.imageUrl);
                                 setProdDesc(p.description);

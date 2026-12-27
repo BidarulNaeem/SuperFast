@@ -148,7 +148,6 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const t = COPY[lang];
   const { user, profile, authReady, setProfileState } = useAuth();
   const { notify } = useToast();
-  const minCustomAmount = getMinCustomAmountBDT(settings);
 
   const [selectedShop, setSelectedShop] = useState<Shop | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
@@ -945,11 +944,12 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       );
       return;
     }
-    if (customAmount < minCustomAmount) {
+    const productMinAmount = getMinCustomAmountBDT(product);
+    if (customAmount < productMinAmount) {
       notify(
         lang === 'bn'
-          ? `টাকা দিয়ে কেনার ক্ষেত্রে সর্বনিম্ন ${minCustomAmount} টাকা থেকে শুরু হবে।`
-          : `Minimum custom purchase amount is ৳${minCustomAmount}.`,
+          ? `টাকা দিয়ে কেনার ক্ষেত্রে সর্বনিম্ন ${productMinAmount} টাকা থেকে শুরু হবে।`
+          : `Minimum custom purchase amount is ৳${productMinAmount}.`,
         'error'
       );
       return;
@@ -978,7 +978,9 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         .map((c) => {
           if (getCartItemKey(c) !== cartKey || !c.customAmount) return c;
           const nextAmount = Math.round((c.customAmount + deltaBDT) * 100) / 100;
-          if (nextAmount < minCustomAmount) return { ...c, quantity: 0, customAmount: 0 };
+          if (nextAmount < getMinCustomAmountBDT(c.product)) {
+            return { ...c, quantity: 0, customAmount: 0 };
+          }
           const calc = calculateAmountPurchase(c.product, nextAmount, lang);
           if (calc.quantity > c.product.stock) return c;
           return {
@@ -3238,10 +3240,10 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         <CustomAmountModal
           product={customAmountProduct}
           lang={lang}
-          minAmount={minCustomAmount}
+          minAmount={getMinCustomAmountBDT(customAmountProduct)}
           initialAmount={
             cart.find((c) => getCartItemKey(c) === customAmountProduct.productId)?.customAmount ||
-            minCustomAmount
+            getMinCustomAmountBDT(customAmountProduct)
           }
           onClose={() => setCustomAmountProduct(null)}
           onConfirm={addCustomAmountToCart}

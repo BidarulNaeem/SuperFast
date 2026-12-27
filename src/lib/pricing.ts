@@ -76,8 +76,8 @@ export function normalizeWeightTiers(tiers?: WeightTier[]): WeightTier[] {
   });
 }
 
-export function getMinCustomAmountBDT(settings?: Partial<PlatformSettings> | null): number {
-  const raw = Number(settings?.minCustomAmountBDT);
+export function getMinCustomAmountBDT(source?: { minCustomAmountBDT?: number } | null): number {
+  const raw = Number(source?.minCustomAmountBDT);
   if (Number.isFinite(raw) && raw >= 1 && raw <= 10000) {
     return Math.round(raw);
   }
