@@ -26,6 +26,51 @@ export const getSafeOrderPlatformFee = (o: Order): number =>
     ? Number(o.platformFee)
     : 7;
 
+/**
+ * Returns true only when delivery income should unlock into the rider's dashboard,
+ * withdrawable pending balance, and admin settlement counts.
+ * Income unlocks after the rider clicks shop due paid (shopPaymentStatus === 'paid'),
+ * or immediately if there is no shop due (full return or zero subtotal).
+ */
+export const isOrderIncomeUnlocked = (o: Order): boolean => {
+  const isDeliveredOrCollectedReturn =
+    o.status === 'Delivered' ||
+    (o.status === 'Returned' && o.paymentStatus === 'collected');
+  if (!isDeliveredOrCollectedReturn) return false;
+  if (o.returnType === 'full' || (Number(o.subtotal) || 0) <= 0) return true;
+  return o.shopPaymentStatus === 'paid';
+};
+
+export const getOrderCreatedMs = (o: Order): number => {
+  const created = (o as unknown as { createdAt?: { toMillis?: () => number } | number }).createdAt;
+  if (typeof created === 'number' && Number.isFinite(created)) return created;
+  if (created && typeof created === 'object' && typeof created.toMillis === 'function') {
+    return created.toMillis();
+  }
+  return 0;
+};
+
+/**
+ * Timestamp when income became unlocked (prefers shopPaidAtMs, falls back to deliveredAtMs).
+ */
+export const getOrderUnlockMs = (o: Order): number => {
+  const paidMs = Number(o.shopPaidAtMs) || 0;
+  if (paidMs > 0) return paidMs;
+  const delMs = Number(o.deliveredAtMs) || 0;
+  if (delMs > 0) return delMs;
+  return 0;
+};
+
+export const getOrderSortMs = (o: Order): number => {
+  const ms =
+    Math.max(
+      Number(o.shopPaidAtMs) || 0,
+      Number(o.deliveredAtMs) || 0,
+      getOrderCreatedMs(o)
+    );
+  return ms;
+};
+
 export const getCheckoutGroupKey = (ord: Order): string =>
   ord.parentCheckoutId && ord.parentCheckoutId.trim()
     ? `chk:${ord.parentCheckoutId.trim()}`

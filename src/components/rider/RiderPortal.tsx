@@ -81,7 +81,13 @@ import {
   isMemoAvailableForOrder,
   SHOP_PAYMENT_METHODS,
 } from '../../lib/memoExport';
-import { buildCombinedMemoOrder, groupOrdersByCheckout as groupCheckoutOrders } from '../../lib/orderGroups';
+import {
+  buildCombinedMemoOrder,
+  getOrderSortMs,
+  getOrderUnlockMs,
+  groupOrdersByCheckout as groupCheckoutOrders,
+  isOrderIncomeUnlocked,
+} from '../../lib/orderGroups';
 
 const FEE_METHOD_LABELS: Record<RiderFeePaymentMethod, { bn: string; en: string }> = {
   cash: { bn: 'ক্যাশ', en: 'Cash' },
@@ -581,8 +587,20 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     if (!authReady || !user || !riderId) return;
     const q = query(collection(db, 'orders'), where('riderId', '==', user.uid), limit(100));
     const applyMyOrders = (docs: Array<{ data: () => unknown }>) => {
-      const list = docs.map((d) => d.data() as Order);
-      list.sort((a, b) => b.orderId.localeCompare(a.orderId));
+      const seen = new Set<string>();
+      const list: Order[] = [];
+      for (const d of docs) {
+        const ord = d.data() as Order;
+        if (!ord?.orderId || seen.has(ord.orderId)) continue;
+        seen.add(ord.orderId);
+        list.push(ord);
+      }
+      list.sort((a, b) => {
+        const ta = getOrderSortMs(a);
+        const tb = getOrderSortMs(b);
+        if (tb !== ta) return tb - ta;
+        return b.orderId.localeCompare(a.orderId);
+      });
       setMyOrders(list);
     };
     const unsub = onSnapshot(
@@ -621,7 +639,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     }
     const riderTargetId = rider?.riderId || user.uid;
     const cacheKey = `superfast_rider_reviews_${riderTargetId}`;
-    const TTL_MS = 24 * 60 * 60 * 1000;
+    const TTL_MS = 5 * 60 * 1000;
     try {
       const raw = localStorage.getItem(cacheKey);
       if (raw) {
@@ -966,22 +984,25 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
 
   const feeSettlement = useMemo(() => {
     const delivered = myOrders
-      .filter(
-        (o) =>
-          o.status === 'Delivered' ||
-          (o.status === 'Returned' && o.paymentStatus === 'collected')
-      )
+      .filter(isOrderIncomeUnlocked)
       .slice()
       .sort((a, b) => {
-        const ta = Number(a.deliveredAtMs) || 0;
-        const tb = Number(b.deliveredAtMs) || 0;
+        const ta = getOrderUnlockMs(a);
+        const tb = getOrderUnlockMs(b);
         if (ta !== tb) return ta - tb;
         return a.orderId.localeCompare(b.orderId);
       });
 
+    // Delivered via OTP (or collected return) where shop due has NOT been paid yet — NOT unlocked into income!
+    const awaitingShopDueOrders = myOrders.filter(
+      (o) =>
+        (o.status === 'Delivered' || (o.status === 'Returned' && o.paymentStatus === 'collected')) &&
+        !isOrderIncomeUnlocked(o)
+    );
+
     const approvals = Array.isArray(rider?.feeApprovals) ? rider!.feeApprovals : [];
     const approvedCount = Math.max(0, Math.floor(Number(rider?.approvedDeliveredCount) || 0));
-    // Cutoff timestamp: prefer the latest approval's submittedAtMs (so orders delivered while review was ongoing stay Pending!)
+    // Cutoff timestamp: prefer the latest approval's submittedAtMs (so orders settled while review was ongoing stay Pending!)
     const approvedCutoffMs =
       approvals.length > 0
         ? Math.max(0, ...approvals.map((ap) => Number(ap.submittedAtMs) || Number(ap.approvedAtMs) || 0))
@@ -989,19 +1010,19 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
 
     const paidOrderIds = new Set<string>();
     if (approvedCutoffMs > 0) {
-      // Mark ONLY orders delivered at/before the approval cutoff as paid (up to approvedCount for legacy items)
+      // Mark ONLY orders unlocked at/before the approval cutoff as paid (up to approvedCount for legacy items)
       const eligibleOlder = delivered.filter((o) => {
-        const ts = Number(o.deliveredAtMs) || 0;
-        return ts > 0 ? ts <= approvedCutoffMs : true;
+        const ts = getOrderUnlockMs(o);
+        return ts > 0 ? ts <= approvedCutoffMs : false;
       });
       if (approvals.length > 0) {
         eligibleOlder.forEach((o) => {
-          const ts = Number(o.deliveredAtMs) || 0;
-          if (ts > 0 && ts <= approvedCutoffMs) paidOrderIds.add(o.orderId);
+          paidOrderIds.add(o.orderId);
         });
       }
       if (paidOrderIds.size < approvedCount) {
-        for (const o of eligibleOlder) {
+        const fallbackPool = eligibleOlder.length > 0 ? eligibleOlder : delivered;
+        for (const o of fallbackPool) {
           if (paidOrderIds.size >= approvedCount) break;
           paidOrderIds.add(o.orderId);
         }
@@ -1021,9 +1042,6 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       pendingDelivered.slice(0, ongoingCount).forEach((o) => ongoingOrderIds.add(o.orderId));
     }
 
-    const activeOrders = myOrders.filter((o) =>
-      ['Accepted', 'Shopping / Preparing', 'Picked Up', 'On The Way'].includes(o.status)
-    );
     const getOrderRiderIncome = (o: Order) =>
       typeof o.riderAllocation === 'number' && Number.isFinite(o.riderAllocation) && o.riderAllocation >= 0
         ? Number(o.riderAllocation)
@@ -1033,6 +1051,10 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
         ? Number(o.platformFee)
         : 7;
 
+    const awaitingShopDueEarnings = awaitingShopDueOrders.reduce(
+      (s, o) => s + getOrderRiderIncome(o),
+      0
+    );
     const pendingPlatformFee = pendingDelivered.reduce((s, o) => s + getOrderPlatformFee(o), 0);
     const pendingDeliveredEarnings = pendingDelivered.reduce(
       (s, o) => s + getOrderRiderIncome(o),
@@ -1041,6 +1063,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     const ongoingEarnings = pendingDelivered
       .filter((o) => ongoingOrderIds.has(o.orderId))
       .reduce((s, o) => s + getOrderRiderIncome(o), 0);
+    const paidDeliveredSum = paidDelivered.reduce((s, o) => s + getOrderRiderIncome(o), 0);
     const paidPlatformFee =
       Number(rider?.paidPlatformFeeTotal) ||
       paidDelivered.reduce((s, o) => s + getOrderPlatformFee(o), 0);
@@ -1056,6 +1079,8 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     return {
       completedCount: delivered.length,
       deliveredOrders: delivered,
+      awaitingShopDueCount: awaitingShopDueOrders.length,
+      awaitingShopDueEarnings,
       approvedCount,
       paidDeliveredCount: paidDelivered.length,
       pendingDeliveredCount: pendingDelivered.length,
@@ -1063,12 +1088,16 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       paidOrderIds,
       ongoingOrderIds,
       ongoingCount: ongoingOrderIds.size,
-      ongoingEarnings: ongoingEarnings || (isOngoingSub ? Math.max(0, Number(pendingSub?.riderIncome) || 0) : 0),
+      ongoingEarnings:
+        ongoingOrderIds.size > 0
+          ? ongoingEarnings
+          : isOngoingSub
+            ? Math.max(0, Number(pendingSub?.riderIncome) || 0)
+            : 0,
       pendingSub,
       isOngoingSub,
-      paidEarnings: totalApprovedIncome || paidDelivered.length * 18,
-      pendingEarnings:
-        pendingDeliveredEarnings + activeOrders.reduce((s, o) => s + getOrderRiderIncome(o), 0),
+      paidEarnings: totalApprovedIncome > 0 ? totalApprovedIncome : paidDeliveredSum,
+      pendingEarnings: pendingDeliveredEarnings,
       pendingDeliveredEarnings,
       pendingPlatformFee,
       paidPlatformFee,
@@ -1082,12 +1111,12 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
     const startMs = getPeriodStartMs(incomePeriod, nowTickMs);
     const rows = feeSettlement.deliveredOrders.filter((o) => {
       if (incomePeriod === 'all') return true;
-      const ms = Number(o.deliveredAtMs) || 0;
+      const ms = getOrderUnlockMs(o);
       if (ms > 0) return ms >= startMs;
-      // Fallback: check createdAt if deliveredAtMs is missing on legacy order
+      // Fallback: check createdAt if neither shopPaidAtMs nor deliveredAtMs exists on legacy order
       const created = (o as unknown as { createdAt?: { toMillis?: () => number } }).createdAt;
       const createdMs = typeof created?.toMillis === 'function' ? created.toMillis() : 0;
-      return createdMs > 0 ? createdMs >= startMs : true;
+      return createdMs > 0 ? createdMs >= startMs : false;
     });
     const totalIncome = rows.reduce((s, o) => s + feeSettlement.getOrderRiderIncome(o), 0);
     const totalFee = rows.reduce((s, o) => s + feeSettlement.getOrderPlatformFee(o), 0);
@@ -2283,6 +2312,13 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                   ? `${feeSettlement.pendingDeliveredCount}টি অর্ডার · ফি ${formatBDT(feeSettlement.pendingPlatformFee)}`
                   : `${feeSettlement.pendingDeliveredCount} orders · fee ${formatBDT(feeSettlement.pendingPlatformFee)}`}
               </p>
+              {feeSettlement.awaitingShopDueCount > 0 && (
+                <p className="text-[10px] text-slate-600 mt-0.5 tabular-nums">
+                  {lang === 'bn'
+                    ? `ডিউ পরিশোধ বাকি: ${feeSettlement.awaitingShopDueCount}টি (${formatBDT(feeSettlement.awaitingShopDueEarnings)})`
+                    : `Awaiting shop due: ${feeSettlement.awaitingShopDueCount} (${formatBDT(feeSettlement.awaitingShopDueEarnings)})`}
+                </p>
+              )}
             </div>
             <div className="border border-slate-200 bg-white rounded-xl p-4">
               <p className="text-xs text-slate-500">
@@ -2367,7 +2403,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                   const inc =
                     Number(ap.riderIncome) > 0
                       ? Number(ap.riderIncome)
-                      : Math.max(0, Number(ap.deliveries) || 0) * 20;
+                      : Math.max(0, Number(ap.deliveries) || 0) * 18;
                   return (
                     <div key={ap.approvalId} className="px-4 py-3 flex items-center justify-between gap-3">
                       <div className="min-w-0">
@@ -3022,8 +3058,11 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
       {(() => {
         const isOrderOpenForRider = (ord: Order) =>
           ['Accepted', 'Shopping / Preparing', 'Picked Up', 'On The Way'].includes(ord.status) ||
-          (ord.shopPaymentStatus === 'due' && ord.subtotal > 0) ||
-          ((ord.returnType === 'partial' || ord.returnType === 'full') &&
+          ((ord.status === 'Delivered' || (ord.status === 'Returned' && ord.returnType !== 'full')) &&
+            ord.shopPaymentStatus === 'due' &&
+            ord.subtotal > 0) ||
+          (ord.status !== 'Cancelled' &&
+            (ord.returnType === 'partial' || ord.returnType === 'full') &&
             (ord.returnedItems?.length || 0) > 0 &&
             ord.returnHandoverStatus !== 'handed_over');
         const isOrderReturned = (ord: Order) =>
@@ -3032,25 +3071,38 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
           ord.returnType === 'full';
         const isOrderOngoing = (ord: Order) =>
           ['Accepted', 'Shopping / Preparing', 'Picked Up', 'On The Way'].includes(ord.status) ||
-          (ord.shopPaymentStatus === 'due' && ord.subtotal > 0 && ord.status === 'Delivered');
+          (ord.status === 'Delivered' &&
+            ord.returnType !== 'full' &&
+            ord.shopPaymentStatus === 'due' &&
+            ord.subtotal > 0);
+        const isOrderCompleted = (ord: Order) =>
+          ord.status === 'Delivered' && isOrderIncomeUnlocked(ord);
         const activeList = myOrders.filter(isOrderOpenForRider);
+        const allMyGroups = groupOrdersByCheckout(myOrders);
         const historyCounts = {
-          all: myOrders.length,
-          ongoing: myOrders.filter(isOrderOngoing).length,
-          completed: myOrders.filter((o) => o.status === 'Delivered').length,
-          cancelled: myOrders.filter((o) => o.status === 'Cancelled').length,
-          returned: myOrders.filter(isOrderReturned).length,
+          all: allMyGroups.length,
+          ongoing: allMyGroups.filter((g) => g.orders.some(isOrderOngoing)).length,
+          completed: allMyGroups.filter(
+            (g) => !g.orders.some(isOrderOngoing) && g.orders.some(isOrderCompleted)
+          ).length,
+          cancelled: allMyGroups.filter((g) => g.orders.every((o) => o.status === 'Cancelled')).length,
+          returned: allMyGroups.filter((g) => g.orders.some(isOrderReturned)).length,
         };
-        const filteredHistoryList = myOrders.filter((ord) => {
-          if (historyFilter === 'ongoing') return isOrderOngoing(ord);
-          if (historyFilter === 'completed') return ord.status === 'Delivered';
-          if (historyFilter === 'cancelled') return ord.status === 'Cancelled';
-          if (historyFilter === 'returned') return isOrderReturned(ord);
-          return true;
-        });
-        const displayedOrders = riderTab === 'history' ? filteredHistoryList : activeList;
+        const groupedDisplayedOrders =
+          riderTab === 'history'
+            ? allMyGroups.filter((g) => {
+                if (historyFilter === 'ongoing') return g.orders.some(isOrderOngoing);
+                if (historyFilter === 'completed') {
+                  return !g.orders.some(isOrderOngoing) && g.orders.some(isOrderCompleted);
+                }
+                if (historyFilter === 'cancelled') {
+                  return g.orders.every((o) => o.status === 'Cancelled');
+                }
+                if (historyFilter === 'returned') return g.orders.some(isOrderReturned);
+                return true;
+              })
+            : groupOrdersByCheckout(activeList);
         const groupedAvailableOrders = groupOrdersByCheckout(availableOrders);
-        const groupedDisplayedOrders = groupOrdersByCheckout(displayedOrders);
         return (
           <>
 
@@ -3358,7 +3410,11 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                               : ord.status}
                       </span>
                       {(ord.status === 'Delivered' || (ord.status === 'Returned' && ord.paymentStatus === 'collected')) && (
-                        feeSettlement.paidOrderIds.has(ord.orderId) ? (
+                        !isOrderIncomeUnlocked(ord) ? (
+                          <span className="text-[11px] font-semibold text-slate-600">
+                            · {lang === 'bn' ? 'দোকানের ডিউ পরিশোধ হলে ইনকাম জমা হবে' : 'Income unlocks after shop due paid'}
+                          </span>
+                        ) : feeSettlement.paidOrderIds.has(ord.orderId) ? (
                           <span className="text-[11px] font-semibold text-emerald-700">
                             · {lang === 'bn' ? `ইনকাম: পেইড (${formatBDT(feeSettlement.getOrderRiderIncome(ord))})` : `Earnings: Paid (${formatBDT(feeSettlement.getOrderRiderIncome(ord))})`}
                           </span>
@@ -3769,7 +3825,11 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                       {group.orders.some(
                         (o) => o.status === 'Delivered' || (o.status === 'Returned' && o.paymentStatus === 'collected')
                       ) && (
-                        group.orders.every((o) => feeSettlement.paidOrderIds.has(o.orderId)) ? (
+                        group.orders.some((o) => o.status !== 'Cancelled' && !isOrderIncomeUnlocked(o)) ? (
+                          <span className="text-[11px] font-semibold text-slate-600">
+                            · {lang === 'bn' ? 'দোকানের ডিউ পরিশোধ হলে ইনকাম জমা হবে' : 'Income unlocks after shop due paid'}
+                          </span>
+                        ) : group.orders.every((o) => feeSettlement.paidOrderIds.has(o.orderId)) ? (
                           <span className="text-[11px] font-semibold text-emerald-700">
                             · {lang === 'bn' ? `ইনকাম: পেইড (${formatBDT(group.totalRiderIncome)})` : `Earnings: Paid (${formatBDT(group.totalRiderIncome)})`}
                           </span>

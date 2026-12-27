@@ -5,6 +5,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -101,7 +102,7 @@ const STORAGE_HERO_SLIDES_KEY = 'superfast_hero_slides_v1';
 const STORAGE_BRANDING_KEY = 'superfast_portal_branding_v1';
 const STORAGE_CATALOG_TS_KEY = 'superfast_catalog_fetched_at_v1';
 const CATALOG_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7-day permanent fallback cache for returning devices
-const CATALOG_VERSION_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000; // Re-check tiny 1-read version marker at most once per 24 hours so reloads/updates cost 0 catalog reads
+const CATALOG_VERSION_CHECK_INTERVAL_MS = 2 * 60 * 1000; // 2-min fallback check (live updates arrive instantly via single-doc catalogMeta/version listener)
 const IDB_FULL_CATALOG_KEY = 'catalog_full_v2';
 const IDB_RIDER_META_KEY = 'catalog_rider_meta_v1';
 const IDB_ADMIN_META_KEY = 'admin_meta_v1';
@@ -380,6 +381,8 @@ function SuperFastShell() {
 
   const prevPortalRef = useRef<PortalView>(portal);
   const lastCatalogFetchRef = useRef<number>(0);
+  const currentCatalogVersionRef = useRef<number | null>(null);
+  const loadingCatalogVersionRef = useRef<number | null>(null);
 
   const t = COPY[lang];
 
@@ -440,6 +443,8 @@ function SuperFastShell() {
             writeCachedBranding(riderBundle.branding);
           }
           const nowTs = Date.now();
+          lastCatalogFetchRef.current = nowTs;
+          currentCatalogVersionRef.current = riderBundle.version;
           await idbSet(IDB_RIDER_META_KEY, {
             ts: nowTs,
             checkedAt: nowTs,
@@ -479,6 +484,8 @@ function SuperFastShell() {
           writeCachedBranding(nextBranding);
         }
         const nowTs = Date.now();
+        lastCatalogFetchRef.current = nowTs;
+        if (resolvedVersion !== null) currentCatalogVersionRef.current = resolvedVersion;
         await idbSet(IDB_RIDER_META_KEY, {
           ts: nowTs,
           checkedAt: nowTs,
@@ -549,6 +556,7 @@ function SuperFastShell() {
       });
       const savedAt = Date.now();
       lastCatalogFetchRef.current = savedAt;
+      currentCatalogVersionRef.current = bundle.version;
       writeCatalogCacheTimestamp(savedAt);
       await idbSet(IDB_FULL_CATALOG_KEY, {
         ts: savedAt,
@@ -678,6 +686,7 @@ function SuperFastShell() {
 
     // Persist the COMPLETE catalog snapshot (meta + items + version + ts) inside high-quota IndexedDB
     const savedAt = Date.now();
+    if (resolvedVersion !== null) currentCatalogVersionRef.current = resolvedVersion;
     await idbSet(IDB_FULL_CATALOG_KEY, {
       ts: savedAt,
       checkedAt: savedAt,
@@ -756,6 +765,9 @@ function SuperFastShell() {
           }
           if (hit.settings) setSettings(normalizeDeliverySettings(hit.settings));
           if (hit.branding) setPortalBranding(hit.branding);
+          if (typeof hit.catalogVersion === 'number') {
+            currentCatalogVersionRef.current = hit.catalogVersion;
+          }
           const lastCheck = Number(hit.checkedAt || hit.ts || 0);
           if (now - lastCheck < CATALOG_VERSION_CHECK_INTERVAL_MS) {
             lastCatalogFetchRef.current = lastCheck;
@@ -808,9 +820,12 @@ function SuperFastShell() {
         if (Array.isArray(idbFull.products)) setProducts(idbFull.products);
         if (Array.isArray(idbFull.heroSlides)) setHeroSlides(idbFull.heroSlides);
         setLocationsLoading(false);
+        if (typeof idbFull.catalogVersion === 'number') {
+          currentCatalogVersionRef.current = idbFull.catalogVersion;
+        }
 
         const lastCheck = Number(idbFull.checkedAt || idbFull.ts || 0);
-        // Same-hour reload/navigation: 0 Firestore reads!
+        // Fresh check window: rely on live catalogMeta/version listener (zero redundant fetches)
         if (now - lastCheck < CATALOG_VERSION_CHECK_INTERVAL_MS) {
           lastCatalogFetchRef.current = lastCheck;
           return;
@@ -842,6 +857,38 @@ function SuperFastShell() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadCatalog]);
+
+  // Single-doc real-time version listener (1 read on open + 1 read ONLY when Admin publishes an update).
+  // Automatically syncs Customer & Rider immediately whenever Admin updates products, shops, banners,
+  // locations, branding, settings, or approved riders — zero cache wipe or re-login required!
+  useEffect(() => {
+    if (portal !== 'customer' && portal !== 'rider') return;
+    let active = true;
+    const versionRef = doc(db, 'catalogMeta', 'version');
+    const unsub = onSnapshot(
+      versionRef,
+      (snap) => {
+        if (!active || !snap.exists()) return;
+        const rawVer = snap.data()?.version;
+        if (typeof rawVer !== 'number' || !Number.isFinite(rawVer)) return;
+        if (currentCatalogVersionRef.current === rawVer) return;
+        if (loadingCatalogVersionRef.current === rawVer) return;
+        loadingCatalogVersionRef.current = rawVer;
+        void loadCatalog(() => !active, portal, rawVer).finally(() => {
+          if (loadingCatalogVersionRef.current === rawVer) {
+            loadingCatalogVersionRef.current = null;
+          }
+        });
+      },
+      (err) => {
+        console.warn('catalogMeta/version live listener warning:', err instanceof Error ? err.message : err);
+      }
+    );
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [portal, loadCatalog]);
 
   // Refresh catalog when returning from Admin or switching into Customer only if version check indicates a change
   useEffect(() => {
@@ -1594,9 +1641,23 @@ function SuperFastShell() {
                 products={products}
                 settings={settings}
                 branding={portalBranding}
+                onSettingsUpdated={(next) => {
+                  const normalized = normalizeDeliverySettings(next);
+                  setSettings(normalized);
+                  void idbSet(IDB_ADMIN_META_KEY, {
+                    ts: Date.now(),
+                    settings: normalized,
+                    branding: portalBranding,
+                  });
+                }}
                 onBrandingUpdated={(next) => {
                   setPortalBranding(next);
                   writeCachedBranding(next);
+                  void idbSet(IDB_ADMIN_META_KEY, {
+                    ts: Date.now(),
+                    settings,
+                    branding: next,
+                  });
                 }}
               />
             </PortalAuthScope>

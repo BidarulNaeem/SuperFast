@@ -96,7 +96,9 @@ import { formatShopPaymentMethod, isMemoAvailableForOrder } from '../../lib/memo
 import {
   buildCombinedMemoOrder,
   getGroupOverallStatus,
+  getOrderUnlockMs,
   groupOrdersByCheckout,
+  isOrderIncomeUnlocked,
 } from '../../lib/orderGroups';
 import { LocationManagementSection } from './LocationManagementSection';
 import { CatalogManagementSection } from './CatalogManagementSection';
@@ -129,6 +131,7 @@ interface AdminPortalProps {
   products: Product[];
   settings: PlatformSettings;
   branding: PortalBranding;
+  onSettingsUpdated?: (next: PlatformSettings) => void;
   onBrandingUpdated: (next: PortalBranding) => void;
 }
 
@@ -174,6 +177,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   products,
   settings,
   branding,
+  onSettingsUpdated,
   onBrandingUpdated,
 }) => {
   const { user, isSuperAdmin, changeAccountPassword, signOut } = useAuth();
@@ -224,6 +228,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   onBrandingUpdatedRef.current = onBrandingUpdated;
   const [initializing, setInitializing] = useState(false);
   const [publishingBundle, setPublishingBundle] = useState(false);
+  const publishingBundleRef = useRef(false);
+  const pendingRepublishRef = useRef(false);
+  const queuedPublishOverrideRef = useRef<Partial<typeof latestCatalogRef.current> | null>(null);
   const [lastBundleSummary, setLastBundleSummary] = useState('');
   const bundlePublishTimerRef = useRef<number | null>(null);
   const latestCatalogRef = useRef({
@@ -720,6 +727,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         ratingCount: nextCount,
         updatedAt: serverTimestamp(),
       }).catch(() => {});
+      scheduleBundlePublish();
       await recordAudit(
         'delete_rider_review',
         `riderReviews/${rev.reviewId}`,
@@ -782,6 +790,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     let patchedCategories: Category[] | undefined;
     let patchedSlides: HeroSlide[] | undefined;
     let patchedLocations: LocationNode[] | undefined;
+    let patchedSettings: PlatformSettings | undefined;
+    let patchedBranding: PortalBranding | undefined;
 
     if (colName === 'products') {
       const next = await patchSingleDoc<Product>('products', 'products', 'productId', latestCatalogRef.current.products, setAdminProducts);
@@ -814,6 +824,30 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         patchedLocations = next;
         latestCatalogRef.current.locations = next;
       }
+    } else if (colName === 'platformSettings') {
+      try {
+        const snap = await getDoc(doc(db, 'platformSettings', 'global'));
+        if (snap.exists()) {
+          const next = snap.data() as PlatformSettings;
+          patchedSettings = next;
+          latestCatalogRef.current.settings = next;
+          onSettingsUpdated?.(next);
+        }
+      } catch {
+        // Ignore single-doc refresh warning
+      }
+    } else if (colName === 'portalBranding') {
+      try {
+        const snap = await getDoc(doc(db, 'portalBranding', 'global'));
+        if (snap.exists()) {
+          const next = snap.data() as PortalBranding;
+          patchedBranding = next;
+          latestCatalogRef.current.branding = next;
+          onBrandingUpdatedRef.current(next);
+        }
+      } catch {
+        // Ignore single-doc refresh warning
+      }
     } else if (colName === 'deliveryPersonnel') {
       await patchSingleDoc<DeliveryPersonnel>('riders', 'deliveryPersonnel', 'riderId', riders, setRiders);
     } else if (colName === 'users') {
@@ -826,29 +860,52 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
     // Rebuild single-doc public catalog bundles using IN-MEMORY state (0 extra product/shop reads!)
     if (isCatalogAffectingPath(targetPath)) {
-      void clearCatalogCacheTimestamp();
-      if (bundlePublishTimerRef.current) {
-        window.clearTimeout(bundlePublishTimerRef.current);
-      }
-      const override = {
+      scheduleBundlePublish({
         ...(patchedProducts ? { products: patchedProducts } : {}),
         ...(patchedShops ? { shops: patchedShops } : {}),
         ...(patchedCategories ? { categories: patchedCategories } : {}),
         ...(patchedSlides ? { heroSlides: patchedSlides } : {}),
         ...(patchedLocations ? { locations: patchedLocations } : {}),
-      };
-      bundlePublishTimerRef.current = window.setTimeout(() => {
-        bundlePublishTimerRef.current = null;
-        void handlePublishBundle(true, override);
-      }, 600);
+        ...(patchedSettings ? { settings: patchedSettings } : {}),
+        ...(patchedBranding ? { branding: patchedBranding } : {}),
+      });
     }
   };
+
+  function scheduleBundlePublish(override?: Partial<typeof latestCatalogRef.current>) {
+    void clearCatalogCacheTimestamp();
+    if (bundlePublishTimerRef.current) {
+      window.clearTimeout(bundlePublishTimerRef.current);
+    }
+    if (override) {
+      queuedPublishOverrideRef.current = {
+        ...(queuedPublishOverrideRef.current || {}),
+        ...override,
+      };
+    }
+    bundlePublishTimerRef.current = window.setTimeout(() => {
+      bundlePublishTimerRef.current = null;
+      const mergedOverride = queuedPublishOverrideRef.current || undefined;
+      queuedPublishOverrideRef.current = null;
+      void handlePublishBundle(true, mergedOverride);
+    }, 500);
+  }
 
   const handlePublishBundle = async (
     silent = false,
     override?: Partial<typeof latestCatalogRef.current>
   ) => {
-    if (publishingBundle) return;
+    if (publishingBundleRef.current) {
+      pendingRepublishRef.current = true;
+      if (override) {
+        queuedPublishOverrideRef.current = {
+          ...(queuedPublishOverrideRef.current || {}),
+          ...override,
+        };
+      }
+      return;
+    }
+    publishingBundleRef.current = true;
     setPublishingBundle(true);
     try {
       const cur = latestCatalogRef.current;
@@ -886,7 +943,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       }
       console.warn('Bundle publish warning:', err instanceof Error ? err.message : err);
     } finally {
+      publishingBundleRef.current = false;
       setPublishingBundle(false);
+      if (pendingRepublishRef.current || queuedPublishOverrideRef.current) {
+        const nextOverride = queuedPublishOverrideRef.current || undefined;
+        pendingRepublishRef.current = false;
+        queuedPublishOverrideRef.current = null;
+        void handlePublishBundle(true, nextOverride);
+      }
     }
   };
 
@@ -1045,6 +1109,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         updatedAt: serverTimestamp(),
       });
       setDraftSettings(nextSettings);
+      latestCatalogRef.current.settings = nextSettings;
+      onSettingsUpdated?.(nextSettings);
       await recordAudit(
         'update_pricing',
         'platformSettings/global',
@@ -1075,6 +1141,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         updatedAt: serverTimestamp(),
       });
       await syncPublicRiderRecord(r, { assignedLocationIds: nextList });
+      scheduleBundlePublish();
       await recordAudit(
         'rider_location_assignment',
         `deliveryPersonnel/${r.riderId}`,
@@ -1097,6 +1164,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         approvalStatus: status,
         isOnline: status === 'suspended' ? false : r.isOnline,
       });
+      scheduleBundlePublish();
       await recordAudit(
         'rider_status',
         `deliveryPersonnel/${r.riderId}`,
@@ -1728,15 +1796,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       {/* Platform Fee Approval (Paid / Pending) */}
                       {(() => {
                         const completedOrders = orders
-                          .filter(
-                            (o) =>
-                              o.riderId === r.riderId &&
-                              (o.status === 'Delivered' ||
-                                (o.status === 'Returned' && o.paymentStatus === 'collected'))
-                          )
+                          .filter((o) => o.riderId === r.riderId && isOrderIncomeUnlocked(o))
                           .sort((a, b) => {
-                            const ta = Number(a.deliveredAtMs) || 0;
-                            const tb = Number(b.deliveredAtMs) || 0;
+                            const ta = getOrderUnlockMs(a);
+                            const tb = getOrderUnlockMs(b);
                             if (ta !== tb) return ta - tb;
                             return a.orderId.localeCompare(b.orderId);
                           });
@@ -1750,17 +1813,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         const paidIds = new Set<string>();
                         if (approvedCutoffMs > 0) {
                           const eligibleOlder = completedOrders.filter((o) => {
-                            const ts = Number(o.deliveredAtMs) || 0;
-                            return ts > 0 ? ts <= approvedCutoffMs : true;
+                            const ts = getOrderUnlockMs(o);
+                            return ts > 0 ? ts <= approvedCutoffMs : false;
                           });
                           if (approvalsList.length > 0) {
                             eligibleOlder.forEach((o) => {
-                              const ts = Number(o.deliveredAtMs) || 0;
-                              if (ts > 0 && ts <= approvedCutoffMs) paidIds.add(o.orderId);
+                              paidIds.add(o.orderId);
                             });
                           }
                           if (paidIds.size < approvedCount) {
-                            for (const o of eligibleOlder) {
+                            const fallbackPool = eligibleOlder.length > 0 ? eligibleOlder : completedOrders;
+                            for (const o of fallbackPool) {
                               if (paidIds.size >= approvedCount) break;
                               paidIds.add(o.orderId);
                             }

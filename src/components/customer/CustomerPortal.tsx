@@ -145,7 +145,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   setActiveTab,
 }) => {
   const t = COPY[lang];
-  const { user, profile, authReady } = useAuth();
+  const { user, profile, authReady, setProfileState } = useAuth();
   const { notify } = useToast();
 
   const [selectedShop, setSelectedShop] = useState<Shop | null>(null);
@@ -309,15 +309,20 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     [selectedLocation, locations, lang]
   );
 
-  // Pre-fill saved residential address and phone cleanly when profile loads
+  // Pre-fill saved residential / saved address and phone cleanly (without fighting manual edits while typing)
   useEffect(() => {
-    if (profile?.residentialAddress && !deliveryAddress) {
-      setDeliveryAddress(profile.residentialAddress);
+    const matchingSaved =
+      addresses.find((a) => a.locationId === leafLocationId && a.street.trim()) ||
+      addresses.find((a) => a.street.trim());
+    const fallbackAddress = (profile?.residentialAddress || matchingSaved?.street || '').trim();
+    if (fallbackAddress) {
+      setDeliveryAddress((prev) => (prev.trim() ? prev : fallbackAddress));
     }
-    if (profile?.phone && !customerPhone) {
-      setCustomerPhone(profile.phone);
+    const fallbackPhone = (profile?.phone || '').trim();
+    if (fallbackPhone) {
+      setCustomerPhone((prev) => (prev.trim() ? prev : fallbackPhone));
     }
-  }, [profile?.residentialAddress, profile?.phone, deliveryAddress, customerPhone]);
+  }, [profile?.residentialAddress, profile?.phone, addresses, leafLocationId, checkoutOpen]);
 
   // Load customer's own private road side verification photos (cached in high-quota IndexedDB so 260 KB base64 images never re-download on every open!)
   useEffect(() => {
@@ -1319,6 +1324,23 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         }
       }
 
+      // Auto-save delivery address to profile if the customer did not have a residential address saved yet
+      const cleanPlacedAddr = deliveryAddress.trim().slice(0, 300);
+      if (user && cleanPlacedAddr.length >= 6 && !profile?.residentialAddress?.trim()) {
+        void updateDoc(doc(db, 'users', user.uid), {
+          residentialAddress: cleanPlacedAddr,
+          updatedAt: serverTimestamp(),
+        })
+          .then(() => {
+            setProfileState((prev) =>
+              prev ? { ...prev, residentialAddress: cleanPlacedAddr } : prev
+            );
+          })
+          .catch((addrErr) =>
+            console.warn('Could not auto-save checkout address to profile:', addrErr)
+          );
+      }
+
       setCart([]);
       setCheckoutOpen(false);
       setCartOpen(false);
@@ -1511,15 +1533,54 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     }
   };
 
+  const handleSetDefaultAddress = async (addr: SavedAddress) => {
+    if (!user || !addr.street.trim()) return;
+    const cleanStreet = addr.street.trim().slice(0, 300);
+    try {
+      await updateDoc(doc(db, 'users', user.uid), {
+        residentialAddress: cleanStreet,
+        updatedAt: serverTimestamp(),
+      });
+      setProfileState((prev) =>
+        prev ? { ...prev, residentialAddress: cleanStreet } : prev
+      );
+      setDeliveryAddress(cleanStreet);
+      notify(
+        lang === 'bn'
+          ? 'ঠিকানাটি ডিফল্ট বাসার ঠিকানা হিসেবে সেভ হয়েছে।'
+          : 'Address saved as your default delivery address.',
+        'success'
+      );
+    } catch (err) {
+      console.warn('Set default address error:', err);
+      notify(
+        lang === 'bn'
+          ? 'ঠিকানা ডিফল্ট হিসেবে সেভ করা যায়নি।'
+          : 'Could not set default address.',
+        'error'
+      );
+    }
+  };
+
   const handleSaveAddress = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || !newAddressStreet.trim()) return;
+    if (!user) return;
+    const cleanStreet = newAddressStreet.trim().slice(0, 240);
+    if (cleanStreet.length < 3) {
+      notify(
+        lang === 'bn'
+          ? 'অনুগ্রহ করে সম্পূর্ণ ঠিকানা লিখুন (কমপক্ষে ৩ অক্ষর)।'
+          : 'Please enter a full address (at least 3 characters).',
+        'error'
+      );
+      return;
+    }
     const addressId = `ADDR-${Date.now()}`;
     const newAddr: SavedAddress = {
       addressId,
       customerId: user.uid,
       label: newAddressLabel.trim().slice(0, 60) || 'Home',
-      street: newAddressStreet.trim().slice(0, 240),
+      street: cleanStreet,
       districtId: selectedLocation.districtId,
       upazilaId: selectedLocation.upazilaId,
       unionVillageId: selectedLocation.unionVillageId,
@@ -1529,6 +1590,24 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     };
     try {
       await setDoc(doc(db, 'addresses', addressId), newAddr);
+      // Also sync to users/{uid}.residentialAddress so it persists everywhere and auto-fills checkout
+      const shouldSyncPrimary =
+        !profile?.residentialAddress?.trim() ||
+        addresses.length === 0 ||
+        ['home', 'বাসা'].includes(newAddr.label.trim().toLowerCase());
+      if (shouldSyncPrimary) {
+        try {
+          await updateDoc(doc(db, 'users', user.uid), {
+            residentialAddress: cleanStreet,
+            updatedAt: serverTimestamp(),
+          });
+          setProfileState((prev) =>
+            prev ? { ...prev, residentialAddress: cleanStreet } : prev
+          );
+        } catch (syncErr) {
+          console.warn('Profile residentialAddress sync warning:', syncErr);
+        }
+      }
       setAddresses((prev) => {
         const next = [newAddr, ...prev.filter((a) => a.addressId !== addressId)];
         try {
@@ -1541,10 +1620,20 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         }
         return next;
       });
+      setDeliveryAddress(cleanStreet);
       setNewAddressStreet('');
-      notify('Address saved.', 'success');
+      notify(
+        lang === 'bn' ? 'ঠিকানা সফলভাবে সেভ হয়েছে।' : 'Address saved.',
+        'success'
+      );
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `addresses/${addressId}`);
+      console.warn('Save address error:', err);
+      notify(
+        lang === 'bn'
+          ? 'ঠিকানা সেভ করা যায়নি। আবার চেষ্টা করুন।'
+          : 'Could not save address. Please try again.',
+        'error'
+      );
     }
   };
 
@@ -2403,13 +2492,35 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
               <p className="text-sm text-slate-500">No saved addresses yet.</p>
             ) : (
               <ul className="divide-y divide-slate-100 text-sm">
-                {addresses.map((addr) => (
-                  <li key={addr.addressId} className="py-2.5">
-                    <p className="font-medium text-slate-900">{addr.label}</p>
-                    <p className="text-xs text-slate-600">{addr.street}</p>
-                    <p className="text-[11px] text-slate-500">{addr.locationLabel}</p>
-                  </li>
-                ))}
+                {addresses.map((addr) => {
+                  const isDefault =
+                    (profile?.residentialAddress || '').trim() === addr.street.trim();
+                  return (
+                    <li key={addr.addressId} className="py-2.5 flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <p className="font-medium text-slate-900">{addr.label}</p>
+                          {isDefault && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              {lang === 'bn' ? 'ডিফল্ট' : 'Default'}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-600 break-words">{addr.street}</p>
+                        <p className="text-[11px] text-slate-500">{addr.locationLabel}</p>
+                      </div>
+                      {!isDefault && user && (
+                        <button
+                          type="button"
+                          onClick={() => void handleSetDefaultAddress(addr)}
+                          className="text-[11px] font-semibold text-emerald-700 hover:underline shrink-0 cursor-pointer"
+                        >
+                          {lang === 'bn' ? 'ডিফল্ট করুন' : 'Set default'}
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             )}
 
@@ -2706,6 +2817,40 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                   placeholder="House, road, landmark, flat"
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                 />
+                {(addresses.length > 0 || Boolean(profile?.residentialAddress?.trim())) && (
+                  <div className="flex flex-wrap gap-1.5 mt-1.5">
+                    {profile?.residentialAddress?.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => setDeliveryAddress(profile.residentialAddress!.trim())}
+                        className={`text-[10px] font-semibold px-2 py-0.5 rounded border cursor-pointer transition-colors ${
+                          deliveryAddress.trim() === profile.residentialAddress.trim()
+                            ? 'bg-emerald-50 border-emerald-400 text-emerald-800'
+                            : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300'
+                        }`}
+                      >
+                        {lang === 'bn' ? 'বাসার ঠিকানা' : 'Residential'}
+                      </button>
+                    )}
+                    {addresses
+                      .filter((a) => a.street.trim() !== (profile?.residentialAddress || '').trim())
+                      .slice(0, 4)
+                      .map((addr) => (
+                        <button
+                          key={addr.addressId}
+                          type="button"
+                          onClick={() => setDeliveryAddress(addr.street.trim())}
+                          className={`text-[10px] font-semibold px-2 py-0.5 rounded border cursor-pointer transition-colors ${
+                            deliveryAddress.trim() === addr.street.trim()
+                              ? 'bg-emerald-50 border-emerald-400 text-emerald-800'
+                              : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300'
+                          }`}
+                        >
+                          {addr.label}
+                        </button>
+                      ))}
+                  </div>
+                )}
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Phone</label>
