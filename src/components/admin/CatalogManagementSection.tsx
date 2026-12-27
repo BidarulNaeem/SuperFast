@@ -38,7 +38,8 @@ interface CatalogManagementSectionProps {
   categories: Category[];
   shops: Shop[];
   products: Product[];
-  onAudit: (action: string, targetPath: string, details: string) => Promise<void>;
+  onAudit: (action: string, targetPath: string, details: string, skipPatch?: boolean) => Promise<void>;
+  onProductsMutated?: (mutatedProducts: Product[], deletedIds?: string[]) => void;
   productShopFilter?: string;
   onChangeProductShopFilter?: (shopId: string) => void;
   onOpenShopProducts?: (shopId: string) => void;
@@ -78,6 +79,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
   shops,
   products,
   onAudit,
+  onProductsMutated,
   productShopFilter = 'all',
   onChangeProductShopFilter,
   onOpenShopProducts,
@@ -247,12 +249,46 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
   const isSafeImageInput = (raw: string) => {
     const trimmed = raw.trim();
     if (!trimmed) return true;
+    if (/^data:image\/(jpeg|png|webp);base64,/.test(trimmed)) {
+      return trimmed.length <= 300_000;
+    }
     return (
-      trimmed.startsWith('https://') ||
-      trimmed.startsWith('http://') ||
-      trimmed.startsWith('/') ||
-      /^data:image\/(jpeg|png|webp);base64,/.test(trimmed)
+      trimmed.length <= 2000 &&
+      (trimmed.startsWith('https://') ||
+        trimmed.startsWith('http://') ||
+        trimmed.startsWith('/'))
     );
+  };
+
+  const commitProductBatchBySize = async (
+    writes: Array<{ refId: string; data: Record<string, unknown> }>
+  ) => {
+    const MAX_DOCS = 100;
+    const MAX_BYTES = 3_200_000; // safely below Firestore's 10 MiB WriteBatch cap
+    let currentBatch = writeBatch(db);
+    let docsInBatch = 0;
+    let bytesInBatch = 0;
+
+    for (const w of writes) {
+      const estBytes = JSON.stringify(w.data).length + 256;
+      if (docsInBatch > 0 && (docsInBatch >= MAX_DOCS || bytesInBatch + estBytes > MAX_BYTES)) {
+        await currentBatch.commit();
+        currentBatch = writeBatch(db);
+        docsInBatch = 0;
+        bytesInBatch = 0;
+      }
+      currentBatch.set(
+        doc(db, 'products', w.refId),
+        { ...w.data, updatedAt: serverTimestamp() },
+        { merge: true }
+      );
+      docsInBatch += 1;
+      bytesInBatch += estBytes;
+    }
+
+    if (docsInBatch > 0) {
+      await currentBatch.commit();
+    }
   };
 
   const handleUploadCatalogPhoto = async (
@@ -436,12 +472,22 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
 
     let cleanedVariants: ProductVariant[] = [];
     if (prodHasVariants) {
+      const incompleteSlotIdx = variantDrafts.findIndex(
+        (v) => (v.label.trim() || v.imageUrl.trim()) && (!v.label.trim() || !(Number(v.price) > 0))
+      );
+      if (incompleteSlotIdx >= 0) {
+        notify(
+          `সাইজ / ছবি #${incompleteSlotIdx + 1} এর পরিমাণ অথবা দাম অসম্পূর্ণ আছে। সম্পূর্ণ তথ্য দিন অথবা ছবিটি মুছে ফেলুন যাতে কোনো ডেটা মিস না হয়।`,
+          'error'
+        );
+        return;
+      }
       const invalidVariantUrlIdx = variantDrafts.findIndex(
         (v) => v.label.trim() && Number(v.price) > 0 && v.imageUrl.trim() && !isSafeImageInput(v.imageUrl)
       );
       if (invalidVariantUrlIdx >= 0) {
         notify(
-          `সাইজ / ছবি #${invalidVariantUrlIdx + 1} এর লিংকটি সঠিক নয়। https://, http:// অথবা / দিয়ে শুরু হওয়া লিংক দিন।`,
+          `সাইজ / ছবি #${invalidVariantUrlIdx + 1} এর লিংকটি সঠিক নয় বা ২০০০ অক্ষরের বেশি।`,
           'error'
         );
         return;
@@ -527,23 +573,31 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
           return;
         }
         const existingProd = products.find((p) => p.productId === editingProdId);
+        const savedDoc: Product = {
+          productId: editingProdId,
+          ...(existingProd?.masterProductId ? { masterProductId: existingProd.masterProductId } : {}),
+          shopId: shop.shopId,
+          locationId: shop.locationId,
+          ...commonFields,
+          isPopular: existingProd?.isPopular ?? true,
+          isActive: existingProd?.isActive ?? true,
+        };
         await setDoc(
           doc(db, 'products', editingProdId),
           {
-            productId: editingProdId,
-            shopId: shop.shopId,
-            locationId: shop.locationId,
-            ...commonFields,
-            isPopular: existingProd?.isPopular ?? true,
-            isActive: existingProd?.isActive ?? true,
+            ...savedDoc,
             updatedAt: serverTimestamp(),
           },
           { merge: true }
         );
+        if (onProductsMutated) {
+          onProductsMutated([savedDoc]);
+        }
         await onAudit(
           'edit_product',
           `products/${editingProdId}`,
-          `${commonFields.name} @ ${shop.name}`
+          `${commonFields.name} @ ${shop.name}`,
+          Boolean(onProductsMutated)
         );
         resetProductForm(false);
         notify(`"${commonFields.nameBn}" (${commonFields.unit}) আপডেট হয়েছে।`, 'success');
@@ -563,36 +617,35 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
 
       const now = Date.now();
       const masterProductId = `master-${now}-${Math.random().toString(36).slice(2, 7)}`;
-      const CHUNK_SIZE = 400;
-      for (let start = 0; start < targetShops.length; start += CHUNK_SIZE) {
-        const chunk = targetShops.slice(start, start + CHUNK_SIZE);
-        const batch = writeBatch(db);
-        chunk.forEach((shop, offset) => {
-          const idx = start + offset;
-          const safeShopSuffix = shop.shopId.replace(/[^a-zA-Z0-9_-]/g, '').slice(-8) || String(idx);
-          const productId = `prod-${now}-${idx + 1}-${safeShopSuffix}`;
-          batch.set(
-            doc(db, 'products', productId),
-            {
-              productId,
-              masterProductId,
-              shopId: shop.shopId,
-              locationId: shop.locationId,
-              ...commonFields,
-              isPopular: true,
-              isActive: true,
-              updatedAt: serverTimestamp(),
-            },
-            { merge: true }
-          );
-        });
-        await batch.commit();
-      }
+      const createdDocs: Product[] = targetShops.map((shop, idx) => {
+        const safeShopSuffix = shop.shopId.replace(/[^a-zA-Z0-9_-]/g, '').slice(-8) || String(idx);
+        const productId = `prod-${now}-${idx + 1}-${safeShopSuffix}`;
+        return {
+          productId,
+          masterProductId,
+          shopId: shop.shopId,
+          locationId: shop.locationId,
+          ...commonFields,
+          isPopular: true,
+          isActive: true,
+        };
+      });
 
+      await commitProductBatchBySize(
+        createdDocs.map((p) => ({
+          refId: p.productId,
+          data: p as unknown as Record<string, unknown>,
+        }))
+      );
+
+      if (onProductsMutated) {
+        onProductsMutated(createdDocs);
+      }
       await onAudit(
         'create_product_multi_shop',
         'products',
-        `${commonFields.name} added to ${targetShops.length} shop(s)`
+        `${commonFields.name} added to ${targetShops.length} shop(s)`,
+        Boolean(onProductsMutated)
       );
       resetProductForm(true);
       notify(
@@ -600,7 +653,11 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
         'success'
       );
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'products');
+      console.error('Product save error:', err);
+      notify(
+        err instanceof Error ? `পণ্য সেভ করা যায়নি: ${err.message}` : 'পণ্য সেভ করা যায়নি। আবার চেষ্টা করুন।',
+        'error'
+      );
     } finally {
       setSavingProduct(false);
     }
@@ -609,7 +666,15 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
   const handleDeleteProduct = async (p: Product) => {
     try {
       await deleteDoc(doc(db, 'products', p.productId));
-      await onAudit('delete_product', `products/${p.productId}`, `Deleted product ${p.name}`);
+      if (onProductsMutated) {
+        onProductsMutated([], [p.productId]);
+      }
+      await onAudit(
+        'delete_product',
+        `products/${p.productId}`,
+        `Deleted product ${p.name}`,
+        Boolean(onProductsMutated)
+      );
       if (editingProdId === p.productId) resetProductForm();
       setConfirmDeleteProdId(null);
       notify(`"${p.nameBn || p.name}" পণ্যটি মুছে ফেলা হয়েছে।`, 'info');
@@ -633,11 +698,16 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
 
   const existingShopIdsForCopySource = useMemo(() => {
     if (!copySourceProduct) return new Set<string>();
+    const masterId = copySourceProduct.masterProductId?.trim() || '';
     const normEn = copySourceProduct.name.trim().toLowerCase();
     const normBn = (copySourceProduct.nameBn || '').trim().toLowerCase();
     const set = new Set<string>();
     set.add(copySourceProduct.shopId);
     for (const item of products) {
+      if (masterId && item.masterProductId?.trim() === masterId) {
+        set.add(item.shopId);
+        continue;
+      }
       const itemEn = item.name.trim().toLowerCase();
       const itemBn = (item.nameBn || '').trim().toLowerCase();
       if ((normEn && itemEn === normEn) || (normBn && itemBn === normBn)) {
@@ -672,6 +742,14 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
     }
 
     const src = copySourceProduct;
+    if (!src.productId) {
+      notify('মূল পণ্যের আইডি পাওয়া যায়নি। পেজ রিফ্রেশ করে আবার চেষ্টা করুন।', 'error');
+      return;
+    }
+
+    const safeImageUrl =
+      src.imageUrl && isSafeImageInput(src.imageUrl) ? src.imageUrl : GENERATED_IMAGES.pantryBundle;
+
     const srcVariants = getProductVariants(src).slice(0, 4).map((v, idx) => ({
       variantId: v.variantId || `var-${idx + 1}`,
       label: (v.label || `সাইজ ${idx + 1}`).slice(0, 40),
@@ -679,16 +757,14 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       discountPercent: Math.min(90, Math.max(0, Number(v.discountPercent) || 0)),
       weightKg: Math.max(0.01, Number(v.weightKg) || 0.5),
       stock: 9999,
-      imageUrl: isSafeImageInput(v.imageUrl || '') && v.imageUrl
+      imageUrl: v.imageUrl && isSafeImageInput(v.imageUrl)
         ? v.imageUrl
-        : GENERATED_IMAGES.pantryBundle,
+        : safeImageUrl,
     }));
 
     const safeUnitType = inferUnitType(src.unit, src.unitType);
     const safeUnit = (src.unit || getUnitOption(safeUnitType).defaultUnitTextBn).slice(0, 40);
     const safeWeightKg = Math.min(500, Math.max(0.01, Number(src.weightKg) || 0.5));
-    const safeImageUrl =
-      src.imageUrl && isSafeImageInput(src.imageUrl) ? src.imageUrl : GENERATED_IMAGES.pantryBundle;
 
     const commonFields = {
       name: (src.name || src.nameBn || 'Product').trim().slice(0, 140),
@@ -716,54 +792,64 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       const now = Date.now();
       const masterProductId = src.masterProductId?.trim() || `master-${src.productId}`;
       const needPatchSource = !src.masterProductId?.trim();
-      const CHUNK_SIZE = 400;
-      for (let start = 0; start < targetShops.length; start += CHUNK_SIZE) {
-        const chunk = targetShops.slice(start, start + CHUNK_SIZE);
-        const batch = writeBatch(db);
-        if (start === 0 && needPatchSource) {
-          batch.set(
-            doc(db, 'products', src.productId),
-            { masterProductId, updatedAt: serverTimestamp() },
-            { merge: true }
-          );
-        }
-        chunk.forEach((shop, offset) => {
-          const idx = start + offset;
-          const safeShopSuffix =
-            shop.shopId.replace(/[^a-zA-Z0-9_-]/g, '').slice(-8) || String(idx);
-          const productId = `prod-${now}-${idx + 1}-${safeShopSuffix}`;
-          batch.set(
-            doc(db, 'products', productId),
-            {
-              productId,
-              masterProductId,
-              shopId: shop.shopId,
-              locationId: shop.locationId,
-              ...commonFields,
-              isPopular: src.isPopular ?? true,
-              isActive: true,
-              updatedAt: serverTimestamp(),
-            },
-            { merge: true }
-          );
+
+      const copiedDocs: Product[] = targetShops.map((shop, idx) => {
+        const safeShopSuffix =
+          shop.shopId.replace(/[^a-zA-Z0-9_-]/g, '').slice(-8) || String(idx);
+        const productId = `prod-${now}-${idx + 1}-${safeShopSuffix}`;
+        return {
+          productId,
+          masterProductId,
+          shopId: shop.shopId,
+          locationId: shop.locationId,
+          ...commonFields,
+          isPopular: src.isPopular ?? true,
+          isActive: true,
+        };
+      });
+
+      const writes: Array<{ refId: string; data: Record<string, unknown> }> = [];
+      if (needPatchSource) {
+        writes.push({
+          refId: src.productId,
+          data: { masterProductId },
         });
-        await batch.commit();
+      }
+      copiedDocs.forEach((docData) => {
+        writes.push({
+          refId: docData.productId,
+          data: docData as unknown as Record<string, unknown>,
+        });
+      });
+
+      await commitProductBatchBySize(writes);
+
+      if (onProductsMutated) {
+        const mutatedList: Product[] = needPatchSource
+          ? [{ ...src, masterProductId }, ...copiedDocs]
+          : copiedDocs;
+        onProductsMutated(mutatedList);
       }
 
       await onAudit(
         'copy_product_multi_shop',
         `products/${src.productId}`,
-        `Copied "${commonFields.name}" to ${targetShops.length} additional shop(s)`
+        `Copied "${commonFields.name}" to ${targetShops.length} additional shop(s)`,
+        Boolean(onProductsMutated)
       );
       notify(
-        `"${commonFields.nameBn}" মোট ${targetShops.length}টি নতুন দোকানে আলাদাভাবে যোগ হয়েছে! প্রতিটি দোকানে গিয়ে আলাদা এডিট করতে পারবেন।`,
+        `"${commonFields.nameBn}" মোট ${targetShops.length}টি নতুন দোকানে সব তথ্যসহ যোগ হয়েছে! প্রতিটি দোকানে গিয়ে আলাদা এডিট করতে পারবেন।`,
         'success'
       );
       setCopySourceProduct(null);
       setCopyTargetShopIds([]);
       setCopyShopSearch('');
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'products');
+      console.error('Copy product error:', err);
+      notify(
+        err instanceof Error ? `কপি করা যায়নি: ${err.message}` : 'অন্য দোকানে কপি করা যায়নি। আবার চেষ্টা করুন।',
+        'error'
+      );
     } finally {
       setCopyingProduct(false);
     }

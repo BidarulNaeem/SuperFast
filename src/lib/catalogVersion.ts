@@ -2,15 +2,22 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   Firestore,
   getDoc,
   getDocs,
   increment,
   limit,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   where,
+  type DocumentData,
+  type Query,
+  type QueryDocumentSnapshot,
+  type QuerySnapshot,
 } from 'firebase/firestore';
 import {
   Category,
@@ -56,6 +63,7 @@ export interface CatalogBundleData {
   mediaVersion: string;
   mediaChunks: number;
   mediaChunkVersions?: Record<string, string>;
+  mediaAliases?: Record<string, string>;
   locations: LocationNode[];
   categories: Category[];
   publicRiders: PublicRiderDispatch[];
@@ -148,6 +156,10 @@ export async function fetchCatalogBundle(db: Firestore): Promise<CatalogBundleDa
       mediaChunkVersions:
         data.mediaChunkVersions && typeof data.mediaChunkVersions === 'object'
           ? data.mediaChunkVersions
+          : undefined,
+      mediaAliases:
+        parsed.mediaAliases && typeof parsed.mediaAliases === 'object'
+          ? parsed.mediaAliases
           : undefined,
       locations: Array.isArray(parsed.locations) ? parsed.locations : [],
       categories: Array.isArray(parsed.categories) ? parsed.categories : [],
@@ -289,15 +301,20 @@ export function applyMediaMapToCatalog(
   heroSlides: HeroSlide[];
   branding?: PortalBranding;
 } {
+  const resolveMedia = (key: string): string | undefined => {
+    const alias = bundle.mediaAliases?.[key];
+    if (alias && mediaMap[alias]) return mediaMap[alias];
+    return mediaMap[key];
+  };
   const shops = bundle.shops.map((s) => {
-    const img = mediaMap[`shop:${s.shopId}`];
+    const img = resolveMedia(`shop:${s.shopId}`);
     return img ? { ...s, imageUrl: img } : s;
   });
   const products = bundle.products.map((p) => {
-    const mainImg = mediaMap[`prod:${p.productId}`];
+    const mainImg = resolveMedia(`prod:${p.productId}`);
     const nextVariants = Array.isArray(p.variants)
       ? p.variants.map((v, idx) => {
-          const vImg = mediaMap[`var:${p.productId}:${idx}`];
+          const vImg = resolveMedia(`var:${p.productId}:${idx}`);
           return vImg ? { ...v, imageUrl: vImg } : v;
         })
       : p.variants;
@@ -308,15 +325,15 @@ export function applyMediaMapToCatalog(
     };
   });
   const heroSlides = bundle.heroSlides.map((sl) => {
-    const img = mediaMap[`slide:${sl.slideId}`];
+    const img = resolveMedia(`slide:${sl.slideId}`);
     return img ? { ...sl, imageUrl: img } : sl;
   });
   const branding: PortalBranding | undefined = bundle.branding
     ? {
         ...bundle.branding,
-        customerLogoUrl: mediaMap['logo:customer'] || bundle.branding.customerLogoUrl || '',
-        riderLogoUrl: mediaMap['logo:rider'] || bundle.branding.riderLogoUrl || '',
-        adminLogoUrl: mediaMap['logo:admin'] || bundle.branding.adminLogoUrl || '',
+        customerLogoUrl: resolveMedia('logo:customer') || bundle.branding.customerLogoUrl || '',
+        riderLogoUrl: resolveMedia('logo:rider') || bundle.branding.riderLogoUrl || '',
+        adminLogoUrl: resolveMedia('logo:admin') || bundle.branding.adminLogoUrl || '',
       }
     : undefined;
   return { shops, products, heroSlides, branding };
@@ -361,21 +378,57 @@ export interface PublishBundlePreload {
  * When `preload` arrays are supplied from Admin memory/IndexedDB, zero redundant
  * Firestore collection reads occur during publishing!
  */
+async function fetchAllActivePaginated<T extends Record<string, unknown>>(
+  db: Firestore,
+  colName: string,
+  idField: string,
+  pageSize = 300,
+  maxPages = 20
+): Promise<T[]> {
+  const results: T[] = [];
+  let lastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+  for (let page = 0; page < maxPages; page += 1) {
+    const pageQuery: Query<DocumentData> = lastDoc
+      ? query(
+          collection(db, colName),
+          orderBy(documentId()),
+          startAfter(lastDoc),
+          limit(pageSize)
+        )
+      : query(
+          collection(db, colName),
+          orderBy(documentId()),
+          limit(pageSize)
+        );
+    const snap: QuerySnapshot<DocumentData> = await getDocs(pageQuery);
+    if (snap.empty) break;
+    snap.docs.forEach((d) => {
+      const raw = d.data();
+      if (raw.isActive === true) {
+        results.push({ ...raw, [idField]: raw[idField] || d.id } as T);
+      }
+    });
+    lastDoc = snap.docs[snap.docs.length - 1];
+    if (snap.size < pageSize) break;
+  }
+  return results;
+}
+
 export async function publishCatalogBundle(
   db: Firestore,
   preload?: PublishBundlePreload
 ): Promise<PublishBundleResult> {
-  const [locSnap, catSnap, riderSnap, settingsSnap, brandingSnap, shopSnap, prodSnap, slideSnap, verSnap] =
+  const [locSnap, catSnap, riderSnap, settingsSnap, brandingSnap, fetchedShops, fetchedProducts, slideSnap, verSnap] =
     await Promise.all([
       preload?.locations
         ? Promise.resolve(null)
-        : getDocs(query(collection(db, 'locations'), where('isActive', '==', true), limit(150))),
+        : getDocs(query(collection(db, 'locations'), where('isActive', '==', true), limit(250))),
       preload?.categories
         ? Promise.resolve(null)
-        : getDocs(query(collection(db, 'categories'), where('isActive', '==', true), limit(50))),
+        : getDocs(query(collection(db, 'categories'), where('isActive', '==', true), limit(100))),
       preload?.publicRiders
         ? Promise.resolve(null)
-        : getDocs(query(collection(db, 'publicRiders'), where('approvalStatus', '==', 'approved'), limit(40))),
+        : getDocs(query(collection(db, 'publicRiders'), where('approvalStatus', '==', 'approved'), limit(100))),
       preload?.settings
         ? Promise.resolve(null)
         : getDoc(doc(db, 'platformSettings', 'global')).catch(() => null),
@@ -384,13 +437,13 @@ export async function publishCatalogBundle(
         : getDoc(doc(db, 'portalBranding', 'global')).catch(() => null),
       preload?.shops
         ? Promise.resolve(null)
-        : getDocs(query(collection(db, 'shops'), where('isActive', '==', true), limit(80))),
+        : fetchAllActivePaginated<Shop & Record<string, unknown>>(db, 'shops', 'shopId', 200, 5),
       preload?.products
         ? Promise.resolve(null)
-        : getDocs(query(collection(db, 'products'), where('isActive', '==', true), limit(150))),
+        : fetchAllActivePaginated<Product & Record<string, unknown>>(db, 'products', 'productId', 300, 20),
       preload?.heroSlides
         ? Promise.resolve(null)
-        : getDocs(query(collection(db, 'heroSlides'), where('isActive', '==', true), limit(12))).catch(() => null),
+        : getDocs(query(collection(db, 'heroSlides'), where('isActive', '==', true), limit(20))).catch(() => null),
       getDoc(doc(db, CATALOG_META_COLLECTION, CATALOG_VERSION_DOC_ID)).catch(() => null),
     ]);
 
@@ -401,6 +454,14 @@ export async function publishCatalogBundle(
   const nextVersion = prevVersion + 1;
 
   const mediaEntries: Record<string, string> = {};
+  const mediaAliases: Record<string, string> = {};
+  const registerMedia = (logicalKey: string, dataUrl: string): void => {
+    const hashKey = `h:${computeSimpleHash(dataUrl)}_${dataUrl.length.toString(36)}`;
+    if (!(hashKey in mediaEntries)) {
+      mediaEntries[hashKey] = dataUrl;
+    }
+    mediaAliases[logicalKey] = hashKey;
+  };
 
   const locations = (preload?.locations
     ? preload.locations.filter((l) => l.isActive)
@@ -430,9 +491,9 @@ export async function publishCatalogBundle(
       ? (brandingSnap.data() as Partial<PortalBranding>)
       : null;
   if (rawBranding) {
-    const custLogo = isInlineDataImage(rawBranding.customerLogoUrl) ? (mediaEntries['logo:customer'] = rawBranding.customerLogoUrl, '') : (rawBranding.customerLogoUrl || '');
-    const riderLogo = isInlineDataImage(rawBranding.riderLogoUrl) ? (mediaEntries['logo:rider'] = rawBranding.riderLogoUrl, '') : (rawBranding.riderLogoUrl || '');
-    const adminLogo = isInlineDataImage(rawBranding.adminLogoUrl) ? (mediaEntries['logo:admin'] = rawBranding.adminLogoUrl, '') : (rawBranding.adminLogoUrl || '');
+    const custLogo = isInlineDataImage(rawBranding.customerLogoUrl) ? (registerMedia('logo:customer', rawBranding.customerLogoUrl), '') : (rawBranding.customerLogoUrl || '');
+    const riderLogo = isInlineDataImage(rawBranding.riderLogoUrl) ? (registerMedia('logo:rider', rawBranding.riderLogoUrl), '') : (rawBranding.riderLogoUrl || '');
+    const adminLogo = isInlineDataImage(rawBranding.adminLogoUrl) ? (registerMedia('logo:admin', rawBranding.adminLogoUrl), '') : (rawBranding.adminLogoUrl || '');
     branding = {
       brandingId: 'global',
       customerLogoUrl: custLogo,
@@ -444,11 +505,11 @@ export async function publishCatalogBundle(
 
   const rawShops = preload?.shops
     ? preload.shops.filter((s) => s.isActive)
-    : (shopSnap ? shopSnap.docs.map((d) => d.data() as Shop) : []);
+    : (fetchedShops || []);
   const shops = rawShops.map((orig) => {
     const s = stripTimestamps(orig as unknown as Record<string, unknown>) as unknown as Shop;
     if (isInlineDataImage(s.imageUrl)) {
-      mediaEntries[`shop:${s.shopId}`] = s.imageUrl;
+      registerMedia(`shop:${s.shopId}`, s.imageUrl);
       return { ...s, imageUrl: '' };
     }
     return s;
@@ -456,18 +517,18 @@ export async function publishCatalogBundle(
 
   const rawProducts = preload?.products
     ? preload.products.filter((p) => p.isActive)
-    : (prodSnap ? prodSnap.docs.map((d) => d.data() as Product) : []);
+    : (fetchedProducts || []);
   const products = rawProducts.map((orig) => {
     const p = stripTimestamps(orig as unknown as Record<string, unknown>) as unknown as Product;
     let nextImg = p.imageUrl;
     if (isInlineDataImage(p.imageUrl)) {
-      mediaEntries[`prod:${p.productId}`] = p.imageUrl;
+      registerMedia(`prod:${p.productId}`, p.imageUrl);
       nextImg = '';
     }
     const nextVariants = Array.isArray(p.variants)
       ? p.variants.map((v, idx) => {
           if (isInlineDataImage(v.imageUrl)) {
-            mediaEntries[`var:${p.productId}:${idx}`] = v.imageUrl;
+            registerMedia(`var:${p.productId}:${idx}`, v.imageUrl);
             return { ...v, imageUrl: '' };
           }
           return v;
@@ -482,12 +543,12 @@ export async function publishCatalogBundle(
 
   const rawSlides = preload?.heroSlides
     ? preload.heroSlides.filter((sl) => sl.isActive)
-    : (slideSnap ? slideSnap.docs.map((d) => d.data() as HeroSlide) : []);
+    : (slideSnap ? slideSnap.docs.map((d) => ({ ...d.data(), slideId: d.data().slideId || d.id }) as HeroSlide) : []);
   const heroSlides = rawSlides
     .map((orig) => {
       const sl = stripTimestamps(orig as unknown as Record<string, unknown>) as unknown as HeroSlide;
       if (isInlineDataImage(sl.imageUrl)) {
-        mediaEntries[`slide:${sl.slideId}`] = sl.imageUrl;
+        registerMedia(`slide:${sl.slideId}`, sl.imageUrl);
         return { ...sl, imageUrl: '' };
       }
       return sl;
@@ -499,6 +560,7 @@ export async function publishCatalogBundle(
     );
 
   // Auto-compress oversized legacy inline base64 images down to ~2–10 KB WebP in small parallel batches
+  const mediaAliasValues = new Set(Object.values(mediaAliases));
   const rawKeys = Object.keys(mediaEntries).sort();
   const BATCH_SIZE = 6;
   for (let i = 0; i < rawKeys.length; i += BATCH_SIZE) {
@@ -506,9 +568,18 @@ export async function publishCatalogBundle(
     await Promise.all(
       batch.map(async (key) => {
         const val = mediaEntries[key];
-        const isSlide = key.startsWith('slide:');
-        const isLogo = key.startsWith('logo:');
-        const isVar = key.startsWith('var:');
+        const isSlide =
+          key.startsWith('slide:') ||
+          (mediaAliasValues.has(key) &&
+            Object.entries(mediaAliases).some(([lk, hk]) => hk === key && lk.startsWith('slide:')));
+        const isLogo =
+          key.startsWith('logo:') ||
+          (mediaAliasValues.has(key) &&
+            Object.entries(mediaAliases).some(([lk, hk]) => hk === key && lk.startsWith('logo:')));
+        const isVar =
+          key.startsWith('var:') ||
+          (mediaAliasValues.has(key) &&
+            Object.entries(mediaAliases).some(([lk, hk]) => hk === key && lk.startsWith('var:')));
         const targetOpts = isSlide
           ? { maxDim: 480, maxLength: 12_000 }
           : isLogo
@@ -650,6 +721,7 @@ export async function publishCatalogBundle(
     shops,
     products,
     heroSlides,
+    ...(Object.keys(mediaAliases).length > 0 ? { mediaAliases } : {}),
   });
 
   const riderPayloadJson = JSON.stringify({
@@ -660,7 +732,7 @@ export async function publishCatalogBundle(
 
   // Guard Firestore 1 MiB document size cap safely
   if (payloadJson.length > 900_000) {
-    throw new Error('Catalog text bundle exceeds 900 KB limit. Trim inactive or oversized descriptions.');
+    throw new Error('ক্যাটালগ ডেটার সাইজ ৯০০ KB সীমা ছাড়িয়ে গেছে। অপ্রয়োজনীয় বা নিষ্ক্রিয় পণ্য/বিবরণ ছোট করুন।');
   }
 
   // Write ONLY media chunks whose hash changed (saves writes AND keeps updates fast!)

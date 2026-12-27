@@ -602,13 +602,13 @@ function SuperFastShell() {
                 })
               : Promise.resolve(null),
             missingShopImages
-              ? getDocs(query(collection(db, 'shops'), where('isActive', '==', true), limit(80))).catch(() => {
+              ? getDocs(query(collection(db, 'shops'), where('isActive', '==', true), limit(200))).catch(() => {
                   fallbackFailed = true;
                   return null;
                 })
               : Promise.resolve(null),
             missingProductImages
-              ? getDocs(query(collection(db, 'products'), where('isActive', '==', true), limit(150))).catch(() => {
+              ? getDocs(query(collection(db, 'products'), where('isActive', '==', true), limit(500))).catch(() => {
                   fallbackFailed = true;
                   return null;
                 })
@@ -762,9 +762,9 @@ function SuperFastShell() {
 
     // Tier 2: heavier catalog docs (shops & products may contain images) load in parallel
     const itemsPromise = Promise.all([
-      getDocs(query(collection(db, 'shops'), where('isActive', '==', true), limit(80))),
-      getDocs(query(collection(db, 'products'), where('isActive', '==', true), limit(150))),
-      getDocs(query(collection(db, 'heroSlides'), where('isActive', '==', true), limit(12))).catch(
+      getDocs(query(collection(db, 'shops'), where('isActive', '==', true), limit(200))),
+      getDocs(query(collection(db, 'products'), where('isActive', '==', true), limit(500))),
+      getDocs(query(collection(db, 'heroSlides'), where('isActive', '==', true), limit(20))).catch(
         () => null
       ),
     ])

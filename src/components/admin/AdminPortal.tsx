@@ -3,16 +3,23 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getDoc,
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
+  type Query,
+  type QueryDocumentSnapshot,
+  type QuerySnapshot,
 } from 'firebase/firestore';
 import {
   Bar,
@@ -469,23 +476,45 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       let data: unknown = null;
       switch (key) {
         case 'locations': {
-          const s = await getDocs(query(collection(db, 'locations'), limit(60)));
-          data = s.docs.map((d) => d.data() as LocationNode);
+          const s = await getDocs(query(collection(db, 'locations'), limit(250)));
+          data = s.docs.map((d) => ({ ...d.data(), locationId: d.data().locationId || d.id }) as LocationNode);
           break;
         }
         case 'categories': {
-          const s = await getDocs(query(collection(db, 'categories'), limit(30)));
-          data = s.docs.map((d) => d.data() as Category);
+          const s = await getDocs(query(collection(db, 'categories'), limit(100)));
+          data = s.docs.map((d) => ({ ...d.data(), categoryId: d.data().categoryId || d.id }) as Category);
           break;
         }
         case 'shops': {
-          const s = await getDocs(query(collection(db, 'shops'), limit(40)));
-          data = s.docs.map((d) => d.data() as Shop);
+          const shopRows: Shop[] = [];
+          let lastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+          for (let page = 0; page < 5; page += 1) {
+            const pageQuery: Query<DocumentData> = lastDoc
+              ? query(collection(db, 'shops'), orderBy(documentId()), startAfter(lastDoc), limit(200))
+              : query(collection(db, 'shops'), orderBy(documentId()), limit(200));
+            const s: QuerySnapshot<DocumentData> = await getDocs(pageQuery);
+            if (s.empty) break;
+            s.docs.forEach((d) => shopRows.push({ ...d.data(), shopId: d.data().shopId || d.id } as Shop));
+            lastDoc = s.docs[s.docs.length - 1];
+            if (s.size < 200) break;
+          }
+          data = shopRows;
           break;
         }
         case 'products': {
-          const s = await getDocs(query(collection(db, 'products'), limit(60)));
-          data = s.docs.map((d) => d.data() as Product);
+          const prodRows: Product[] = [];
+          let lastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+          for (let page = 0; page < 20; page += 1) {
+            const pageQuery: Query<DocumentData> = lastDoc
+              ? query(collection(db, 'products'), orderBy(documentId()), startAfter(lastDoc), limit(300))
+              : query(collection(db, 'products'), orderBy(documentId()), limit(300));
+            const s: QuerySnapshot<DocumentData> = await getDocs(pageQuery);
+            if (s.empty) break;
+            s.docs.forEach((d) => prodRows.push({ ...d.data(), productId: d.data().productId || d.id } as Product));
+            lastDoc = s.docs[s.docs.length - 1];
+            if (s.size < 300) break;
+          }
+          data = prodRows;
           break;
         }
         case 'heroSlides': {
@@ -741,7 +770,25 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   };
 
-  const recordAudit = async (action: string, targetPath: string, details: string) => {
+  const handleProductsMutated = (mutatedProducts: Product[], deletedIds: string[] = []) => {
+    const deleteSet = new Set(deletedIds);
+    const mutatedMap = new Map(mutatedProducts.map((p) => [p.productId, p]));
+    const base = latestCatalogRef.current.products;
+    const kept = base
+      .filter((p) => !deleteSet.has(p.productId) && !mutatedMap.has(p.productId));
+    const next = [...mutatedProducts, ...kept];
+    latestCatalogRef.current.products = next;
+    setAdminProducts(next);
+    void idbSet('admin_col_products_v1', { ts: Date.now(), data: next });
+    scheduleBundlePublish({ products: next });
+  };
+
+  const recordAudit = async (
+    action: string,
+    targetPath: string,
+    details: string,
+    skipPatch = false
+  ) => {
     if (!user) return;
     const logId = `LOG-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     try {
@@ -757,6 +804,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     } catch (err) {
       console.warn('Audit log write failed:', err);
     }
+    if (skipPatch) return;
     // Patch ONLY the single mutated document (1 read!) instead of re-downloading entire 150-doc collections (2,000+ reads!)
     const parts = targetPath.split('/').filter(Boolean);
     const colName = parts[0] || '';
@@ -1646,6 +1694,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             shops={adminShops}
             products={adminProducts}
             onAudit={recordAudit}
+            onProductsMutated={handleProductsMutated}
             productShopFilter={productShopFilter}
             onChangeProductShopFilter={setProductShopFilter}
             onOpenShopProducts={(shopId) => {

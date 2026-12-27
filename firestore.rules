@@ -34,7 +34,7 @@ service cloud.firestore {
 
     function isSafeImageUrl(url) {
       return url is string && (
-        (url.size() <= 500 && (
+        (url.size() <= 2000 && (
           url.size() == 0 ||
           url.matches('^https://.*') ||
           url.matches('^http://.*') ||

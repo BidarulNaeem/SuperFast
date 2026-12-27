@@ -35,7 +35,7 @@ import { adminDb as db } from '../../lib/firebase';
 import { formatBDT, formatKg } from '../../lib/i18n';
 import { GENERATED_IMAGES } from '../../lib/seedData';
 import { compressCatalogImage, compressVariantImage } from '../../lib/photos';
-import { clearCatalogCacheTimestamp } from '../../lib/catalogCache';
+import { clearCatalogCacheTimestamp, idbSet } from '../../lib/catalogCache';
 import { publishCatalogBundle } from '../../lib/catalogVersion';
 import {
   formatProductPackLabel,
@@ -94,19 +94,25 @@ function makeEmptyVariantDrafts(): VariantDraft[] {
 function isSafeImageInput(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return true;
+  if (/^data:image\/(jpeg|png|webp);base64,/.test(trimmed)) {
+    return trimmed.length <= 300_000;
+  }
   return (
-    trimmed.startsWith('https://') ||
-    trimmed.startsWith('http://') ||
-    trimmed.startsWith('/') ||
-    /^data:image\/(jpeg|png|webp);base64,/.test(trimmed)
+    trimmed.length <= 2000 &&
+    (trimmed.startsWith('https://') ||
+      trimmed.startsWith('http://') ||
+      trimmed.startsWith('/'))
   );
+}
+
+function getNormalizedProductName(p: Product): string {
+  return (p.nameBn || p.name || p.productId).trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
 function getMasterGroupKey(p: Product): string {
   const explicit = p.masterProductId?.trim();
   if (explicit) return `m:${explicit}`;
-  const norm = (p.nameBn || p.name || p.productId).trim().toLowerCase().replace(/\s+/g, ' ');
-  return `n:${norm}`;
+  return `n:${getNormalizedProductName(p)}`;
 }
 
 export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBackToAdmin }) => {
@@ -156,28 +162,51 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
       if (isManualRefresh) setRefreshing(true);
       else setLoading(true);
       try {
-        // Paginate through ALL products (up to 1500) so no shop copy is ever missed
+        // Paginate through ALL products (up to 6000) so no shop copy is ever missed
         const fetchedProducts: Product[] = [];
         let lastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
-        for (let page = 0; page < 5; page += 1) {
+        for (let page = 0; page < 20; page += 1) {
           const pageQuery: Query<DocumentData> = lastDoc
             ? query(collection(db, 'products'), orderBy(documentId()), startAfter(lastDoc), limit(300))
             : query(collection(db, 'products'), orderBy(documentId()), limit(300));
           const snap: QuerySnapshot<DocumentData> = await getDocs(pageQuery);
           if (snap.empty) break;
-          snap.docs.forEach((d) => fetchedProducts.push(d.data() as Product));
+          snap.docs.forEach((d) => {
+            const raw = d.data();
+            fetchedProducts.push({ ...raw, productId: raw.productId || d.id } as Product);
+          });
           lastDoc = snap.docs[snap.docs.length - 1];
           if (snap.size < 300) break;
         }
 
-        const [shopSnap, catSnap] = await Promise.all([
-          getDocs(query(collection(db, 'shops'), limit(200))),
-          getDocs(query(collection(db, 'categories'), limit(100))),
-        ]);
+        const fetchedShops: Shop[] = [];
+        let lastShopDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+        for (let page = 0; page < 5; page += 1) {
+          const shopQuery: Query<DocumentData> = lastShopDoc
+            ? query(collection(db, 'shops'), orderBy(documentId()), startAfter(lastShopDoc), limit(200))
+            : query(collection(db, 'shops'), orderBy(documentId()), limit(200));
+          const snap: QuerySnapshot<DocumentData> = await getDocs(shopQuery);
+          if (snap.empty) break;
+          snap.docs.forEach((d) => {
+            const raw = d.data();
+            fetchedShops.push({ ...raw, shopId: raw.shopId || d.id } as Shop);
+          });
+          lastShopDoc = snap.docs[snap.docs.length - 1];
+          if (snap.size < 200) break;
+        }
+
+        const catSnap = await getDocs(query(collection(db, 'categories'), limit(150)));
+        const fetchedCategories = catSnap.docs.map((d) => {
+          const raw = d.data();
+          return { ...raw, categoryId: raw.categoryId || d.id } as Category;
+        });
 
         setProducts(fetchedProducts);
-        setShops(shopSnap.docs.map((d) => d.data() as Shop));
-        setCategories(catSnap.docs.map((d) => d.data() as Category));
+        setShops(fetchedShops);
+        setCategories(fetchedCategories);
+        void idbSet('admin_col_products_v1', { ts: Date.now(), data: fetchedProducts });
+        void idbSet('admin_col_shops_v1', { ts: Date.now(), data: fetchedShops });
+        void idbSet('admin_col_categories_v1', { ts: Date.now(), data: fetchedCategories });
         if (isManualRefresh) {
           notify('মাস্টার পণ্য তালিকা রিফ্রেশ হয়েছে।', 'success');
         }
@@ -202,8 +231,33 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
 
   const masterGroups = useMemo<MasterProductGroup[]>(() => {
     const map = new Map<string, Product[]>();
+    const nameToExplicitKeys = new Map<string, Set<string>>();
+
+    // First pass: group explicitly linked products by masterProductId
     for (const p of products) {
-      const key = getMasterGroupKey(p);
+      if (p.masterProductId?.trim()) {
+        const key = `m:${p.masterProductId.trim()}`;
+        const list = map.get(key);
+        if (list) list.push(p);
+        else map.set(key, [p]);
+
+        const norm = getNormalizedProductName(p);
+        const existingKeys = nameToExplicitKeys.get(norm);
+        if (existingKeys) existingKeys.add(key);
+        else nameToExplicitKeys.set(norm, new Set([key]));
+      }
+    }
+
+    // Second pass: attach legacy unlinked products to a matching explicit group
+    // when unambiguous, otherwise group them together by normalized name
+    for (const p of products) {
+      if (p.masterProductId?.trim()) continue;
+      const norm = getNormalizedProductName(p);
+      const matchedExplicit = nameToExplicitKeys.get(norm);
+      const key =
+        matchedExplicit && matchedExplicit.size === 1
+          ? Array.from(matchedExplicit)[0]
+          : getMasterGroupKey(p);
       const list = map.get(key);
       if (list) list.push(p);
       else map.set(key, [p]);
@@ -424,12 +478,22 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
 
     let cleanedVariants: ProductVariant[] = [];
     if (formHasVariants) {
+      const incompleteSlotIdx = variantDrafts.findIndex(
+        (v) => (v.label.trim() || v.imageUrl.trim()) && (!v.label.trim() || !(Number(v.price) > 0))
+      );
+      if (incompleteSlotIdx >= 0) {
+        notify(
+          `সাইজ / ছবি #${incompleteSlotIdx + 1} এর পরিমাণ অথবা দাম অসম্পূর্ণ আছে। সম্পূর্ণ তথ্য দিন অথবা ছবিটি মুছে ফেলুন যাতে কোনো ডেটা মিস না হয়।`,
+          'error'
+        );
+        return;
+      }
       const invalidIdx = variantDrafts.findIndex(
         (v) => v.label.trim() && Number(v.price) > 0 && v.imageUrl.trim() && !isSafeImageInput(v.imageUrl)
       );
       if (invalidIdx >= 0) {
         notify(
-          `সাইজ / ছবি #${invalidIdx + 1} এর লিংকটি সঠিক নয়। https://, http:// অথবা / দিয়ে শুরু হওয়া লিংক দিন।`,
+          `সাইজ / ছবি #${invalidIdx + 1} এর লিংকটি সঠিক নয় বা ২০০০ অক্ষরের বেশি।`,
           'error'
         );
         return;
@@ -512,16 +576,40 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
 
     setSaving(true);
     try {
-      const CHUNK_SIZE = 400;
-      for (let start = 0; start < targetItems.length; start += CHUNK_SIZE) {
-        const chunk = targetItems.slice(start, start + CHUNK_SIZE);
-        const batch = writeBatch(db);
-        chunk.forEach((item) => {
-          batch.update(doc(db, 'products', item.productId), {
+      const MAX_DOCS = 100;
+      const MAX_BYTES = 3_200_000;
+      const estPerDoc = JSON.stringify(sharedUpdate).length + 256;
+      let batch = writeBatch(db);
+      let docsInBatch = 0;
+      let bytesInBatch = 0;
+
+      for (const item of targetItems) {
+        if (docsInBatch > 0 && (docsInBatch >= MAX_DOCS || bytesInBatch + estPerDoc > MAX_BYTES)) {
+          await batch.commit();
+          batch = writeBatch(db);
+          docsInBatch = 0;
+          bytesInBatch = 0;
+        }
+        batch.set(
+          doc(db, 'products', item.productId),
+          {
             ...sharedUpdate,
+            productId: item.productId,
+            shopId: item.shopId,
+            locationId: item.locationId,
+            isPopular: item.isPopular ?? true,
+            isActive:
+              sharedUpdate.isActive !== undefined
+                ? sharedUpdate.isActive
+                : item.isActive !== false,
             updatedAt: serverTimestamp(),
-          });
-        });
+          },
+          { merge: true }
+        );
+        docsInBatch += 1;
+        bytesInBatch += estPerDoc;
+      }
+      if (docsInBatch > 0) {
         await batch.commit();
       }
 
@@ -529,6 +617,7 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
         targetIdSet.has(p.productId) ? { ...p, ...sharedUpdate } : p
       );
       setProducts(nextAllProducts);
+      await idbSet('admin_col_products_v1', { ts: Date.now(), data: nextAllProducts });
 
       await clearCatalogCacheTimestamp();
       await publishCatalogBundle(db, {
@@ -538,7 +627,7 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
       });
 
       notify(
-        `"${safeNameBn}" মোট ${targetItems.length}টি দোকানে একসাথে আপডেট হয়েছে এবং কাস্টমার অ্যাপে লাইভ হয়েছে!`,
+        `"${safeNameBn}" মোট ${targetItems.length}টি দোকানে সব তথ্যসহ একসাথে আপডেট হয়েছে এবং কাস্টমার অ্যাপে লাইভ হয়েছে!`,
         'success'
       );
       setEditingGroup(null);
@@ -560,7 +649,7 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
     const targetIdSet = new Set(targetItems.map((i) => i.productId));
     setDeleting(true);
     try {
-      const CHUNK_SIZE = 400;
+      const CHUNK_SIZE = 200;
       for (let start = 0; start < targetItems.length; start += CHUNK_SIZE) {
         const chunk = targetItems.slice(start, start + CHUNK_SIZE);
         const batch = writeBatch(db);
@@ -569,6 +658,7 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
       }
       const nextAllProducts = products.filter((p) => !targetIdSet.has(p.productId));
       setProducts(nextAllProducts);
+      await idbSet('admin_col_products_v1', { ts: Date.now(), data: nextAllProducts });
 
       await clearCatalogCacheTimestamp();
       await publishCatalogBundle(db, {
