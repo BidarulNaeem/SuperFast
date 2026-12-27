@@ -21,6 +21,7 @@ interface WeightTier {
 }
 
 const MULTI_SHOP_FEE_PER_SHOP = 3;
+const CROSS_UNION_MIN_DELIVERY_CHARGE = 60;
 
 const DEFAULT_WEIGHT_TIERS: WeightTier[] = [
   { id: 't1', label: '0–30 kg', minKg: 0, maxKg: 30, customerCharge: 25, riderAllocation: 18, platformFee: 7 },
@@ -39,7 +40,8 @@ function calculateDeliveryPricing(
   }>,
   tiers: WeightTier[],
   statutoryTaxPercent: number,
-  shopCount = 1
+  shopCount = 1,
+  isCrossUnion = false
 ) {
   let subtotal = 0;
   let totalWeightKg = 0;
@@ -96,9 +98,14 @@ function calculateDeliveryPricing(
 
   const safeShopCount = Math.max(1, Math.floor(Number(shopCount) || 1));
   const multiShopSurcharge = safeShopCount > 1 ? safeShopCount * MULTI_SHOP_FEE_PER_SHOP : 0;
-  const baseDeliveryCharge = Number(matched.customerCharge) || 25;
+  const tierDeliveryCharge = Number(matched.customerCharge) || 25;
+  const crossUnionActive = Boolean(isCrossUnion);
+  const crossUnionSurcharge = crossUnionActive
+    ? Math.max(0, CROSS_UNION_MIN_DELIVERY_CHARGE - tierDeliveryCharge)
+    : 0;
+  const baseDeliveryCharge = tierDeliveryCharge + crossUnionSurcharge;
   const deliveryCharge = baseDeliveryCharge + multiShopSurcharge;
-  const riderAllocation = (Number(matched.riderAllocation) || 18) + multiShopSurcharge;
+  const riderAllocation = (Number(matched.riderAllocation) || 18) + crossUnionSurcharge + multiShopSurcharge;
   const platformFee = Number(matched.platformFee) || 7;
   // Statutory tax is kept strictly separate from SuperFast platform fee
   const safeTaxPct = Math.min(50, Math.max(0, Number(statutoryTaxPercent) || 0));
@@ -112,6 +119,8 @@ function calculateDeliveryPricing(
     tierLabel: matched.label,
     deliveryCharge,
     baseDeliveryCharge,
+    crossUnionSurcharge,
+    isCrossUnion: crossUnionActive,
     multiShopSurcharge,
     shopCount: safeShopCount,
     riderAllocation,
@@ -309,7 +318,7 @@ app.post('/api/returns/validate', (req, res) => {
 
 app.post('/api/pricing/calculate', (req, res) => {
   try {
-    const { items, weightTiers, statutoryTaxPercent, shopCount } = req.body ?? {};
+    const { items, weightTiers, statutoryTaxPercent, shopCount, isCrossUnion } = req.body ?? {};
     if (!Array.isArray(items) || items.length === 0) {
       res.status(400).json({ error: 'At least one order item is required.' });
       return;
@@ -325,7 +334,8 @@ app.post('/api/pricing/calculate', (req, res) => {
       sanitizedItems,
       Array.isArray(weightTiers) ? weightTiers : DEFAULT_WEIGHT_TIERS,
       Number(statutoryTaxPercent ?? 0),
-      Number(shopCount) || 1
+      Number(shopCount) || 1,
+      Boolean(isCrossUnion)
     );
     res.json(result);
   } catch {

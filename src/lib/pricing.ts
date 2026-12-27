@@ -1,7 +1,18 @@
 import { CartItem, FaultType, OrderItem, PlatformSettings, ReturnItem, WeightTier } from '../types';
 
 export const MULTI_SHOP_FEE_PER_SHOP = 3;
+export const CROSS_UNION_MIN_DELIVERY_CHARGE = 60;
 export const DEFAULT_MIN_CUSTOM_AMOUNT_BDT = 20;
+
+export function isCrossUnionDelivery(
+  marketUnionVillageId?: string | null,
+  homeUnionVillageId?: string | null
+): boolean {
+  const market = (marketUnionVillageId || '').trim();
+  const home = (homeUnionVillageId || '').trim();
+  if (!market || !home) return false;
+  return market !== home;
+}
 
 export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   settingsId: 'global',
@@ -30,6 +41,8 @@ export interface PricingBreakdown {
   tierLabel: string;
   deliveryCharge: number;
   baseDeliveryCharge?: number;
+  crossUnionSurcharge?: number;
+  isCrossUnion?: boolean;
   multiShopSurcharge?: number;
   shopCount?: number;
   riderAllocation: number;
@@ -113,10 +126,12 @@ export function matchWeightTier(weightKg: number, tiers: WeightTier[]): WeightTi
 export async function calculateOrderPricingServer(
   items: CartItem[],
   settings: PlatformSettings,
-  shopCount = 1
+  shopCount = 1,
+  isCrossUnion = false
 ): Promise<PricingBreakdown> {
   const normalized = normalizeDeliverySettings(settings);
   const safeShopCount = Math.max(1, Math.floor(Number(shopCount) || 1));
+  const crossUnionActive = Boolean(isCrossUnion);
   const payload = {
     items: items.map((c) => ({
       price: c.product.price,
@@ -128,6 +143,7 @@ export async function calculateOrderPricingServer(
     weightTiers: normalized.weightTiers,
     statutoryTaxPercent: normalized.statutoryTaxPercent,
     shopCount: safeShopCount,
+    isCrossUnion: crossUnionActive,
   };
 
   try {
@@ -137,17 +153,38 @@ export async function calculateOrderPricingServer(
       body: JSON.stringify(payload),
     });
     if (res.ok) {
-      const serverData = (await res.json()) as PricingBreakdown;
-      // Ensure client-side multi-shop surcharge consistency even if an older server instance responds
-      const expectedExtra = safeShopCount > 1 ? safeShopCount * MULTI_SHOP_FEE_PER_SHOP : 0;
-      const baseCharge = serverData.baseDeliveryCharge ?? serverData.deliveryCharge;
-      if (serverData.multiShopSurcharge === undefined && expectedExtra > 0) {
-        const deliveryCharge = baseCharge + expectedExtra;
-        const riderAllocation = serverData.riderAllocation + expectedExtra;
-        return {
+      let serverData = (await res.json()) as PricingBreakdown;
+      // Ensure client-side cross-union & multi-shop consistency even if an older server instance responds
+      const rawBase = serverData.baseDeliveryCharge ?? serverData.deliveryCharge;
+      let nextBase = rawBase;
+      let nextRider = serverData.riderAllocation;
+      let nextCrossSurcharge = serverData.crossUnionSurcharge;
+
+      if (nextCrossSurcharge === undefined) {
+        nextCrossSurcharge = crossUnionActive
+          ? Math.max(0, CROSS_UNION_MIN_DELIVERY_CHARGE - rawBase)
+          : 0;
+        nextBase = rawBase + nextCrossSurcharge;
+        nextRider = nextRider + nextCrossSurcharge;
+      }
+
+      const expectedMulti = safeShopCount > 1 ? safeShopCount * MULTI_SHOP_FEE_PER_SHOP : 0;
+      const nextMulti = serverData.multiShopSurcharge ?? 0;
+      const missingMulti = serverData.multiShopSurcharge === undefined && expectedMulti > 0 ? expectedMulti : 0;
+
+      if (
+        serverData.crossUnionSurcharge === undefined ||
+        (serverData.multiShopSurcharge === undefined && expectedMulti > 0)
+      ) {
+        const appliedMulti = serverData.multiShopSurcharge === undefined ? expectedMulti : nextMulti;
+        const deliveryCharge = nextBase + appliedMulti;
+        const riderAllocation = nextRider + missingMulti;
+        serverData = {
           ...serverData,
-          baseDeliveryCharge: baseCharge,
-          multiShopSurcharge: expectedExtra,
+          baseDeliveryCharge: nextBase,
+          crossUnionSurcharge: nextCrossSurcharge,
+          isCrossUnion: crossUnionActive,
+          multiShopSurcharge: appliedMulti,
           shopCount: safeShopCount,
           deliveryCharge,
           riderAllocation,
@@ -160,14 +197,21 @@ export async function calculateOrderPricingServer(
     // Fallback strictly matches server logic if transient network blip happens
   }
 
-  return calculatePricingLocalFallback(items, normalized.weightTiers, normalized.statutoryTaxPercent, safeShopCount);
+  return calculatePricingLocalFallback(
+    items,
+    normalized.weightTiers,
+    normalized.statutoryTaxPercent,
+    safeShopCount,
+    crossUnionActive
+  );
 }
 
 export function calculatePricingLocalFallback(
   items: CartItem[],
   tiers: WeightTier[],
   statutoryTaxPercent: number,
-  shopCount = 1
+  shopCount = 1,
+  isCrossUnion = false
 ): PricingBreakdown {
   let subtotal = 0;
   let totalWeightKg = 0;
@@ -185,9 +229,13 @@ export function calculatePricingLocalFallback(
   const matched = matchWeightTier(totalWeightKg, tiers);
   const safeShopCount = Math.max(1, Math.floor(Number(shopCount) || 1));
   const multiShopSurcharge = safeShopCount > 1 ? safeShopCount * MULTI_SHOP_FEE_PER_SHOP : 0;
-  const baseDeliveryCharge = matched.customerCharge;
+  const crossUnionActive = Boolean(isCrossUnion);
+  const crossUnionSurcharge = crossUnionActive
+    ? Math.max(0, CROSS_UNION_MIN_DELIVERY_CHARGE - matched.customerCharge)
+    : 0;
+  const baseDeliveryCharge = matched.customerCharge + crossUnionSurcharge;
   const deliveryCharge = baseDeliveryCharge + multiShopSurcharge;
-  const riderAllocation = matched.riderAllocation + multiShopSurcharge;
+  const riderAllocation = matched.riderAllocation + crossUnionSurcharge + multiShopSurcharge;
   const platformFee = matched.platformFee;
   const statutoryTax = Math.round((subtotal + platformFee) * (statutoryTaxPercent / 100) * 100) / 100;
   const finalAmount = Math.round((subtotal + deliveryCharge + statutoryTax) * 100) / 100;
@@ -198,6 +246,8 @@ export function calculatePricingLocalFallback(
     tierLabel: matched.label,
     deliveryCharge,
     baseDeliveryCharge,
+    crossUnionSurcharge,
+    isCrossUnion: crossUnionActive,
     multiShopSurcharge,
     shopCount: safeShopCount,
     riderAllocation,

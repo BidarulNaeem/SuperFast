@@ -9,6 +9,7 @@ import {
 import {
   AlertTriangle,
   CheckCircle2,
+  Home,
   MapPin,
   ShieldCheck,
 } from 'lucide-react';
@@ -20,6 +21,7 @@ import {
 } from '../../types';
 import { customerDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { getLocationLabel, resolveLocationChain } from '../../lib/locations';
+import { isCrossUnionDelivery } from '../../lib/pricing';
 import {
   customerPinToAuthPassword,
   formatCustomerContact,
@@ -95,9 +97,24 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
   const [locationChain, setLocationChain] = useState<SelectedLocationChain>(
     profile?.selectedLocation || EMPTY_CHAIN
   );
+  const [homeLocationChain, setHomeLocationChain] = useState<SelectedLocationChain>(
+    profile?.homeLocation || EMPTY_CHAIN
+  );
+  const [homeSameAsMarket, setHomeSameAsMarket] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
+
+  const effectiveHomeLocation = homeSameAsMarket ? locationChain : homeLocationChain;
+  const bothUnionsChosen = Boolean(
+    locationChain.unionVillageId && effectiveHomeLocation.unionVillageId
+  );
+  const previewIsCrossUnion = useMemo(
+    () =>
+      bothUnionsChosen &&
+      isCrossUnionDelivery(locationChain.unionVillageId, effectiveHomeLocation.unionVillageId),
+    [bothUnionsChosen, locationChain.unionVillageId, effectiveHomeLocation.unionVillageId]
+  );
 
   useEffect(() => {
     if (user && profile) {
@@ -190,6 +207,12 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
       setFormError('অনুগ্রহ করে সম্পূর্ণ বাজার নির্বাচন করুন।');
       return;
     }
+    const homeChainToSave = homeSameAsMarket ? locationChain : homeLocationChain;
+    const homeCheck = resolveLocationChain(homeChainToSave, locations);
+    if (!homeCheck.valid) {
+      setFormError('অনুগ্রহ করে ড্রপডাউন থেকে আপনার বাড়ির ঠিকানা (জেলা → উপজেলা → গ্রাম/ইউনিয়ন → পাড়া/মহল্লা) নির্বাচন করুন।');
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -261,6 +284,7 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
       }
 
       const locLabel = getLocationLabel(locationChain, locations, 'en');
+      const homeLocLabel = getLocationLabel(homeChainToSave, locations, 'en');
       const updatedProfile: UserProfile = {
         uid: targetUser.uid,
         displayName: cleanName.slice(0, 120),
@@ -274,6 +298,8 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
         residentialAddress: cleanAddr.slice(0, 300),
         selectedLocation: locationChain,
         locationLabel: locLabel.slice(0, 200),
+        homeLocation: homeChainToSave,
+        homeLocationLabel: homeLocLabel.slice(0, 200),
         locationConfirmedAt: serverTimestamp(),
         emailVerified: false,
         phoneVerified: false,
@@ -503,11 +529,73 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
               value={locationChain}
               onChange={(next) => {
                 setLocationChain(next);
+                if (homeSameAsMarket) {
+                  setHomeLocationChain(next);
+                }
                 if (formError) setFormError('');
               }}
               activeOnly
               loading={locationsLoading}
             />
+          </section>
+
+          {/* 3. বাড়ির ঠিকানা নির্বাচন করুন (ড্রপডাউন) */}
+          <section className="space-y-3">
+            <div className="border-b border-slate-100 pb-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Home className="w-4 h-4 text-emerald-700" />
+                  বাড়ির ঠিকানা নির্বাচন করুন (ড্রপডাউন) *
+                </h2>
+                <p className="text-xs text-slate-600 mt-1">
+                  বাজার ও বাড়ির গ্রাম/ইউনিয়ন একই হলে ডেলিভারি চার্জ ৳২৫, ভিন্ন হলে ৳৬০। পরে প্রোফাইল থেকে এটি পরিবর্তন করা যাবে।
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-1.5 cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={homeSameAsMarket}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setHomeSameAsMarket(checked);
+                    if (checked) {
+                      setHomeLocationChain(locationChain);
+                    }
+                    if (formError) setFormError('');
+                  }}
+                  className="accent-emerald-700"
+                />
+                বাজারের ঠিকানাই আমার বাড়ি
+              </label>
+            </div>
+
+            {!homeSameAsMarket && (
+              <SearchableLocationSelect
+                lang={lang}
+                locations={locations}
+                value={homeLocationChain}
+                onChange={(next) => {
+                  setHomeLocationChain(next);
+                  if (formError) setFormError('');
+                }}
+                activeOnly
+                loading={locationsLoading}
+              />
+            )}
+
+            {bothUnionsChosen && (
+              <div
+                className={`text-xs font-semibold rounded-lg px-3.5 py-2.5 border ${
+                  previewIsCrossUnion
+                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                }`}
+              >
+                {previewIsCrossUnion
+                  ? 'বাজার ও বাড়ির গ্রাম/ইউনিয়ন ভিন্ন হওয়ায় ডেলিভারি চার্জ ৳৬০ প্রযোজ্য হবে।'
+                  : 'বাজার ও বাড়ির গ্রাম/ইউনিয়ন একই হওয়ায় ডেলিভারি চার্জ ৳২৫ প্রযোজ্য হবে।'}
+              </div>
+            )}
           </section>
 
           {formError && (

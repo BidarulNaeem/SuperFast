@@ -10,6 +10,7 @@ import {
 import {
   AlertTriangle,
   CheckCircle2,
+  Home,
   KeyRound,
   Mail,
   MapPin,
@@ -36,8 +37,11 @@ import {
   phoneOnlyAuthSecret,
   phoneToAuthEmail,
 } from '../../lib/photos';
+import { getLocationLabel, resolveLocationChain } from '../../lib/locations';
+import { isCrossUnionDelivery } from '../../lib/pricing';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../Toast';
+import { SearchableLocationSelect } from '../SearchableLocationSelect';
 
 interface CustomerProfileEditorProps {
   lang: AppLang;
@@ -53,12 +57,22 @@ type EditingField =
   | null
   | 'name'
   | 'address'
+  | 'homeLocation'
   | 'phone'
   | 'email'
   | 'password';
 
+const EMPTY_HOME_CHAIN: SelectedLocationChain = {
+  districtId: '',
+  upazilaId: '',
+  unionVillageId: '',
+  neighborhoodId: '',
+};
+
 export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
   lang,
+  locations,
+  selectedLocation,
   locationLabel,
   privatePhotos,
   onPhotosChange,
@@ -81,6 +95,9 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
   // Editable draft values
   const [draftName, setDraftName] = useState(profile?.displayName || '');
   const [draftAddress, setDraftAddress] = useState(profile?.residentialAddress || '');
+  const [draftHomeLocation, setDraftHomeLocation] = useState<SelectedLocationChain>(
+    profile?.homeLocation || EMPTY_HOME_CHAIN
+  );
   const [draftPhone, setDraftPhone] = useState(profile?.phone || '');
   const [phonePasswordConfirm, setPhonePasswordConfirm] = useState('');
   const [draftEmail, setDraftEmail] = useState(profile?.email || user?.email || '');
@@ -105,6 +122,7 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
     setEditing(field);
     if (field === 'name') setDraftName(profile.displayName || '');
     if (field === 'address') setDraftAddress(profile.residentialAddress || '');
+    if (field === 'homeLocation') setDraftHomeLocation(profile.homeLocation || EMPTY_HOME_CHAIN);
     if (field === 'phone') {
       setDraftPhone(profile.phone || '');
       setPhonePasswordConfirm('');
@@ -161,6 +179,48 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
       setEditing(null);
       setStatusSuccess('Residential address updated and saved.');
       notify('Residential address updated.', 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveHomeLocation = async () => {
+    resetFeedback();
+    const check = resolveLocationChain(draftHomeLocation, locations);
+    if (!check.valid) {
+      setStatusError(
+        lang === 'bn'
+          ? 'অনুগ্রহ করে সম্পূর্ণ বাড়ির লোকেশন (জেলা → উপজেলা → গ্রাম/ইউনিয়ন → পাড়া/মহল্লা) নির্বাচন করুন।'
+          : 'Please select a complete home location (District → Upazila → Village/Union → Neighborhood/Mohalla).'
+      );
+      return;
+    }
+    const labelEn = getLocationLabel(draftHomeLocation, locations, 'en').slice(0, 200);
+    setSaving(true);
+    try {
+      await updateDoc(doc(db, 'users', user.uid), {
+        homeLocation: draftHomeLocation,
+        homeLocationLabel: labelEn,
+        updatedAt: serverTimestamp(),
+      });
+      setProfileState((prev) =>
+        prev
+          ? {
+              ...prev,
+              homeLocation: draftHomeLocation,
+              homeLocationLabel: labelEn,
+            }
+          : prev
+      );
+      setEditing(null);
+      setStatusSuccess(
+        lang === 'bn'
+          ? 'বাড়ির ঠিকানা (ড্রপডাউন) আপডেট হয়েছে।'
+          : 'Home location updated and saved.'
+      );
+      notify(lang === 'bn' ? 'বাড়ির লোকেশন আপডেট হয়েছে।' : 'Home location updated.', 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
     } finally {
@@ -587,6 +647,120 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
           )}
         </div>
         )}
+
+        {/* Home Location Dropdown (determines ৳25 vs ৳60 delivery charge) */}
+        <div className="p-4 space-y-2.5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-slate-500 flex items-center gap-1">
+                <Home className="w-3.5 h-3.5 text-emerald-700" />
+                {lang === 'bn' ? 'বাড়ির ঠিকানা (ড্রপডাউন)' : 'Home Location (Dropdown)'}
+              </p>
+              {editing !== 'homeLocation' && (
+                <>
+                  <p className="text-sm text-slate-900 mt-0.5">
+                    {profile.homeLocation?.unionVillageId
+                      ? getLocationLabel(profile.homeLocation, locations, lang)
+                      : profile.homeLocationLabel ||
+                        (lang === 'bn' ? 'এখনো সেট করা হয়নি' : 'Not set yet')}
+                  </p>
+                  {profile.homeLocation?.unionVillageId && selectedLocation.unionVillageId && (
+                    <p
+                      className={`text-[11px] font-semibold mt-1 ${
+                        isCrossUnionDelivery(
+                          selectedLocation.unionVillageId,
+                          profile.homeLocation.unionVillageId
+                        )
+                          ? 'text-amber-800'
+                          : 'text-emerald-800'
+                      }`}
+                    >
+                      {isCrossUnionDelivery(
+                        selectedLocation.unionVillageId,
+                        profile.homeLocation.unionVillageId
+                      )
+                        ? lang === 'bn'
+                          ? 'ভিন্ন গ্রাম/ইউনিয়ন → ডেলিভারি চার্জ ৳৬০'
+                          : 'Different village/union → Delivery charge ৳60'
+                        : lang === 'bn'
+                          ? 'একই গ্রাম/ইউনিয়ন → ডেলিভারি চার্জ ৳২৫'
+                          : 'Same village/union → Delivery charge ৳25'}
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+            {editing !== 'homeLocation' && (
+              <button
+                type="button"
+                onClick={() => startEdit('homeLocation')}
+                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold border border-slate-300 text-slate-800 rounded-lg hover:bg-slate-50 cursor-pointer shrink-0"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                {lang === 'bn' ? 'পরিবর্তন করুন' : 'Change'}
+              </button>
+            )}
+          </div>
+          {editing === 'homeLocation' && (
+            <div className="space-y-3 bg-slate-50 border border-slate-200 rounded-lg p-3">
+              <SearchableLocationSelect
+                lang={lang}
+                locations={locations}
+                value={draftHomeLocation}
+                onChange={setDraftHomeLocation}
+                activeOnly
+                compact
+              />
+              {draftHomeLocation.unionVillageId && selectedLocation.unionVillageId && (
+                <p
+                  className={`text-xs font-semibold ${
+                    isCrossUnionDelivery(
+                      selectedLocation.unionVillageId,
+                      draftHomeLocation.unionVillageId
+                    )
+                      ? 'text-amber-800'
+                      : 'text-emerald-800'
+                  }`}
+                >
+                  {isCrossUnionDelivery(
+                    selectedLocation.unionVillageId,
+                    draftHomeLocation.unionVillageId
+                  )
+                    ? lang === 'bn'
+                      ? 'ভিন্ন গ্রাম/ইউনিয়ন → ডেলিভারি চার্জ ৳৬০'
+                      : 'Different village/union → Delivery charge ৳60'
+                    : lang === 'bn'
+                      ? 'একই গ্রাম/ইউনিয়ন → ডেলিভারি চার্জ ৳২৫'
+                      : 'Same village/union → Delivery charge ৳25'}
+                </p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSaveHomeLocation()}
+                  className="px-4 py-2 bg-emerald-700 text-white text-xs font-semibold rounded-lg hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                >
+                  {saving ? (lang === 'bn' ? 'সংরক্ষণ হচ্ছে...' : 'Saving...') : lang === 'bn' ? 'সংরক্ষণ করুন' : 'Save'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDraftHomeLocation(selectedLocation)}
+                  className="px-3 py-2 border border-emerald-300 bg-emerald-50 text-emerald-800 text-xs font-medium rounded-lg hover:bg-emerald-100 cursor-pointer"
+                >
+                  {lang === 'bn' ? 'বাজারের ঠিকানা কপি করুন' : 'Copy market location'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditing(null)}
+                  className="px-3 py-2 border border-slate-300 text-xs font-medium text-slate-600 rounded-lg hover:bg-white cursor-pointer"
+                >
+                  {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
 
         {/* Permanent Delivery Location */}
         <div className="p-4 flex items-start justify-between gap-3">

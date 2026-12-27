@@ -86,6 +86,8 @@ export interface UserProfile {
   residentialAddress?: string;
   selectedLocation?: SelectedLocationChain | null;
   locationLabel?: string;
+  homeLocation?: SelectedLocationChain | null;
+  homeLocationLabel?: string;
   locationConfirmedAt?: unknown;
   emailVerified?: boolean;
   phoneVerified?: boolean;
@@ -337,6 +339,10 @@ export interface Order {
   neighborhoodId: string;
   locationId: string;
   locationLabel: string;
+  homeUnionVillageId?: string;
+  homeLocationLabel?: string;
+  isCrossUnion?: boolean;
+  crossUnionSurcharge?: number;
   riderId: string;
   riderName: string;
   riderPhone: string;

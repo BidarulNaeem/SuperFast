@@ -96,7 +96,9 @@ service cloud.firestore {
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
         data.email is string && data.email.size() <= 200 &&
         data.role in ['customer', 'rider', 'admin'] &&
-        data.status in ['active', 'pending', 'suspended'];
+        data.status in ['active', 'pending', 'suspended'] &&
+        (!('homeLocationLabel' in data) || (data.homeLocationLabel is string && data.homeLocationLabel.size() <= 200)) &&
+        (!('homeLocation' in data) || data.homeLocation == null || data.homeLocation is map);
     }
 
     function isValidLocation(data) {
@@ -277,6 +279,10 @@ service cloud.firestore {
         data.locationId is string && data.locationId.size() <= 64 &&
         data.locationId == data.neighborhoodId &&
         (!('shopCategory' in data) || (data.shopCategory is string && data.shopCategory.size() <= 60)) &&
+        (!('homeUnionVillageId' in data) || (data.homeUnionVillageId is string && data.homeUnionVillageId.size() <= 64)) &&
+        (!('homeLocationLabel' in data) || (data.homeLocationLabel is string && data.homeLocationLabel.size() <= 200)) &&
+        (!('isCrossUnion' in data) || data.isCrossUnion is bool) &&
+        (!('crossUnionSurcharge' in data) || (data.crossUnionSurcharge is number && data.crossUnionSurcharge >= 0 && data.crossUnionSurcharge <= 500)) &&
         !('deliveryOtp' in data) &&
         !('customerPhone' in data) &&
         !('deliveryAddress' in data) &&
@@ -487,8 +493,8 @@ service cloud.firestore {
               (!('email' in incoming().diff(existing()).affectedKeys()) || incoming().email == request.auth.token.email) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'displayName', 'email', 'phone', 'normalizedPhone', 'photoURL', 'residentialAddress',
-                'language', 'selectedLocation', 'locationLabel', 'locationConfirmedAt',
-                'emailVerified', 'hasHousePhoto', 'hasRoadSidePhoto1', 'hasRoadSidePhoto2',
+                'language', 'selectedLocation', 'locationLabel', 'homeLocation', 'homeLocationLabel',
+                'locationConfirmedAt', 'emailVerified', 'hasHousePhoto', 'hasRoadSidePhoto1', 'hasRoadSidePhoto2',
                 'housePhotoUrl', 'roadSidePhoto1Url', 'roadSidePhoto2Url',
                 'registrationComplete', 'updatedAt'
               ])
@@ -504,9 +510,9 @@ service cloud.firestore {
               isActiveLocation(incoming().selectedLocation.neighborhoodId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'displayName', 'email', 'phone', 'normalizedPhone', 'photoURL', 'residentialAddress',
-                'language', 'status', 'selectedLocation', 'locationLabel', 'locationConfirmedAt',
-                'emailVerified', 'phoneVerified', 'hasHousePhoto', 'hasRoadSidePhoto1', 'hasRoadSidePhoto2',
-                'housePhotoUrl', 'roadSidePhoto1Url', 'roadSidePhoto2Url',
+                'language', 'status', 'selectedLocation', 'locationLabel', 'homeLocation', 'homeLocationLabel',
+                'locationConfirmedAt', 'emailVerified', 'phoneVerified', 'hasHousePhoto', 'hasRoadSidePhoto1',
+                'hasRoadSidePhoto2', 'housePhotoUrl', 'roadSidePhoto1Url', 'roadSidePhoto2Url',
                 'registrationComplete', 'updatedAt'
               ])
             )

@@ -21,6 +21,7 @@ import {
   Clock,
   FileText,
   Flag,
+  Home,
   LayoutGrid,
   Link2,
   List,
@@ -67,6 +68,7 @@ import {
   calculateOrderPricingServer,
   calculateReturnPricingServer,
   getMinCustomAmountBDT,
+  isCrossUnionDelivery,
   MULTI_SHOP_FEE_PER_SHOP,
   PricingBreakdown,
   ReturnPricingBreakdown,
@@ -163,6 +165,14 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const [pricingMap, setPricingMap] = useState<Record<string, PricingBreakdown>>({});
   const [combinedPricing, setCombinedPricing] = useState<PricingBreakdown | null>(null);
   const [placingOrder, setPlacingOrder] = useState(false);
+  const [editingCheckoutHome, setEditingCheckoutHome] = useState(false);
+  const [draftCheckoutHome, setDraftCheckoutHome] = useState<SelectedLocationChain>({
+    districtId: '',
+    upazilaId: '',
+    unionVillageId: '',
+    neighborhoodId: '',
+  });
+  const [savingCheckoutHome, setSavingCheckoutHome] = useState(false);
 
   const [orders, setOrders] = useState<Order[]>([]);
   type CustomerOrderFilter = 'all' | 'ongoing' | 'completed' | 'cancelled' | 'returned';
@@ -660,14 +670,43 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     return Object.values(groups);
   }, [cart]);
 
+  const activeHomeLocation = profile?.homeLocation || null;
+  const activeHomeUnionVillageId = activeHomeLocation?.unionVillageId || '';
+  const activeHomeLocationLabel = useMemo(() => {
+    if (activeHomeLocation?.unionVillageId) {
+      return getLocationLabel(activeHomeLocation, locations, lang);
+    }
+    return profile?.homeLocationLabel || '';
+  }, [activeHomeLocation, locations, lang, profile?.homeLocationLabel]);
+  const activeMarketUnionVillageId =
+    cartByShop[0]?.shop?.unionVillageId || selectedLocation.unionVillageId || '';
+  const activeIsCrossUnion = useMemo(
+    () => isCrossUnionDelivery(activeMarketUnionVillageId, activeHomeUnionVillageId),
+    [activeMarketUnionVillageId, activeHomeUnionVillageId]
+  );
+
   useEffect(() => {
     let active = true;
     const loadPricing = async () => {
       const next: Record<string, PricingBreakdown> = {};
       for (const group of cartByShop) {
-        next[group.shop.shopId] = await calculateOrderPricingServer(group.items, settings, 1);
+        const shopCross = isCrossUnionDelivery(
+          group.shop.unionVillageId || selectedLocation.unionVillageId,
+          activeHomeUnionVillageId
+        );
+        next[group.shop.shopId] = await calculateOrderPricingServer(
+          group.items,
+          settings,
+          1,
+          shopCross
+        );
       }
-      const combined = await calculateOrderPricingServer(cart, settings, cartByShop.length);
+      const combined = await calculateOrderPricingServer(
+        cart,
+        settings,
+        cartByShop.length,
+        activeIsCrossUnion
+      );
       if (active) {
         setPricingMap(next);
         setCombinedPricing(combined);
@@ -682,7 +721,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     return () => {
       active = false;
     };
-  }, [cart, cartByShop, settings]);
+  }, [cart, cartByShop, settings, activeIsCrossUnion, activeHomeUnionVillageId, selectedLocation.unionVillageId]);
 
   // Live orders listener scoped to current customer
   useEffect(() => {
@@ -1006,12 +1045,50 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const multiShopExtraTotal = multiShopCount > 1 ? multiShopCount * MULTI_SHOP_FEE_PER_SHOP : 0;
   const combinedSubtotal =
     combinedPricing?.subtotal ?? Object.values(pricingMap).reduce((sum, p) => sum + p.subtotal, 0);
+  const combinedCrossUnionSurcharge = combinedPricing?.crossUnionSurcharge ?? 0;
   const combinedBaseDelivery =
     combinedPricing?.baseDeliveryCharge ?? combinedPricing?.deliveryCharge ?? 0;
   const combinedTax = combinedPricing?.statutoryTax ?? 0;
   const totalFinalAmount =
     combinedPricing?.finalAmount ??
     Math.round((combinedSubtotal + combinedBaseDelivery + multiShopExtraTotal + combinedTax) * 100) / 100;
+
+  const handleSaveCheckoutHomeLocation = async () => {
+    if (!user) return;
+    const check = resolveLocationChain(draftCheckoutHome, locations);
+    if (!check.valid) {
+      notify(
+        lang === 'bn'
+          ? 'অনুগ্রহ করে সম্পূর্ণ বাড়ির লোকেশন (জেলা → উপজেলা → গ্রাম/ইউনিয়ন → পাড়া/মহল্লা) নির্বাচন করুন।'
+          : 'Please select a complete home location.',
+        'error'
+      );
+      return;
+    }
+    const labelEn = getLocationLabel(draftCheckoutHome, locations, 'en').slice(0, 200);
+    setSavingCheckoutHome(true);
+    try {
+      await updateDoc(doc(db, 'users', user.uid), {
+        homeLocation: draftCheckoutHome,
+        homeLocationLabel: labelEn,
+        updatedAt: serverTimestamp(),
+      });
+      setProfileState((prev) =>
+        prev ? { ...prev, homeLocation: draftCheckoutHome, homeLocationLabel: labelEn } : prev
+      );
+      setEditingCheckoutHome(false);
+      notify(
+        lang === 'bn'
+          ? 'বাড়ির ঠিকানা (ড্রপডাউন) আপডেট হয়েছে এবং ডেলিভারি চার্জ পুনরায় হিসাব করা হয়েছে।'
+          : 'Home location updated and delivery fee recalculated.',
+        'success'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+    } finally {
+      setSavingCheckoutHome(false);
+    }
+  };
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1059,10 +1136,20 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     const sharedOtp = generateDeliveryOtp();
     try {
       const totalShopCount = cartByShop.length;
-      const checkoutCombined = await calculateOrderPricingServer(cart, settings, totalShopCount);
+      const checkoutIsCrossUnion = isCrossUnionDelivery(
+        cartByShop[0]?.shop?.unionVillageId || selectedLocation.unionVillageId,
+        activeHomeUnionVillageId
+      );
+      const checkoutCombined = await calculateOrderPricingServer(
+        cart,
+        settings,
+        totalShopCount,
+        checkoutIsCrossUnion
+      );
       const baseDeliveryCharge = checkoutCombined.baseDeliveryCharge ?? (checkoutCombined.deliveryCharge - (totalShopCount > 1 ? totalShopCount * MULTI_SHOP_FEE_PER_SHOP : 0));
       const extraPerShop = totalShopCount > 1 ? MULTI_SHOP_FEE_PER_SHOP : 0;
       const baseRiderAllocation = checkoutCombined.riderAllocation - (totalShopCount > 1 ? totalShopCount * MULTI_SHOP_FEE_PER_SHOP : 0);
+      const checkoutCrossUnionSurcharge = checkoutCombined.crossUnionSurcharge ?? 0;
       const placedSummary: Array<{
         orderId: string;
         shopName: string;
@@ -1145,7 +1232,12 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           // Non-blocking network glitch: Firestore rules authoritatively enforce shop & location on commit
         }
 
-        const shopBreakdown = await calculateOrderPricingServer(group.items, settings, 1);
+        const shopBreakdown = await calculateOrderPricingServer(
+          group.items,
+          settings,
+          1,
+          checkoutIsCrossUnion
+        );
         // Single delivery charge & platform fee charged ONCE on Order #1 of this checkout.
         // When ordering from 2+ shops, add ৳3 per shop strictly to the rider allocation (0 extra platform fee).
         const orderDeliveryCharge =
@@ -1187,6 +1279,14 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           neighborhoodId: liveShop.neighborhoodId || selectedLocation.neighborhoodId,
           locationId: leafLocationId,
           locationLabel,
+          ...(activeHomeUnionVillageId ? { homeUnionVillageId: activeHomeUnionVillageId.slice(0, 64) } : {}),
+          ...(activeHomeLocation?.unionVillageId
+            ? { homeLocationLabel: getLocationLabel(activeHomeLocation, locations, 'en').slice(0, 200) }
+            : profile?.homeLocationLabel
+              ? { homeLocationLabel: profile.homeLocationLabel.slice(0, 200) }
+              : {}),
+          isCrossUnion: checkoutIsCrossUnion,
+          crossUnionSurcharge: i === 0 ? checkoutCrossUnionSurcharge : 0,
           riderId: '',
           riderName: '',
           riderPhone: '',
@@ -2743,9 +2843,33 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                     <span>{formatBDT(combinedSubtotal)}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span>{t.deliveryFee}</span>
+                    <span>
+                      {t.deliveryFee}
+                      {activeHomeUnionVillageId && (
+                        <span
+                          className={`ml-1.5 text-[10px] font-semibold ${
+                            activeIsCrossUnion ? 'text-amber-700' : 'text-emerald-700'
+                          }`}
+                        >
+                          ({activeIsCrossUnion
+                            ? lang === 'bn'
+                              ? 'ভিন্ন গ্রাম/ইউনিয়ন'
+                              : 'diff. union'
+                            : lang === 'bn'
+                              ? 'একই গ্রাম/ইউনিয়ন'
+                              : 'same union'})
+                        </span>
+                      )}
+                    </span>
                     <span>{formatBDT(combinedBaseDelivery)}</span>
                   </div>
+                  {combinedCrossUnionSurcharge > 0 && (
+                    <p className="text-[11px] font-sans text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+                      {lang === 'bn'
+                        ? 'বাজার ও বাড়ির গ্রাম/ইউনিয়ন ভিন্ন হওয়ায় ডেলিভারি চার্জ ৳৬০ প্রযোজ্য।'
+                        : 'Different village/union between market and home — delivery charge is ৳60.'}
+                    </p>
+                  )}
                   {multiShopExtraTotal > 0 && (
                     <div className="flex justify-between text-emerald-800">
                       <span>
@@ -2799,9 +2923,120 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
               </button>
             </div>
 
-            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700 flex items-center gap-2">
-              <MapPin className="w-4 h-4 text-emerald-700 shrink-0" />
-              <span>Delivery location: <strong>{locationLabel}</strong></span>
+            <div className="space-y-2.5">
+              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700 flex items-center gap-2">
+                <MapPin className="w-4 h-4 text-emerald-700 shrink-0" />
+                <span>
+                  {lang === 'bn' ? 'বাজার: ' : 'Market: '}
+                  <strong>{locationLabel}</strong>
+                </span>
+              </div>
+
+              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <Home className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <span>
+                        {lang === 'bn' ? 'বাড়ির ঠিকানা (ড্রপডাউন): ' : 'Home location: '}
+                        <strong>
+                          {activeHomeLocationLabel ||
+                            (lang === 'bn' ? 'এখনো সেট করা হয়নি' : 'Not set yet')}
+                        </strong>
+                      </span>
+                      {activeHomeUnionVillageId ? (
+                        <p
+                          className={`text-[11px] font-semibold mt-0.5 ${
+                            activeIsCrossUnion ? 'text-amber-800' : 'text-emerald-800'
+                          }`}
+                        >
+                          {activeIsCrossUnion
+                            ? lang === 'bn'
+                              ? `ভিন্ন গ্রাম/ইউনিয়ন → ডেলিভারি চার্জ ${formatBDT(combinedBaseDelivery)}`
+                              : `Different village/union → Delivery charge ${formatBDT(combinedBaseDelivery)}`
+                            : lang === 'bn'
+                              ? `একই গ্রাম/ইউনিয়ন → ডেলিভারি চার্জ ${formatBDT(combinedBaseDelivery)}`
+                              : `Same village/union → Delivery charge ${formatBDT(combinedBaseDelivery)}`}
+                        </p>
+                      ) : (
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          {lang === 'bn'
+                            ? 'সঠিক ডেলিভারি চার্জ (৳২৫/৳৬০) পেতে বাড়ির ঠিকানা নির্বাচন করুন।'
+                            : 'Select home location for exact delivery charge (৳25/৳60).'}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  {user && !editingCheckoutHome && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftCheckoutHome(
+                          activeHomeLocation || {
+                            districtId: '',
+                            upazilaId: '',
+                            unionVillageId: '',
+                            neighborhoodId: '',
+                          }
+                        );
+                        setEditingCheckoutHome(true);
+                      }}
+                      className="text-[11px] font-semibold text-emerald-800 border border-emerald-300 bg-white hover:bg-emerald-50 rounded px-2.5 py-1 cursor-pointer shrink-0"
+                    >
+                      {activeHomeUnionVillageId
+                        ? lang === 'bn'
+                          ? 'পরিবর্তন'
+                          : 'Change'
+                        : lang === 'bn'
+                          ? 'সেট করুন'
+                          : 'Set'}
+                    </button>
+                  )}
+                </div>
+
+                {editingCheckoutHome && (
+                  <div className="pt-2 border-t border-slate-200 space-y-2">
+                    <SearchableLocationSelect
+                      lang={lang}
+                      locations={locations}
+                      value={draftCheckoutHome}
+                      onChange={setDraftCheckoutHome}
+                      activeOnly
+                      compact
+                    />
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={savingCheckoutHome}
+                        onClick={() => void handleSaveCheckoutHomeLocation()}
+                        className="px-3 py-1.5 bg-emerald-700 text-white text-[11px] font-semibold rounded-lg hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                      >
+                        {savingCheckoutHome
+                          ? lang === 'bn'
+                            ? 'সংরক্ষণ হচ্ছে...'
+                            : 'Saving...'
+                          : lang === 'bn'
+                            ? 'সংরক্ষণ করুন'
+                            : 'Save'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDraftCheckoutHome(selectedLocation)}
+                        className="px-2.5 py-1.5 border border-emerald-300 bg-emerald-50 text-emerald-800 text-[11px] font-medium rounded-lg hover:bg-emerald-100 cursor-pointer"
+                      >
+                        {lang === 'bn' ? 'বাজারের ঠিকানা কপি' : 'Copy market'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingCheckoutHome(false)}
+                        className="px-2.5 py-1.5 border border-slate-300 text-slate-600 text-[11px] font-medium rounded-lg hover:bg-white cursor-pointer"
+                      >
+                        {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
