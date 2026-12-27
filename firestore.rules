@@ -210,6 +210,7 @@ service cloud.firestore {
 
     function isValidProduct(data) {
       return data.productId is string && data.productId.size() <= 128 &&
+        (!('masterProductId' in data) || (data.masterProductId is string && data.masterProductId.size() <= 128)) &&
         data.shopId is string && data.shopId.size() <= 128 &&
         data.locationId is string && data.locationId.size() <= 64 &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&

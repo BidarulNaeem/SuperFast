@@ -188,6 +188,7 @@ export interface ProductVariant {
 
 export interface Product {
   productId: string;
+  masterProductId?: string;
   shopId: string;
   locationId: string; // Matches shop.locationId
   name: string;

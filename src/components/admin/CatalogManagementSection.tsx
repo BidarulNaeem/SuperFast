@@ -562,6 +562,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       }
 
       const now = Date.now();
+      const masterProductId = `master-${now}-${Math.random().toString(36).slice(2, 7)}`;
       const CHUNK_SIZE = 400;
       for (let start = 0; start < targetShops.length; start += CHUNK_SIZE) {
         const chunk = targetShops.slice(start, start + CHUNK_SIZE);
@@ -574,6 +575,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
             doc(db, 'products', productId),
             {
               productId,
+              masterProductId,
               shopId: shop.shopId,
               locationId: shop.locationId,
               ...commonFields,
@@ -712,10 +714,19 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
     setCopyingProduct(true);
     try {
       const now = Date.now();
+      const masterProductId = src.masterProductId?.trim() || `master-${src.productId}`;
+      const needPatchSource = !src.masterProductId?.trim();
       const CHUNK_SIZE = 400;
       for (let start = 0; start < targetShops.length; start += CHUNK_SIZE) {
         const chunk = targetShops.slice(start, start + CHUNK_SIZE);
         const batch = writeBatch(db);
+        if (start === 0 && needPatchSource) {
+          batch.set(
+            doc(db, 'products', src.productId),
+            { masterProductId, updatedAt: serverTimestamp() },
+            { merge: true }
+          );
+        }
         chunk.forEach((shop, offset) => {
           const idx = start + offset;
           const safeShopSuffix =
@@ -725,6 +736,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
             doc(db, 'products', productId),
             {
               productId,
+              masterProductId,
               shopId: shop.shopId,
               locationId: shop.locationId,
               ...commonFields,

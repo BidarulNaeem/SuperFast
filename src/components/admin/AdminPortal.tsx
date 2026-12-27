@@ -25,11 +25,13 @@ import {
 } from 'recharts';
 import {
   BarChart3,
+  ExternalLink,
   Eye,
   FileText,
   Flag,
   Image as ImageIcon,
   KeyRound,
+  Layers,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -1476,6 +1478,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             রিফ্রেশ
           </button>
         </div>
+        <a
+          href="/catalog"
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+            e.preventDefault();
+            window.history.pushState({}, '', '/catalog');
+            window.dispatchEvent(new PopStateEvent('popstate'));
+          }}
+          className="mb-3 flex items-center justify-between gap-2 px-3 py-2 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors cursor-pointer"
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <Layers className="w-3.5 h-3.5 shrink-0 text-blue-700" />
+            <span className="truncate">মাস্টার পণ্য পোর্টাল</span>
+          </span>
+          <ExternalLink className="w-3.5 h-3.5 shrink-0 text-blue-600" />
+        </a>
         <nav className="flex lg:flex-col gap-1 overflow-x-auto no-scrollbar">
           {navItems.map((item) => (
             <button

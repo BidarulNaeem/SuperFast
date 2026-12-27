@@ -94,6 +94,11 @@ const StandaloneMemoPage = lazy(() =>
     default: m.StandaloneMemoPage,
   }))
 );
+const MasterProductPortal = lazy(() =>
+  import('./components/admin/MasterProductPortal').then((m) => ({
+    default: m.MasterProductPortal,
+  }))
+);
 
 const STORAGE_LOCATION_KEY = 'superfast_selected_location_chain';
 const STORAGE_CATALOG_META_KEY = 'superfast_catalog_meta_v1';
@@ -1836,10 +1841,25 @@ function SuperFastShell() {
   );
 }
 
+function isCatalogPortalPath(pathname: string): boolean {
+  const clean = pathname.replace(/\/+$/, '').toLowerCase();
+  return clean === '/catalog' || clean.startsWith('/catalog/') || clean === '/master-products';
+}
+
 export default function App() {
-  const isStandaloneMemo =
-    typeof window !== 'undefined' &&
-    window.location.pathname.replace(/\/+$/, '').toLowerCase() === '/memo';
+  const [pathname, setPathname] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePop = () => setPathname(window.location.pathname);
+    window.addEventListener('popstate', handlePop);
+    return () => window.removeEventListener('popstate', handlePop);
+  }, []);
+
+  const isStandaloneMemo = pathname.replace(/\/+$/, '').toLowerCase() === '/memo';
+  const isCatalogPortal = isCatalogPortalPath(pathname);
 
   if (isStandaloneMemo) {
     return (
@@ -1853,6 +1873,35 @@ export default function App() {
         >
           <StandaloneMemoPage />
         </Suspense>
+      </ErrorBoundary>
+    );
+  }
+
+  if (isCatalogPortal) {
+    return (
+      <ErrorBoundary>
+        <AuthProvider>
+          <ToastProvider>
+            <PortalAuthScope portal="admin">
+              <Suspense
+                fallback={
+                  <div className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-600 text-sm">
+                    মাস্টার পণ্য পোর্টাল লোড হচ্ছে...
+                  </div>
+                }
+              >
+                <MasterProductPortal
+                  onBackToAdmin={() => {
+                    if (typeof window !== 'undefined') {
+                      window.history.pushState({}, '', '/admin');
+                      setPathname('/admin');
+                    }
+                  }}
+                />
+              </Suspense>
+            </PortalAuthScope>
+          </ToastProvider>
+        </AuthProvider>
       </ErrorBoundary>
     );
   }
