@@ -29,6 +29,7 @@ import {
   MapPin,
   MessageSquare,
   Minus,
+  Package,
   Phone,
   Plus,
   Search,
@@ -686,6 +687,44 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     () => products.filter((p) => locationShopIds.has(p.shopId) && p.isActive),
     [products, locationShopIds]
   );
+
+  const homeSearchQuery = shopSearchTerm.trim().toLowerCase();
+
+  const homeSearchedProducts = useMemo(() => {
+    if (!homeSearchQuery) return [];
+    const shopMap = new Map(locationShops.map((s) => [s.shopId, s]));
+    return locationProducts
+      .filter((p) => {
+        const shop = shopMap.get(p.shopId);
+        if (shopCategoryFilter !== 'All' && shop?.category !== shopCategoryFilter) {
+          return false;
+        }
+        return (
+          p.name.toLowerCase().includes(homeSearchQuery) ||
+          (p.nameBn || '').toLowerCase().includes(homeSearchQuery) ||
+          (p.category || '').toLowerCase().includes(homeSearchQuery) ||
+          (p.description || '').toLowerCase().includes(homeSearchQuery) ||
+          (shop?.name || '').toLowerCase().includes(homeSearchQuery) ||
+          (shop?.nameBn || '').toLowerCase().includes(homeSearchQuery)
+        );
+      })
+      .sort((a, b) => {
+        if (activeHomeUnionVillageId) {
+          const shopA = shopMap.get(a.shopId);
+          const shopB = shopMap.get(b.shopId);
+          const aSame = shopA?.unionVillageId === activeHomeUnionVillageId ? 1 : 0;
+          const bSame = shopB?.unionVillageId === activeHomeUnionVillageId ? 1 : 0;
+          if (aSame !== bSame) return bSame - aSame;
+        }
+        return Number(b.isPopular) - Number(a.isPopular);
+      });
+  }, [
+    homeSearchQuery,
+    locationProducts,
+    locationShops,
+    shopCategoryFilter,
+    activeHomeUnionVillageId,
+  ]);
 
   const productCategoryList = useMemo(() => {
     const source = selectedShop
@@ -2139,20 +2178,38 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                       {lang === 'bn' ? 'আপনার এলাকার দোকানসমূহ' : t.nearbyShops}
                     </h2>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      {lang === 'bn'
-                        ? `মোট ${filteredLocationShops.length} টি সক্রিয় দোকান · পণ্যের তালিকা দেখতে যেকোনো দোকানে ক্লিক করুন`
-                        : `${filteredLocationShops.length} active shops · click a shop to view its products`}
+                      {homeSearchQuery
+                        ? lang === 'bn'
+                          ? `খোঁজার ফলাফল: ${filteredLocationShops.length} টি দোকান ও ${homeSearchedProducts.length} টি পণ্য`
+                          : `Results: ${filteredLocationShops.length} shops & ${homeSearchedProducts.length} products`
+                        : lang === 'bn'
+                          ? `মোট ${filteredLocationShops.length} টি সক্রিয় দোকান · পণ্যের তালিকা দেখতে যেকোনো দোকানে ক্লিক করুন`
+                          : `${filteredLocationShops.length} active shops · click a shop to view its products`}
                     </p>
                   </div>
-                  <div className="relative sm:w-64">
+                  <div className="relative sm:w-72">
                     <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
                       value={shopSearchTerm}
                       onChange={(e) => setShopSearchTerm(e.target.value)}
-                      placeholder={lang === 'bn' ? 'দোকান বা মালিক খুঁজুন...' : 'Search shop or owner...'}
-                      className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700"
+                      placeholder={
+                        lang === 'bn'
+                          ? 'দোকান বা পণ্য খুঁজুন...'
+                          : 'Search shops or products...'
+                      }
+                      className="w-full pl-9 pr-8 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700"
                     />
+                    {shopSearchTerm && (
+                      <button
+                        type="button"
+                        onClick={() => setShopSearchTerm('')}
+                        aria-label={lang === 'bn' ? 'সার্চ মুছুন' : 'Clear search'}
+                        className="p-1 text-slate-400 hover:text-slate-700 rounded-md absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -2209,13 +2266,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                 </div>
               )}
 
-              {filteredLocationShops.length === 0 ? (
-                <div className="border border-dashed border-slate-200 rounded-xl p-12 text-center text-sm text-slate-500">
-                  {lang === 'bn'
-                    ? 'এই ক্যাটাগরি বা উপজেলায় কোনো সক্রিয় দোকান পাওয়া যায়নি।'
-                    : 'No active shops match your current filter in this upazila.'}
-                </div>
-              ) : (() => {
+              {(() => {
                 const renderShopCard = (shop: Shop) => {
                   const stats = reviewStatsByShop[shop.shopId];
                   const displayRating = stats && stats.count > 0 ? stats.avg.toFixed(1) : '0.0';
@@ -2319,6 +2370,79 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                     </div>
                   );
                 };
+
+                if (homeSearchQuery) {
+                  if (filteredLocationShops.length === 0 && homeSearchedProducts.length === 0) {
+                    return (
+                      <div className="border border-dashed border-slate-200 rounded-xl p-12 text-center text-sm text-slate-500">
+                        {lang === 'bn'
+                          ? `"${shopSearchTerm.trim()}" নামে এই উপজেলায় কোনো দোকান বা পণ্য পাওয়া যায়নি।`
+                          : `No shops or products match "${shopSearchTerm.trim()}" in this upazila.`}
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="space-y-8">
+                      {filteredLocationShops.length > 0 && (
+                        <div className="space-y-4">
+                          <div className="flex items-baseline justify-between gap-3 pb-2 border-b border-slate-200">
+                            <h3 className="font-display text-base sm:text-lg font-bold text-slate-900 flex items-center gap-2">
+                              <Store className="w-4 h-4 text-emerald-700" />
+                              {lang === 'bn' ? 'মিলে যাওয়া দোকানসমূহ' : 'Matching Shops'}
+                            </h3>
+                            <span className="text-xs text-slate-500 tabular-nums">
+                              {lang === 'bn'
+                                ? `${filteredLocationShops.length} টি দোকান`
+                                : `${filteredLocationShops.length} shop${filteredLocationShops.length === 1 ? '' : 's'}`}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-5">
+                            {filteredLocationShops.map(renderShopCard)}
+                          </div>
+                        </div>
+                      )}
+
+                      {homeSearchedProducts.length > 0 && (
+                        <div className="space-y-4">
+                          <div className="flex items-baseline justify-between gap-3 pb-2 border-b border-slate-200">
+                            <h3 className="font-display text-base sm:text-lg font-bold text-slate-900 flex items-center gap-2">
+                              <Package className="w-4 h-4 text-emerald-700" />
+                              {lang === 'bn' ? 'মিলে যাওয়া পণ্যসমূহ' : 'Matching Products'}
+                            </h3>
+                            <span className="text-xs text-slate-500 tabular-nums">
+                              {lang === 'bn'
+                                ? `${homeSearchedProducts.length} টি পণ্য`
+                                : `${homeSearchedProducts.length} item${homeSearchedProducts.length === 1 ? '' : 's'}`}
+                            </span>
+                          </div>
+                          <ShopProductGrid
+                            products={homeSearchedProducts}
+                            shops={locationShops}
+                            cart={cart}
+                            lang={lang}
+                            insideShop={false}
+                            groupByCategory={false}
+                            viewMode="grid"
+                            onAddToCart={(prod) => addToCart(prod, 1)}
+                            onUpdateCartQty={updateCartQty}
+                            onOpenCustomAmount={(prod) => setCustomAmountProduct(prod)}
+                            onOpenProductDetail={(prod) => openProductDetail(prod)}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+
+                if (filteredLocationShops.length === 0) {
+                  return (
+                    <div className="border border-dashed border-slate-200 rounded-xl p-12 text-center text-sm text-slate-500">
+                      {lang === 'bn'
+                        ? 'এই ক্যাটাগরি বা উপজেলায় কোনো সক্রিয় দোকান পাওয়া যায়নি।'
+                        : 'No active shops match your current filter in this upazila.'}
+                    </div>
+                  );
+                }
 
                 const renderGroupedSections = (
                   groups: Array<{ category: string; items: Shop[] }>
