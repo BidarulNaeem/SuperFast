@@ -20,7 +20,11 @@ import {
   UserProfile,
 } from '../../types';
 import { customerDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
-import { getLocationLabel, resolveLocationChain } from '../../lib/locations';
+import {
+  getLocationLabel,
+  resolveLocationChain,
+  resolveUnionLocationChain,
+} from '../../lib/locations';
 import { isCrossUnionDelivery } from '../../lib/pricing';
 import {
   customerPinToAuthPassword,
@@ -105,7 +109,19 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
 
-  const effectiveHomeLocation = homeSameAsMarket ? locationChain : homeLocationChain;
+  const effectiveHomeLocation: SelectedLocationChain = homeSameAsMarket
+    ? {
+        districtId: locationChain.districtId,
+        upazilaId: locationChain.upazilaId,
+        unionVillageId: locationChain.unionVillageId,
+        neighborhoodId: '',
+      }
+    : {
+        districtId: homeLocationChain.districtId,
+        upazilaId: homeLocationChain.upazilaId,
+        unionVillageId: homeLocationChain.unionVillageId,
+        neighborhoodId: '',
+      };
   const bothUnionsChosen = Boolean(
     locationChain.unionVillageId && effectiveHomeLocation.unionVillageId
   );
@@ -198,19 +214,24 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
       setFormError('সঠিক বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX বা +88017XXXXXXXX)।');
       return;
     }
-    if (cleanAddr.length < 6) {
-      setFormError('আপনার সম্পূর্ণ ঠিকানা লিখুন (বাড়ি, রাস্তা, ফ্ল্যাট, কাছের ল্যান্ডমার্ক)।');
-      return;
-    }
     const locCheck = resolveLocationChain(locationChain, locations);
     if (!locCheck.valid) {
-      setFormError('অনুগ্রহ করে সম্পূর্ণ বাজার নির্বাচন করুন।');
+      setFormError('অনুগ্রহ করে বাজার নির্বাচনের সবগুলো ধাপ (জেলা → উপজেলা → গ্রাম/ইউনিয়ন → দোকানের ঠিকানা) পূরণ করুন।');
       return;
     }
-    const homeChainToSave = homeSameAsMarket ? locationChain : homeLocationChain;
-    const homeCheck = resolveLocationChain(homeChainToSave, locations);
+    const homeChainToSave: SelectedLocationChain = {
+      districtId: effectiveHomeLocation.districtId,
+      upazilaId: effectiveHomeLocation.upazilaId,
+      unionVillageId: effectiveHomeLocation.unionVillageId,
+      neighborhoodId: '',
+    };
+    const homeCheck = resolveUnionLocationChain(homeChainToSave, locations);
     if (!homeCheck.valid) {
-      setFormError('অনুগ্রহ করে ড্রপডাউন থেকে আপনার বাড়ির ঠিকানা (জেলা → উপজেলা → গ্রাম/ইউনিয়ন → পাড়া/মহল্লা) নির্বাচন করুন।');
+      setFormError('অনুগ্রহ করে বাড়ির ঠিকানার ১, ২ ও ৩ নম্বর ধাপ (জেলা → উপজেলা → গ্রাম/ইউনিয়ন) নির্বাচন করুন।');
+      return;
+    }
+    if (cleanAddr.length < 6) {
+      setFormError('অনুগ্রহ করে ৪ নম্বর ঘরে আপনার সম্পূর্ণ ঠিকানা লিখুন (বাড়ি, রাস্তা, তলা, কাছের ল্যান্ডমার্ক)।');
       return;
     }
 
@@ -495,20 +516,6 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                সম্পূর্ণ ঠিকানা (Complete Residential Address) *
-              </label>
-              <input
-                type="text"
-                required
-                value={address}
-                onChange={(e) => setAddress(e.target.value)}
-                placeholder="বাড়ি নং, রোড নং, তলা, কাছের ল্যান্ডমার্ক"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-
           </section>
 
           {/* 2. বাজার নির্বাচন করুন */}
@@ -530,25 +537,34 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
               onChange={(next) => {
                 setLocationChain(next);
                 if (homeSameAsMarket) {
-                  setHomeLocationChain(next);
+                  setHomeLocationChain({
+                    districtId: next.districtId,
+                    upazilaId: next.upazilaId,
+                    unionVillageId: next.unionVillageId,
+                    neighborhoodId: '',
+                  });
                 }
                 if (formError) setFormError('');
               }}
               activeOnly
               loading={locationsLoading}
+              neighborhoodLabel={lang === 'bn' ? '৪. দোকানের ঠিকানা' : '4. Shop Address'}
+              neighborhoodPlaceholder={
+                lang === 'bn' ? 'দোকানের ঠিকানা নির্বাচন করুন' : 'Select shop address'
+              }
             />
           </section>
 
-          {/* 3. বাড়ির ঠিকানা নির্বাচন করুন (ড্রপডাউন) */}
+          {/* 3. বাড়ির ঠিকানা নির্বাচন করুন */}
           <section className="space-y-3">
             <div className="border-b border-slate-100 pb-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                   <Home className="w-4 h-4 text-emerald-700" />
-                  বাড়ির ঠিকানা নির্বাচন করুন (ড্রপডাউন) *
+                  বাড়ির ঠিকানা নির্বাচন করুন *
                 </h2>
                 <p className="text-xs text-slate-600 mt-1">
-                  বাজার ও বাড়ির গ্রাম/ইউনিয়ন একই হলে ডেলিভারি চার্জ ৳২৫, ভিন্ন হলে ৳৬০। পরে প্রোফাইল থেকে এটি পরিবর্তন করা যাবে।
+                  বাজার ও বাড়ির গ্রাম/ইউনিয়ন একই হলে ডেলিভারি চার্জ ৳২৫, ভিন্ন হলে ৳৬০। টিক দিলে ১–৩ নম্বর ধাপ মিলবে, ৪ নম্বর সম্পূর্ণ ঠিকানা নিজে লিখতে হবে।
                 </p>
               </div>
               <label className="inline-flex items-center gap-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-1.5 cursor-pointer shrink-0">
@@ -559,7 +575,12 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
                     const checked = e.target.checked;
                     setHomeSameAsMarket(checked);
                     if (checked) {
-                      setHomeLocationChain(locationChain);
+                      setHomeLocationChain({
+                        districtId: locationChain.districtId,
+                        upazilaId: locationChain.upazilaId,
+                        unionVillageId: locationChain.unionVillageId,
+                        neighborhoodId: '',
+                      });
                     }
                     if (formError) setFormError('');
                   }}
@@ -569,19 +590,46 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
               </label>
             </div>
 
-            {!homeSameAsMarket && (
-              <SearchableLocationSelect
-                lang={lang}
-                locations={locations}
-                value={homeLocationChain}
-                onChange={(next) => {
-                  setHomeLocationChain(next);
-                  if (formError) setFormError('');
-                }}
-                activeOnly
-                loading={locationsLoading}
-              />
-            )}
+            <SearchableLocationSelect
+              lang={lang}
+              locations={locations}
+              value={effectiveHomeLocation}
+              disabled={homeSameAsMarket}
+              onChange={(next) => {
+                setHomeLocationChain({
+                  districtId: next.districtId,
+                  upazilaId: next.upazilaId,
+                  unionVillageId: next.unionVillageId,
+                  neighborhoodId: '',
+                });
+                if (formError) setFormError('');
+              }}
+              activeOnly
+              loading={locationsLoading}
+              hideNeighborhood
+              customFourthField={
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    {lang === 'bn' ? '৪. সম্পূর্ণ ঠিকানা *' : '4. Complete Address *'}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={address}
+                    onChange={(e) => {
+                      setAddress(e.target.value);
+                      if (formError) setFormError('');
+                    }}
+                    placeholder={
+                      lang === 'bn'
+                        ? 'বাড়ি নং, রোড নং, তলা, কাছের ল্যান্ডমার্ক'
+                        : 'House #, road #, floor, landmark'
+                    }
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 hover:border-emerald-700/60 focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700"
+                  />
+                </div>
+              }
+            />
 
             {bothUnionsChosen && (
               <div

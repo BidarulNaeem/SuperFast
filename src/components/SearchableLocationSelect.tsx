@@ -150,6 +150,11 @@ interface SearchableLocationSelectProps {
   loading?: boolean;
   compact?: boolean;
   showReset?: boolean;
+  disabled?: boolean;
+  neighborhoodLabel?: string;
+  neighborhoodPlaceholder?: string;
+  hideNeighborhood?: boolean;
+  customFourthField?: React.ReactNode;
 }
 
 export const SearchableLocationSelect: React.FC<SearchableLocationSelectProps> = ({
@@ -161,6 +166,11 @@ export const SearchableLocationSelect: React.FC<SearchableLocationSelectProps> =
   loading = false,
   compact = false,
   showReset = true,
+  disabled = false,
+  neighborhoodLabel,
+  neighborhoodPlaceholder,
+  hideNeighborhood = false,
+  customFourthField,
 }) => {
   const t = COPY[lang];
 
@@ -187,18 +197,28 @@ export const SearchableLocationSelect: React.FC<SearchableLocationSelectProps> =
   }, [pool, value.unionVillageId]);
 
   const hasSelection = Boolean(
-    value.districtId || value.upazilaId || value.unionVillageId || value.neighborhoodId
+    value.districtId ||
+      value.upazilaId ||
+      value.unionVillageId ||
+      (!hideNeighborhood && value.neighborhoodId)
   );
+  const showFourthSlot = Boolean(customFourthField) || !hideNeighborhood;
+  const gridColsClass = compact
+    ? 'sm:grid-cols-2 gap-2.5'
+    : showFourthSlot
+      ? 'sm:grid-cols-2 lg:grid-cols-4 gap-3'
+      : 'sm:grid-cols-3 gap-3';
 
   return (
     <div className={compact ? 'space-y-2.5' : 'space-y-3'}>
-      <div className={`grid grid-cols-1 ${compact ? 'sm:grid-cols-2 gap-2.5' : 'sm:grid-cols-2 lg:grid-cols-4 gap-3'}`}>
+      <div className={`grid grid-cols-1 ${gridColsClass}`}>
         <SearchableDropdown
           lang={lang}
           label={lang === 'bn' ? '১. জেলা (District)' : '1. District'}
           placeholder={t.selectDistrict}
           items={districts}
           value={value.districtId}
+          disabled={disabled}
           loading={loading}
           emptyText={
             activeOnly
@@ -218,7 +238,7 @@ export const SearchableLocationSelect: React.FC<SearchableLocationSelectProps> =
           placeholder={t.selectUpazila}
           items={upazilas}
           value={value.upazilaId}
-          disabled={!value.districtId}
+          disabled={disabled || !value.districtId}
           loading={loading}
           emptyText={
             lang === 'bn'
@@ -241,7 +261,7 @@ export const SearchableLocationSelect: React.FC<SearchableLocationSelectProps> =
           placeholder={t.selectUnionVillage}
           items={unionVillages}
           value={value.unionVillageId}
-          disabled={!value.upazilaId}
+          disabled={disabled || !value.upazilaId}
           loading={loading}
           emptyText={
             lang === 'bn'
@@ -258,31 +278,38 @@ export const SearchableLocationSelect: React.FC<SearchableLocationSelectProps> =
           }
         />
 
-        <SearchableDropdown
-          lang={lang}
-          label={lang === 'bn' ? '৪. পাড়া / মহল্লা' : '4. Neighborhood / Mohalla'}
-          placeholder={t.selectNeighborhood}
-          items={neighborhoods}
-          value={value.neighborhoodId}
-          disabled={!value.unionVillageId}
-          loading={loading}
-          emptyText={
-            lang === 'bn'
-              ? 'কোনো সক্রিয় পাড়া/মহল্লা নেই।'
-              : 'No active neighborhoods/mohallas here.'
-          }
-          onChange={(neighborhoodId) =>
-            onChange({
-              districtId: value.districtId,
-              upazilaId: value.upazilaId,
-              unionVillageId: value.unionVillageId,
-              neighborhoodId,
-            })
-          }
-        />
+        {customFourthField ? (
+          customFourthField
+        ) : !hideNeighborhood ? (
+          <SearchableDropdown
+            lang={lang}
+            label={
+              neighborhoodLabel ||
+              (lang === 'bn' ? '৪. পাড়া / মহল্লা' : '4. Neighborhood / Mohalla')
+            }
+            placeholder={neighborhoodPlaceholder || t.selectNeighborhood}
+            items={neighborhoods}
+            value={value.neighborhoodId}
+            disabled={disabled || !value.unionVillageId}
+            loading={loading}
+            emptyText={
+              lang === 'bn'
+                ? 'কোনো সক্রিয় ঠিকানা নেই।'
+                : 'No active locations here.'
+            }
+            onChange={(neighborhoodId) =>
+              onChange({
+                districtId: value.districtId,
+                upazilaId: value.upazilaId,
+                unionVillageId: value.unionVillageId,
+                neighborhoodId,
+              })
+            }
+          />
+        ) : null}
       </div>
 
-      {showReset && hasSelection && (
+      {showReset && !disabled && hasSelection && (
         <div className="flex justify-end">
           <button
             type="button"

@@ -37,7 +37,7 @@ import {
   phoneOnlyAuthSecret,
   phoneToAuthEmail,
 } from '../../lib/photos';
-import { getLocationLabel, resolveLocationChain } from '../../lib/locations';
+import { getLocationLabel, resolveUnionLocationChain } from '../../lib/locations';
 import { isCrossUnionDelivery } from '../../lib/pricing';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../Toast';
@@ -188,20 +188,26 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
 
   const handleSaveHomeLocation = async () => {
     resetFeedback();
-    const check = resolveLocationChain(draftHomeLocation, locations);
+    const homeToSave: SelectedLocationChain = {
+      districtId: draftHomeLocation.districtId,
+      upazilaId: draftHomeLocation.upazilaId,
+      unionVillageId: draftHomeLocation.unionVillageId,
+      neighborhoodId: '',
+    };
+    const check = resolveUnionLocationChain(homeToSave, locations);
     if (!check.valid) {
       setStatusError(
         lang === 'bn'
-          ? 'অনুগ্রহ করে সম্পূর্ণ বাড়ির লোকেশন (জেলা → উপজেলা → গ্রাম/ইউনিয়ন → পাড়া/মহল্লা) নির্বাচন করুন।'
-          : 'Please select a complete home location (District → Upazila → Village/Union → Neighborhood/Mohalla).'
+          ? 'অনুগ্রহ করে বাড়ির ঠিকানার ১, ২ ও ৩ নম্বর ধাপ (জেলা → উপজেলা → গ্রাম/ইউনিয়ন) নির্বাচন করুন।'
+          : 'Please select District, Upazila, and Village/Union for your home location.'
       );
       return;
     }
-    const labelEn = getLocationLabel(draftHomeLocation, locations, 'en').slice(0, 200);
+    const labelEn = getLocationLabel(homeToSave, locations, 'en').slice(0, 200);
     setSaving(true);
     try {
       await updateDoc(doc(db, 'users', user.uid), {
-        homeLocation: draftHomeLocation,
+        homeLocation: homeToSave,
         homeLocationLabel: labelEn,
         updatedAt: serverTimestamp(),
       });
@@ -209,7 +215,7 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
         prev
           ? {
               ...prev,
-              homeLocation: draftHomeLocation,
+              homeLocation: homeToSave,
               homeLocationLabel: labelEn,
             }
           : prev
@@ -217,10 +223,10 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
       setEditing(null);
       setStatusSuccess(
         lang === 'bn'
-          ? 'বাড়ির ঠিকানা (ড্রপডাউন) আপডেট হয়েছে।'
+          ? 'বাড়ির ঠিকানা আপডেট হয়েছে।'
           : 'Home location updated and saved.'
       );
-      notify(lang === 'bn' ? 'বাড়ির লোকেশন আপডেট হয়েছে।' : 'Home location updated.', 'success');
+      notify(lang === 'bn' ? 'বাড়ির ঠিকানা আপডেট হয়েছে।' : 'Home location updated.', 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
     } finally {
@@ -648,13 +654,13 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
         </div>
         )}
 
-        {/* Home Location Dropdown (determines ৳25 vs ৳60 delivery charge) */}
+        {/* Home Location (determines ৳25 vs ৳60 delivery charge) */}
         <div className="p-4 space-y-2.5">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <p className="text-xs font-semibold text-slate-500 flex items-center gap-1">
                 <Home className="w-3.5 h-3.5 text-emerald-700" />
-                {lang === 'bn' ? 'বাড়ির ঠিকানা (ড্রপডাউন)' : 'Home Location (Dropdown)'}
+                {lang === 'bn' ? 'বাড়ির ঠিকানা' : 'Home Location'}
               </p>
               {editing !== 'homeLocation' && (
                 <>
@@ -710,6 +716,7 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
                 onChange={setDraftHomeLocation}
                 activeOnly
                 compact
+                hideNeighborhood
               />
               {draftHomeLocation.unionVillageId && selectedLocation.unionVillageId && (
                 <p
@@ -745,10 +752,17 @@ export const CustomerProfileEditor: React.FC<CustomerProfileEditorProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setDraftHomeLocation(selectedLocation)}
+                  onClick={() =>
+                    setDraftHomeLocation({
+                      districtId: selectedLocation.districtId,
+                      upazilaId: selectedLocation.upazilaId,
+                      unionVillageId: selectedLocation.unionVillageId,
+                      neighborhoodId: '',
+                    })
+                  }
                   className="px-3 py-2 border border-emerald-300 bg-emerald-50 text-emerald-800 text-xs font-medium rounded-lg hover:bg-emerald-100 cursor-pointer"
                 >
-                  {lang === 'bn' ? 'বাজারের ঠিকানা কপি করুন' : 'Copy market location'}
+                  {lang === 'bn' ? 'বাজারের ১–৩ ধাপ কপি করুন' : 'Copy market (steps 1–3)'}
                 </button>
                 <button
                   type="button"

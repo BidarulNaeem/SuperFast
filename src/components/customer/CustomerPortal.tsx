@@ -74,7 +74,11 @@ import {
   ReturnPricingBreakdown,
 } from '../../lib/pricing';
 import { generateDeliveryOtp } from '../../lib/geo';
-import { getLocationLabel, resolveLocationChain } from '../../lib/locations';
+import {
+  getLocationLabel,
+  resolveLocationChain,
+  resolveUnionLocationChain,
+} from '../../lib/locations';
 import {
   buildCombinedMemoOrder,
   getGroupOverallStatus,
@@ -1055,31 +1059,37 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
   const handleSaveCheckoutHomeLocation = async () => {
     if (!user) return;
-    const check = resolveLocationChain(draftCheckoutHome, locations);
+    const homeToSave: SelectedLocationChain = {
+      districtId: draftCheckoutHome.districtId,
+      upazilaId: draftCheckoutHome.upazilaId,
+      unionVillageId: draftCheckoutHome.unionVillageId,
+      neighborhoodId: '',
+    };
+    const check = resolveUnionLocationChain(homeToSave, locations);
     if (!check.valid) {
       notify(
         lang === 'bn'
-          ? 'অনুগ্রহ করে সম্পূর্ণ বাড়ির লোকেশন (জেলা → উপজেলা → গ্রাম/ইউনিয়ন → পাড়া/মহল্লা) নির্বাচন করুন।'
-          : 'Please select a complete home location.',
+          ? 'অনুগ্রহ করে বাড়ির ঠিকানার ১, ২ ও ৩ নম্বর ধাপ (জেলা → উপজেলা → গ্রাম/ইউনিয়ন) নির্বাচন করুন।'
+          : 'Please select District, Upazila, and Village/Union for your home location.',
         'error'
       );
       return;
     }
-    const labelEn = getLocationLabel(draftCheckoutHome, locations, 'en').slice(0, 200);
+    const labelEn = getLocationLabel(homeToSave, locations, 'en').slice(0, 200);
     setSavingCheckoutHome(true);
     try {
       await updateDoc(doc(db, 'users', user.uid), {
-        homeLocation: draftCheckoutHome,
+        homeLocation: homeToSave,
         homeLocationLabel: labelEn,
         updatedAt: serverTimestamp(),
       });
       setProfileState((prev) =>
-        prev ? { ...prev, homeLocation: draftCheckoutHome, homeLocationLabel: labelEn } : prev
+        prev ? { ...prev, homeLocation: homeToSave, homeLocationLabel: labelEn } : prev
       );
       setEditingCheckoutHome(false);
       notify(
         lang === 'bn'
-          ? 'বাড়ির ঠিকানা (ড্রপডাউন) আপডেট হয়েছে এবং ডেলিভারি চার্জ পুনরায় হিসাব করা হয়েছে।'
+          ? 'বাড়ির ঠিকানা আপডেট হয়েছে এবং ডেলিভারি চার্জ পুনরায় হিসাব করা হয়েছে।'
           : 'Home location updated and delivery fee recalculated.',
         'success'
       );
@@ -2938,7 +2948,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                     <Home className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
                     <div className="min-w-0">
                       <span>
-                        {lang === 'bn' ? 'বাড়ির ঠিকানা (ড্রপডাউন): ' : 'Home location: '}
+                        {lang === 'bn' ? 'বাড়ির ঠিকানা: ' : 'Home location: '}
                         <strong>
                           {activeHomeLocationLabel ||
                             (lang === 'bn' ? 'এখনো সেট করা হয়নি' : 'Not set yet')}
@@ -3003,6 +3013,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                       onChange={setDraftCheckoutHome}
                       activeOnly
                       compact
+                      hideNeighborhood
                     />
                     <div className="flex flex-wrap gap-2">
                       <button
@@ -3021,10 +3032,17 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setDraftCheckoutHome(selectedLocation)}
+                        onClick={() =>
+                          setDraftCheckoutHome({
+                            districtId: selectedLocation.districtId,
+                            upazilaId: selectedLocation.upazilaId,
+                            unionVillageId: selectedLocation.unionVillageId,
+                            neighborhoodId: '',
+                          })
+                        }
                         className="px-2.5 py-1.5 border border-emerald-300 bg-emerald-50 text-emerald-800 text-[11px] font-medium rounded-lg hover:bg-emerald-100 cursor-pointer"
                       >
-                        {lang === 'bn' ? 'বাজারের ঠিকানা কপি' : 'Copy market'}
+                        {lang === 'bn' ? 'বাজারের ১–৩ ধাপ কপি' : 'Copy steps 1–3'}
                       </button>
                       <button
                         type="button"
@@ -3366,6 +3384,10 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                   onChange={setSwitchLoc}
                   activeOnly
                   compact
+                  neighborhoodLabel={lang === 'bn' ? '৪. দোকানের ঠিকানা' : '4. Shop Address'}
+                  neighborhoodPlaceholder={
+                    lang === 'bn' ? 'দোকানের ঠিকানা নির্বাচন করুন' : 'Select shop address'
+                  }
                 />
                 <div className="flex justify-end gap-3">
                   <button
