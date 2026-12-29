@@ -108,6 +108,7 @@ import {
   getCartItemKey,
   getCartLineTotal,
   getCartLineUnitPrice,
+  getMinOrderQty,
   resolveProductForVariant,
 } from '../../lib/units';
 
@@ -975,7 +976,10 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     }
     const resolvedProduct = variant ? resolveProductForVariant(product, variant) : product;
     const itemKey = variant ? `${product.productId}__${variant.variantId}` : product.productId;
-    const qtyToAdd = Math.max(1, Math.floor(Number(addQty) || 1));
+    const minQty = getMinOrderQty(product);
+    const requestedQty = Math.max(1, Math.floor(Number(addQty) || 1));
+    const alreadyInCart = cart.some((c) => getCartItemKey(c) === itemKey);
+    const qtyToAdd = alreadyInCart ? requestedQty : Math.max(minQty, requestedQty);
     setCart((prev) => {
       const idx = prev.findIndex((c) => getCartItemKey(c) === itemKey);
       if (idx >= 0) {
@@ -983,7 +987,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         copy[idx] = {
           ...copy[idx],
           product: resolvedProduct,
-          quantity: copy[idx].quantity + qtyToAdd,
+          quantity: Math.max(minQty, copy[idx].quantity + requestedQty),
         };
         return copy;
       }
@@ -998,10 +1002,16 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       ];
     });
     const labelName = lang === 'bn' ? product.nameBn || product.name : product.name;
+    const bumpedNote =
+      !alreadyInCart && minQty > requestedQty
+        ? lang === 'bn'
+          ? ` (সর্বনিম্ন ${minQty}টি যোগ করা হয়েছে)`
+          : ` (minimum ${minQty} added)`
+        : '';
     notify(
       variant
-        ? `${labelName} (${variant.label}) added to cart`
-        : `${labelName} added to cart`,
+        ? `${labelName} (${variant.label})${bumpedNote} ${lang === 'bn' ? 'কার্টে যোগ হয়েছে' : 'added to cart'}`
+        : `${labelName}${bumpedNote} ${lang === 'bn' ? 'কার্টে যোগ হয়েছে' : 'added to cart'}`,
       'success'
     );
   };
@@ -1094,7 +1104,12 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           if (c.customAmount) {
             return delta < 0 ? { ...c, quantity: 0 } : c;
           }
-          return { ...c, quantity: c.quantity + delta };
+          const minQty = getMinOrderQty(c.product);
+          const nextQty = c.quantity + delta;
+          if (delta < 0 && nextQty < minQty) {
+            return { ...c, quantity: 0 };
+          }
+          return { ...c, quantity: nextQty };
         })
         .filter((c) => c.quantity > 0)
     );
@@ -1209,6 +1224,21 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         lang === 'bn'
           ? 'আপনার কার্টে নতুন লোকেশনে অনুপলব্ধ পণ্য রয়েছে। চেকআউটের আগে সেগুলো মুছে ফেলুন।'
           : 'Your cart contains items unavailable in your saved location. Remove them before checkout.',
+        'error'
+      );
+      return;
+    }
+
+    const belowMinItem = cart.find(
+      (c) => !c.customAmount && c.quantity < getMinOrderQty(c.product)
+    );
+    if (belowMinItem) {
+      const minQty = getMinOrderQty(belowMinItem.product);
+      const pName = lang === 'bn' ? belowMinItem.product.nameBn || belowMinItem.product.name : belowMinItem.product.name;
+      notify(
+        lang === 'bn'
+          ? `"${pName}" পণ্যটি সর্বনিম্ন ${minQty}টি অর্ডার করতে হবে।`
+          : `"${pName}" requires a minimum order of ${minQty}.`,
         'error'
       );
       return;
@@ -2957,7 +2987,11 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                                     onClick={() => updateCartQty(cartKey, -1)}
                                     className="w-7 h-7 border border-slate-300 bg-white rounded flex items-center justify-center hover:bg-slate-100 cursor-pointer"
                                   >
-                                    {item.quantity === 1 ? <Trash2 className="w-3.5 h-3.5 text-red-600" /> : <Minus className="w-3.5 h-3.5" />}
+                                    {item.quantity <= getMinOrderQty(item.product) ? (
+                                      <Trash2 className="w-3.5 h-3.5 text-red-600" />
+                                    ) : (
+                                      <Minus className="w-3.5 h-3.5" />
+                                    )}
                                   </button>
                                   <span className="w-6 text-center text-sm font-mono font-bold tabular-nums">{item.quantity}</span>
                                   <button

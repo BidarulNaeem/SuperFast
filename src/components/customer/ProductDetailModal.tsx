@@ -5,9 +5,11 @@ import { formatBDT, formatKg } from '../../lib/i18n';
 import {
   formatProductPackLabel,
   getEffectiveUnitPrice,
+  getMinOrderQty,
   getProductVariants,
   productSupportsCustomAmount,
   resolveProductForVariant,
+  usesSingleImageForVariants,
 } from '../../lib/units';
 import { SafeImage } from '../SafeImage';
 import { ProductCollageFrame } from './ProductCollageFrame';
@@ -29,11 +31,13 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 }) => {
   const variants = useMemo(() => getProductVariants(product), [product]);
   const hasMultipleVariants = variants.length > 0;
+  const singleSharedImage = usesSingleImageForVariants(product);
+  const minQty = getMinOrderQty(product);
 
-  // Slide 0 = framed collage photo (when multi-variant); Slides 1..N = individual variant photos
+  // Slide 0 = framed collage photo (when multi-variant with separate images); Slides 1..N = individual variant photos
   const [slideIndex, setSlideIndex] = useState(0);
   const [selectedVariantId, setSelectedVariantId] = useState<string>('');
-  const [qty, setQty] = useState(1);
+  const [qty, setQty] = useState(minQty);
   const [copiedProductLink, setCopiedProductLink] = useState(false);
   const touchStartXRef = useRef<number | null>(null);
 
@@ -78,7 +82,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     return { min: Math.min(...prices), max: Math.max(...prices) };
   }, [hasMultipleVariants, product.price, product.discountPercent, variants]);
 
-  const totalSlides = hasMultipleVariants ? variants.length + 1 : 1;
+  const totalSlides = hasMultipleVariants && !singleSharedImage ? variants.length + 1 : 1;
 
   const displayName = lang === 'bn' ? product.nameBn || product.name : product.name;
   const secondaryName =
@@ -91,7 +95,11 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
   const handleSelectVariant = (nextId: string) => {
     setSelectedVariantId(nextId);
-    setQty(1);
+    setQty(minQty);
+    if (singleSharedImage) {
+      setSlideIndex(0);
+      return;
+    }
     if (!nextId) {
       setSlideIndex(0);
       return;
@@ -103,27 +111,29 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   };
 
   const goToSlide = (nextIdx: number) => {
+    if (totalSlides <= 1) return;
     const wrapped = (nextIdx + totalSlides) % totalSlides;
     setSlideIndex(wrapped);
-    if (hasMultipleVariants) {
+    if (hasMultipleVariants && !singleSharedImage) {
       if (wrapped === 0) {
         setSelectedVariantId('');
       } else {
         const target = variants[wrapped - 1];
         if (target) {
           setSelectedVariantId(target.variantId);
-          setQty(1);
+          setQty(minQty);
         }
       }
     }
   };
 
   const handleTouchStart = (e: React.TouchEvent) => {
+    if (totalSlides <= 1) return;
     touchStartXRef.current = e.touches[0]?.clientX ?? null;
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
-    if (touchStartXRef.current === null) return;
+    if (totalSlides <= 1 || touchStartXRef.current === null) return;
     const endX = e.changedTouches[0]?.clientX ?? touchStartXRef.current;
     const diff = endX - touchStartXRef.current;
     touchStartXRef.current = null;
@@ -133,7 +143,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   };
 
   const currentSlideVariant =
-    hasMultipleVariants && slideIndex > 0 ? variants[slideIndex - 1] : undefined;
+    hasMultipleVariants && !singleSharedImage && slideIndex > 0 ? variants[slideIndex - 1] : undefined;
 
   const canAddToCart = hasMultipleVariants
     ? Boolean(selectedVariant)
@@ -202,7 +212,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
             onTouchEnd={handleTouchEnd}
             className="relative aspect-[4/3] w-full rounded-xl overflow-hidden border border-slate-200 bg-slate-50 select-none"
           >
-            {hasMultipleVariants && slideIndex === 0 ? (
+            {hasMultipleVariants && !singleSharedImage && slideIndex === 0 ? (
               <ProductCollageFrame
                 variants={variants}
                 fallbackSrc={product.imageUrl}
@@ -255,7 +265,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
           </div>
 
           {/* Slide Thumbnail Strip */}
-          {hasMultipleVariants && (
+          {hasMultipleVariants && !singleSharedImage && (
             <div className="flex items-center gap-2 overflow-x-auto pb-1">
               <button
                 type="button"
@@ -385,14 +395,23 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
             </div>
           </div>
 
+          {minQty > 1 && (
+            <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs font-semibold text-amber-900">
+              {lang === 'bn'
+                ? `এই পণ্যটি সর্বনিম্ন ${minQty}টি অর্ডার করতে হবে।`
+                : `Minimum order quantity for this product is ${minQty}.`}
+            </div>
+          )}
+
           {/* Quantity & Actions */}
           <div className="flex flex-wrap items-center gap-2.5 pt-1">
             {(!hasMultipleVariants || selectedVariant) && (
               <div className="inline-flex items-center border border-slate-300 rounded-xl overflow-hidden shrink-0">
                 <button
                   type="button"
-                  onClick={() => setQty((q) => Math.max(1, q - 1))}
-                  className="w-10 h-10 flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  disabled={qty <= minQty}
+                  onClick={() => setQty((q) => Math.max(minQty, q - 1))}
+                  className="w-10 h-10 flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                   aria-label="Decrease"
                 >
                   <Minus className="w-4 h-4" />

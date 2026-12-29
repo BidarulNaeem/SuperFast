@@ -225,6 +225,9 @@ service cloud.firestore {
         (!('allowCustomAmount' in data) || data.allowCustomAmount is bool) &&
         (!('minCustomAmountBDT' in data) || (data.minCustomAmountBDT is number && data.minCustomAmountBDT >= 1 && data.minCustomAmountBDT <= 10000)) &&
         (!('hasVariants' in data) || data.hasVariants is bool) &&
+        (!('useSingleImageForVariants' in data) || data.useSingleImageForVariants is bool) &&
+        (!('hasMinOrderQty' in data) || data.hasMinOrderQty is bool) &&
+        (!('minOrderQty' in data) || (data.minOrderQty is number && data.minOrderQty >= 1 && data.minOrderQty <= 1000)) &&
         (!('variants' in data) || (data.variants is list && data.variants.size() <= 4)) &&
         (!('imageUrl' in data) || isSafeImageUrl(data.imageUrl)) &&
         data.isActive is bool;

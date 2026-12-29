@@ -4,10 +4,12 @@ import { AppLang, CartItem, Product, Shop } from '../../types';
 import { formatBDT, formatKg } from '../../lib/i18n';
 import {
   formatProductPackLabel,
+  getMinOrderQty,
   getProductPriceRange,
   getProductVariants,
   inferUnitType,
   productSupportsCustomAmount,
+  usesSingleImageForVariants,
 } from '../../lib/units';
 import { SafeImage } from '../SafeImage';
 import { ProductCollageFrame } from './ProductCollageFrame';
@@ -184,6 +186,8 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
   const renderGridCard = (product: Product) => {
     const variants = getProductVariants(product);
     const isMultiVariant = variants.length > 0;
+    const useSingleImg = usesSingleImageForVariants(product);
+    const minQty = getMinOrderQty(product);
     const priceRange = getProductPriceRange(product);
     const discount = Math.max(0, Number(product.discountPercent) || 0);
     const discountedPrice = product.price * (1 - discount / 100);
@@ -210,7 +214,7 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
             onOpenProductDetail ? 'cursor-pointer' : ''
           }`}
         >
-          {isMultiVariant ? (
+          {isMultiVariant && !useSingleImg ? (
             <ProductCollageFrame
               variants={variants}
               fallbackSrc={product.imageUrl}
@@ -287,6 +291,11 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
               {lang === 'bn' ? 'ক্লিক করে সিলেক্ট করুন' : 'Tap to select'}
             </p>
           )}
+          {minQty > 1 && (
+            <p className="text-[11px] font-semibold text-amber-800 mt-1 tabular-nums">
+              {lang === 'bn' ? `সর্বনিম্ন ${minQty}টি নিতে হবে` : `Min order: ${minQty}`}
+            </p>
+          )}
 
           <div className="mt-auto pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0">
@@ -327,6 +336,8 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
   const renderListRow = (product: Product) => {
     const variants = getProductVariants(product);
     const isMultiVariant = variants.length > 0;
+    const useSingleImg = usesSingleImageForVariants(product);
+    const minQty = getMinOrderQty(product);
     const priceRange = getProductPriceRange(product);
     const discount = Math.max(0, Number(product.discountPercent) || 0);
     const discountedPrice = product.price * (1 - discount / 100);
@@ -349,7 +360,7 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
             onOpenProductDetail ? 'cursor-pointer' : ''
           }`}
         >
-          {isMultiVariant ? (
+          {isMultiVariant && !useSingleImg ? (
             <ProductCollageFrame
               variants={variants}
               fallbackSrc={product.imageUrl}
@@ -405,6 +416,11 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
             {isMultiVariant && (
               <span className="text-[11px] text-slate-500 tabular-nums">
                 · {lang === 'bn' ? `${variants.length} অপশন` : `${variants.length} options`}
+              </span>
+            )}
+            {minQty > 1 && (
+              <span className="text-[11px] font-semibold text-amber-800 tabular-nums">
+                · {lang === 'bn' ? `সর্বনিম্ন ${minQty}টি` : `Min ${minQty}`}
               </span>
             )}
           </div>

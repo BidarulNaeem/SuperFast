@@ -418,6 +418,21 @@ export function getProductPriceRange(
   return { min, max, isRange: min !== max };
 }
 
+export function usesSingleImageForVariants(
+  product: Pick<Product, 'useSingleImageForVariants'>
+): boolean {
+  return product.useSingleImageForVariants === true;
+}
+
+export function getMinOrderQty(
+  product: Pick<Product, 'hasMinOrderQty' | 'minOrderQty'>
+): number {
+  if (product.hasMinOrderQty !== true) return 1;
+  const raw = Math.floor(Number(product.minOrderQty));
+  if (!Number.isFinite(raw) || raw < 1) return 1;
+  return Math.min(1000, raw);
+}
+
 export function resolveProductForVariant(product: Product, variant: ProductVariant): Product {
   return {
     ...product,
@@ -426,7 +441,7 @@ export function resolveProductForVariant(product: Product, variant: ProductVaria
     unit: variant.label,
     weightKg: Math.max(0.01, Number(variant.weightKg) || product.weightKg || 0.5),
     stock: Math.max(0, Math.floor(Number(variant.stock) || 0)),
-    imageUrl: variant.imageUrl || product.imageUrl,
+    imageUrl: product.useSingleImageForVariants ? product.imageUrl : variant.imageUrl || product.imageUrl,
   };
 }
 

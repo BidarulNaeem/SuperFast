@@ -42,9 +42,11 @@ import {
   getProductPriceRange,
   getProductVariants,
   getUnitOption,
+  getMinOrderQty,
   hasNumericQuantity,
   inferUnitType,
   PRODUCT_UNIT_OPTIONS,
+  usesSingleImageForVariants,
 } from '../../lib/units';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../Toast';
@@ -147,6 +149,9 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
   const [formAllowCustomAmount, setFormAllowCustomAmount] = useState(false);
   const [formMinCustomAmount, setFormMinCustomAmount] = useState('20');
   const [formHasVariants, setFormHasVariants] = useState(false);
+  const [formUseSingleImageForVariants, setFormUseSingleImageForVariants] = useState(false);
+  const [formHasMinOrderQty, setFormHasMinOrderQty] = useState(false);
+  const [formMinOrderQty, setFormMinOrderQty] = useState('2');
   const [variantDrafts, setVariantDrafts] = useState<VariantDraft[]>(makeEmptyVariantDrafts);
   const [formImg, setFormImg] = useState(GENERATED_IMAGES.pantryBundle);
   const [formImgBusy, setFormImgBusy] = useState(false);
@@ -359,8 +364,11 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
     setFormDesc(rep.description || '');
 
     const existingVars = getProductVariants(rep);
+    setFormHasMinOrderQty(rep.hasMinOrderQty === true);
+    setFormMinOrderQty(String(Math.max(1, getMinOrderQty(rep) || 2)));
     if (existingVars.length > 0) {
       setFormHasVariants(true);
+      setFormUseSingleImageForVariants(rep.useSingleImageForVariants === true);
       const nextDrafts = makeEmptyVariantDrafts();
       existingVars.slice(0, 4).forEach((ev, idx) => {
         nextDrafts[idx] = {
@@ -375,6 +383,7 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
       setVariantDrafts(nextDrafts);
     } else {
       setFormHasVariants(false);
+      setFormUseSingleImageForVariants(false);
       setVariantDrafts(makeEmptyVariantDrafts());
     }
   };
@@ -425,8 +434,13 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
   };
 
   const previewVariants = useMemo<ProductVariant[]>(() => {
+    const sharedImg = formImg.trim() || GENERATED_IMAGES.pantryBundle;
     return variantDrafts
-      .filter((v) => v.imageUrl.trim() || (v.label.trim() && Number(v.price) > 0))
+      .filter((v) =>
+        formUseSingleImageForVariants
+          ? Boolean(v.label.trim() && Number(v.price) > 0)
+          : Boolean(v.imageUrl.trim() || (v.label.trim() && Number(v.price) > 0))
+      )
       .map((v, idx) => ({
         variantId: v.variantId || `var-${idx + 1}`,
         label: v.label.trim() || `সাইজ ${idx + 1}`,
@@ -434,9 +448,9 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
         discountPercent: Math.min(90, Math.max(0, Number(v.discountPercent) || 0)),
         weightKg: Math.max(0.01, Number(v.weightKg) || 0.5),
         stock: 9999,
-        imageUrl: v.imageUrl.trim() || formImg.trim() || GENERATED_IMAGES.pantryBundle,
+        imageUrl: formUseSingleImageForVariants ? sharedImg : v.imageUrl.trim() || sharedImg,
       }));
-  }, [variantDrafts, formImg]);
+  }, [variantDrafts, formImg, formUseSingleImageForVariants]);
 
   const toggleProductSelection = (productId: string) => {
     setSelectedProductIds((prev) =>
@@ -453,7 +467,8 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
       return;
     }
 
-    if (!formHasVariants && !isSafeImageInput(formImg)) {
+    const usingSingleVariantImg = formHasVariants && formUseSingleImageForVariants;
+    if ((!formHasVariants || usingSingleVariantImg) && !isSafeImageInput(formImg)) {
       notify('মূল ছবির লিংকটি সঠিক নয়। https://, http:// অথবা / দিয়ে শুরু হওয়া লিংক দিন।', 'error');
       return;
     }
@@ -476,27 +491,34 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
           ? detectedFromText
           : formUnitType;
 
+    const sharedImageUrl = formImg.trim() || GENERATED_IMAGES.pantryBundle;
+
     let cleanedVariants: ProductVariant[] = [];
     if (formHasVariants) {
-      const incompleteSlotIdx = variantDrafts.findIndex(
-        (v) => (v.label.trim() || v.imageUrl.trim()) && (!v.label.trim() || !(Number(v.price) > 0))
+      const incompleteSlotIdx = variantDrafts.findIndex((v) =>
+        usingSingleVariantImg
+          ? (v.label.trim() || (v.price.trim() && Number(v.price) > 0)) &&
+            (!v.label.trim() || !(Number(v.price) > 0))
+          : (v.label.trim() || v.imageUrl.trim()) && (!v.label.trim() || !(Number(v.price) > 0))
       );
       if (incompleteSlotIdx >= 0) {
         notify(
-          `সাইজ / ছবি #${incompleteSlotIdx + 1} এর পরিমাণ অথবা দাম অসম্পূর্ণ আছে। সম্পূর্ণ তথ্য দিন অথবা ছবিটি মুছে ফেলুন যাতে কোনো ডেটা মিস না হয়।`,
+          `সাইজ / ভেরিয়েশন #${incompleteSlotIdx + 1} এর পরিমাণ অথবা দাম অসম্পূর্ণ আছে। সম্পূর্ণ তথ্য দিন অথবা ঘরটি খালি করুন।`,
           'error'
         );
         return;
       }
-      const invalidIdx = variantDrafts.findIndex(
-        (v) => v.label.trim() && Number(v.price) > 0 && v.imageUrl.trim() && !isSafeImageInput(v.imageUrl)
-      );
-      if (invalidIdx >= 0) {
-        notify(
-          `সাইজ / ছবি #${invalidIdx + 1} এর লিংকটি সঠিক নয় বা ২০০০ অক্ষরের বেশি।`,
-          'error'
+      if (!usingSingleVariantImg) {
+        const invalidIdx = variantDrafts.findIndex(
+          (v) => v.label.trim() && Number(v.price) > 0 && v.imageUrl.trim() && !isSafeImageInput(v.imageUrl)
         );
-        return;
+        if (invalidIdx >= 0) {
+          notify(
+            `সাইজ / ছবি #${invalidIdx + 1} এর লিংকটি সঠিক নয় বা ২০০০ অক্ষরের বেশি।`,
+            'error'
+          );
+          return;
+        }
       }
       cleanedVariants = variantDrafts
         .filter((v) => v.label.trim() && Number(v.price) > 0)
@@ -507,18 +529,24 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
           discountPercent: Math.min(90, Math.max(0, Number(v.discountPercent) || 0)),
           weightKg: Math.max(0.01, Number(v.weightKg) || 0.5),
           stock: 9999,
-          imageUrl:
-            v.imageUrl.trim() && isSafeImageInput(v.imageUrl)
+          imageUrl: usingSingleVariantImg
+            ? sharedImageUrl
+            : v.imageUrl.trim() && isSafeImageInput(v.imageUrl)
               ? v.imageUrl.trim()
-              : formImg.trim() || GENERATED_IMAGES.pantryBundle,
+              : sharedImageUrl,
         }));
       if (cleanedVariants.length === 0) {
         notify('কমপক্ষে ১টি ভ্যারিয়েন্টের পরিমাণ ও দাম দিন।', 'error');
         return;
       }
-      const approxBytes = cleanedVariants.reduce((sum, v) => sum + v.imageUrl.length, 0);
-      if (approxBytes > 820_000) {
-        notify('ভ্যারিয়েন্টের ছবিগুলো মিলিয়ে অনেক বড় হয়ে গেছে। ছোট ছবি বা লিংক ব্যবহার করুন।', 'error');
+      if (!usingSingleVariantImg) {
+        const approxBytes = cleanedVariants.reduce((sum, v) => sum + v.imageUrl.length, 0);
+        if (approxBytes > 820_000) {
+          notify('ভ্যারিয়েন্টের ছবিগুলো মিলিয়ে অনেক বড় হয়ে গেছে। ছোট ছবি বা লিংক ব্যবহার করুন।', 'error');
+          return;
+        }
+      } else if (sharedImageUrl.length > 420_000) {
+        notify('ছবিটি অনেক বড় হয়ে গেছে। ছোট ছবি বা HTTPS লিংক ব্যবহার করুন।', 'error');
         return;
       }
     }
@@ -546,6 +574,12 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
         ? Math.min(10000, parsedMinCustom)
         : 20;
 
+    const parsedMinOrderQty = Math.floor(Number(formMinOrderQty));
+    if (formHasMinOrderQty && (!Number.isFinite(parsedMinOrderQty) || parsedMinOrderQty < 1 || parsedMinOrderQty > 1000)) {
+      notify('সর্বনিম্ন অর্ডারের পরিমাণ ১ থেকে ১০০০ এর মধ্যে লিখুন।', 'error');
+      return;
+    }
+
     const sharedUpdate: Partial<Product> = {
       masterProductId: editingGroup.masterProductId,
       name: safeName,
@@ -561,12 +595,17 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
       allowCustomAmount: formAllowCustomAmount,
       minCustomAmountBDT: safeMinCustom,
       hasVariants: formHasVariants && cleanedVariants.length > 0,
+      useSingleImageForVariants: formHasVariants && cleanedVariants.length > 0 ? formUseSingleImageForVariants : false,
       variants: formHasVariants ? cleanedVariants : [],
+      hasMinOrderQty: formHasMinOrderQty,
+      minOrderQty: formHasMinOrderQty ? parsedMinOrderQty : 1,
       weightKg: safeWeightKg,
       stock: 9999,
-      imageUrl: primaryVariant
-        ? primaryVariant.imageUrl
-        : formImg.trim() || GENERATED_IMAGES.pantryBundle,
+      imageUrl: usingSingleVariantImg
+        ? sharedImageUrl
+        : primaryVariant
+          ? primaryVariant.imageUrl
+          : sharedImageUrl,
     };
 
     if (activeMode === 'active') sharedUpdate.isActive = true;
@@ -860,7 +899,7 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-3 min-w-[200px]">
                         <div className="w-12 h-11 rounded-lg overflow-hidden border border-slate-200 bg-slate-100 shrink-0">
-                          {isMultiVar ? (
+                          {isMultiVar && !usesSingleImageForVariants(rep) ? (
                             <ProductCollageFrame
                               variants={variants}
                               fallbackSrc={rep.imageUrl}
@@ -889,6 +928,11 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
                                 ? Math.round(rep.minCustomAmountBDT)
                                 : 20}
                               )
+                            </p>
+                          )}
+                          {getMinOrderQty(rep) > 1 && (
+                            <p className="text-[10px] font-semibold text-amber-800 mt-0.5">
+                              সর্বনিম্ন {getMinOrderQty(rep)}টি নিতে হবে
                             </p>
                           )}
                         </div>
@@ -1146,23 +1190,63 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
 
                 {formHasVariants && (
                   <div className="space-y-3 pt-2 border-t border-sky-200/80">
-                    {previewVariants.length > 0 && (
+                    <label className="flex items-start gap-2.5 text-xs text-slate-800 cursor-pointer select-none bg-white border border-sky-200 rounded-lg p-2.5">
+                      <input
+                        type="checkbox"
+                        checked={formUseSingleImageForVariants}
+                        onChange={(e) => setFormUseSingleImageForVariants(e.target.checked)}
+                        className="mt-0.5 rounded border-slate-300 text-blue-700"
+                      />
+                      <span>
+                        <strong className="text-sky-950">
+                          সব ভেরিয়েশনের ছবি দেখতে একই — একটি ছবিই ব্যবহার করুন
+                        </strong>
+                        <br />
+                        <span className="text-[11px] text-slate-600">
+                          টিক দিলে আলাদা ছবি আপলোড করতে হবে না। একটি ছবি দিলেই সব ভেরিয়েশনে সেটি ব্যবহৃত হবে এবং প্রিভিউতেও একটি ছবিই দেখাবে।
+                        </span>
+                      </span>
+                    </label>
+
+                    {formUseSingleImageForVariants ? (
                       <div className="flex items-center gap-3 bg-white border border-sky-200 rounded-lg p-2.5">
-                        <div className="w-16 h-16 rounded-lg overflow-hidden border border-slate-200 shrink-0">
-                          <ProductCollageFrame
-                            variants={previewVariants}
-                            fallbackSrc={formImg}
+                        <div className="w-16 h-16 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-slate-50">
+                          <SafeImage
+                            src={formImg}
                             alt={formNameBn || formName || 'Preview'}
-                            className="w-full h-full"
-                            showLabels
+                            className="w-full h-full object-cover"
                           />
                         </div>
-                        <p className="text-[11px] text-slate-600 truncate">
-                          {previewVariants
-                            .map((v) => `${v.label} (${formatBDT(v.price)})`)
-                            .join(' · ')}
-                        </p>
+                        <div className="text-[11px] text-slate-600 min-w-0">
+                          <p className="font-semibold text-slate-900">প্রিভিউ (একটি ছবিই দেখাবে)</p>
+                          <p className="mt-0.5 truncate">
+                            {previewVariants.length > 0
+                              ? previewVariants
+                                  .map((v) => `${v.label} (${formatBDT(v.price)})`)
+                                  .join(' · ')
+                              : 'নিচে ভেরিয়েশনের পরিমাণ ও দাম দিন।'}
+                          </p>
+                        </div>
                       </div>
+                    ) : (
+                      previewVariants.length > 0 && (
+                        <div className="flex items-center gap-3 bg-white border border-sky-200 rounded-lg p-2.5">
+                          <div className="w-16 h-16 rounded-lg overflow-hidden border border-slate-200 shrink-0">
+                            <ProductCollageFrame
+                              variants={previewVariants}
+                              fallbackSrc={formImg}
+                              alt={formNameBn || formName || 'Preview'}
+                              className="w-full h-full"
+                              showLabels
+                            />
+                          </div>
+                          <p className="text-[11px] text-slate-600 truncate">
+                            {previewVariants
+                              .map((v) => `${v.label} (${formatBDT(v.price)})`)
+                              .join(' · ')}
+                          </p>
+                        </div>
+                      )
                     )}
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1173,9 +1257,9 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
                         >
                           <div className="flex items-center justify-between">
                             <span className="text-[11px] font-bold text-slate-800">
-                              সাইজ / ছবি #{idx + 1}
+                              {formUseSingleImageForVariants ? `ভেরিয়েশন #${idx + 1}` : `সাইজ / ছবি #${idx + 1}`}
                             </span>
-                            {v.imageUrl && (
+                            {!formUseSingleImageForVariants && v.imageUrl && (
                               <button
                                 type="button"
                                 onClick={() => updateVariantField(idx, 'imageUrl', '')}
@@ -1185,43 +1269,47 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
                               </button>
                             )}
                           </div>
-                          <div className="flex items-center gap-2">
-                            <div className="w-11 h-11 rounded-lg overflow-hidden border border-slate-200 bg-slate-50 shrink-0">
-                              {v.imageUrl ? (
-                                <SafeImage
-                                  src={v.imageUrl}
-                                  alt={`Variant ${idx + 1}`}
-                                  className="w-full h-full object-cover"
-                                />
-                              ) : (
-                                <div className="w-full h-full flex items-center justify-center text-[9px] text-slate-400">
-                                  ছবি নেই
+                          {!formUseSingleImageForVariants && (
+                            <>
+                              <div className="flex items-center gap-2">
+                                <div className="w-11 h-11 rounded-lg overflow-hidden border border-slate-200 bg-slate-50 shrink-0">
+                                  {v.imageUrl ? (
+                                    <SafeImage
+                                      src={v.imageUrl}
+                                      alt={`Variant ${idx + 1}`}
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : (
+                                    <div className="w-full h-full flex items-center justify-center text-[9px] text-slate-400">
+                                      ছবি নেই
+                                    </div>
+                                  )}
                                 </div>
-                              )}
-                            </div>
-                            <label className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 bg-slate-900 text-white text-[11px] font-semibold rounded-lg hover:bg-slate-800 cursor-pointer">
-                              <Upload className="w-3 h-3" />
-                              {variantUploadBusyIdx === idx ? 'আপলোড হচ্ছে...' : 'ছবি আপলোড'}
+                                <label className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 bg-slate-900 text-white text-[11px] font-semibold rounded-lg hover:bg-slate-800 cursor-pointer">
+                                  <Upload className="w-3 h-3" />
+                                  {variantUploadBusyIdx === idx ? 'আপলোড হচ্ছে...' : 'ছবি আপলোড'}
+                                  <input
+                                    type="file"
+                                    accept="image/jpeg,image/png,image/webp"
+                                    className="hidden"
+                                    disabled={variantUploadBusyIdx !== null}
+                                    onChange={(e) => {
+                                      const f = e.target.files?.[0];
+                                      e.target.value = '';
+                                      void handleUploadVariantPhoto(f, idx);
+                                    }}
+                                  />
+                                </label>
+                              </div>
                               <input
-                                type="file"
-                                accept="image/jpeg,image/png,image/webp"
-                                className="hidden"
-                                disabled={variantUploadBusyIdx !== null}
-                                onChange={(e) => {
-                                  const f = e.target.files?.[0];
-                                  e.target.value = '';
-                                  void handleUploadVariantPhoto(f, idx);
-                                }}
+                                type="text"
+                                value={v.imageUrl.startsWith('data:') ? '' : v.imageUrl}
+                                onChange={(e) => updateVariantField(idx, 'imageUrl', e.target.value)}
+                                placeholder="অথবা ছবির লিংক পেস্ট করুন (https://...)"
+                                className="w-full px-2.5 py-1.5 text-[11px] border border-slate-300 rounded-lg bg-slate-50 focus:bg-white"
                               />
-                            </label>
-                          </div>
-                          <input
-                            type="text"
-                            value={v.imageUrl.startsWith('data:') ? '' : v.imageUrl}
-                            onChange={(e) => updateVariantField(idx, 'imageUrl', e.target.value)}
-                            placeholder="অথবা ছবির লিংক পেস্ট করুন (https://...)"
-                            className="w-full px-2.5 py-1.5 text-[11px] border border-slate-300 rounded-lg bg-slate-50 focus:bg-white"
-                          />
+                            </>
+                          )}
                           <input
                             value={v.label}
                             onChange={(e) => updateVariantField(idx, 'label', e.target.value)}
@@ -1297,10 +1385,49 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
                 )}
               </div>
 
-              {/* Main Image (when single-variant) */}
-              {!formHasVariants && (
+              {/* Minimum order quantity toggle */}
+              <div className="border border-amber-200 bg-amber-50/50 rounded-xl p-3 space-y-2">
+                <label className="flex items-start gap-2.5 text-xs text-slate-800 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={formHasMinOrderQty}
+                    onChange={(e) => setFormHasMinOrderQty(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 text-amber-700"
+                  />
+                  <span>
+                    <strong className="text-amber-950">সর্বনিম্ন অর্ডারের পরিমাণ নির্ধারণ করুন (ঐচ্ছিক)</strong>
+                    <br />
+                    <span className="text-[11px] text-slate-600">
+                      টিক দিলে ক্রেতাকে কমপক্ষে কয়টি পণ্য নিতে হবে তা লিখে দিতে পারবেন।
+                    </span>
+                  </span>
+                </label>
+                {formHasMinOrderQty && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-amber-200/70">
+                    <label className="text-xs font-semibold text-amber-950">
+                      মিনিমাম কয়টি পণ্য নিতে হবে:
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={1000}
+                      step={1}
+                      value={formMinOrderQty}
+                      onChange={(e) => setFormMinOrderQty(e.target.value)}
+                      className="w-24 px-2.5 py-1.5 text-sm font-mono font-bold bg-white border border-amber-300 rounded-lg"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Main Image (when single-variant OR single shared image mode) */}
+              {(!formHasVariants || formUseSingleImageForVariants) && (
                 <div className="border border-slate-200 rounded-xl p-3 bg-slate-50/70 space-y-2">
-                  <p className="text-xs font-semibold text-slate-800">পণ্যের ছবি</p>
+                  <p className="text-xs font-semibold text-slate-800">
+                    {formHasVariants && formUseSingleImageForVariants
+                      ? 'পণ্যের ছবি (সব ভেরিয়েশনের জন্য এই একটি ছবিই দেখাবে)'
+                      : 'পণ্যের ছবি'}
+                  </p>
                   <div className="flex items-center gap-3">
                     <div className="w-16 h-14 rounded-lg overflow-hidden border border-slate-200 bg-white shrink-0">
                       <SafeImage src={formImg} alt="Preview" className="w-full h-full object-cover" />

@@ -22,9 +22,11 @@ import {
   getProductPriceRange,
   getProductVariants,
   getUnitOption,
+  getMinOrderQty,
   hasNumericQuantity,
   inferUnitType,
   PRODUCT_UNIT_OPTIONS,
+  usesSingleImageForVariants,
 } from '../../lib/units';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../Toast';
@@ -120,6 +122,9 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
   const [prodAllowCustomAmount, setProdAllowCustomAmount] = useState(false);
   const [prodMinCustomAmount, setProdMinCustomAmount] = useState('20');
   const [prodHasVariants, setProdHasVariants] = useState(false);
+  const [prodUseSingleImageForVariants, setProdUseSingleImageForVariants] = useState(false);
+  const [prodHasMinOrderQty, setProdHasMinOrderQty] = useState(false);
+  const [prodMinOrderQty, setProdMinOrderQty] = useState('2');
   const [variantDrafts, setVariantDrafts] = useState<VariantDraft[]>(makeEmptyVariantDrafts);
   const [variantUploadBusyIdx, setVariantUploadBusyIdx] = useState<number | null>(null);
   const [prodImg, setProdImg] = useState(GENERATED_IMAGES.pantryBundle);
@@ -334,8 +339,13 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
   };
 
   const previewVariants = useMemo<ProductVariant[]>(() => {
+    const sharedImg = prodImg.trim() || GENERATED_IMAGES.pantryBundle;
     return variantDrafts
-      .filter((v) => v.imageUrl.trim() || (v.label.trim() && Number(v.price) > 0))
+      .filter((v) =>
+        prodUseSingleImageForVariants
+          ? Boolean(v.label.trim() && Number(v.price) > 0)
+          : Boolean(v.imageUrl.trim() || (v.label.trim() && Number(v.price) > 0))
+      )
       .map((v, idx) => ({
         variantId: v.variantId || `var-${idx + 1}`,
         label: v.label.trim() || `সাইজ ${idx + 1}`,
@@ -343,9 +353,9 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
         discountPercent: Math.min(90, Math.max(0, Number(v.discountPercent) || 0)),
         weightKg: Math.max(0.01, Number(v.weightKg) || 0.5),
         stock: 9999,
-        imageUrl: v.imageUrl.trim() || prodImg.trim() || GENERATED_IMAGES.pantryBundle,
+        imageUrl: prodUseSingleImageForVariants ? sharedImg : v.imageUrl.trim() || sharedImg,
       }));
-  }, [variantDrafts, prodImg]);
+  }, [variantDrafts, prodImg, prodUseSingleImageForVariants]);
 
   const resetShopForm = () => {
     setEditingShopId(null);
@@ -449,12 +459,16 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
     setProdAllowCustomAmount(false);
     setProdMinCustomAmount('20');
     setProdHasVariants(false);
+    setProdUseSingleImageForVariants(false);
+    setProdHasMinOrderQty(false);
+    setProdMinOrderQty('2');
     setVariantDrafts(makeEmptyVariantDrafts());
   };
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!prodHasVariants && !isSafeImageInput(prodImg)) {
+    const usingSingleVariantImg = prodHasVariants && prodUseSingleImageForVariants;
+    if ((!prodHasVariants || usingSingleVariantImg) && !isSafeImageInput(prodImg)) {
       notify('Product image URL must start with https://, http://, or /', 'error');
       return;
     }
@@ -470,27 +484,34 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
           ? detectedFromText
           : prodUnitType;
 
+    const sharedImageUrl = prodImg.trim() || GENERATED_IMAGES.pantryBundle;
+
     let cleanedVariants: ProductVariant[] = [];
     if (prodHasVariants) {
-      const incompleteSlotIdx = variantDrafts.findIndex(
-        (v) => (v.label.trim() || v.imageUrl.trim()) && (!v.label.trim() || !(Number(v.price) > 0))
+      const incompleteSlotIdx = variantDrafts.findIndex((v) =>
+        usingSingleVariantImg
+          ? (v.label.trim() || (v.price.trim() && Number(v.price) > 0)) &&
+            (!v.label.trim() || !(Number(v.price) > 0))
+          : (v.label.trim() || v.imageUrl.trim()) && (!v.label.trim() || !(Number(v.price) > 0))
       );
       if (incompleteSlotIdx >= 0) {
         notify(
-          `সাইজ / ছবি #${incompleteSlotIdx + 1} এর পরিমাণ অথবা দাম অসম্পূর্ণ আছে। সম্পূর্ণ তথ্য দিন অথবা ছবিটি মুছে ফেলুন যাতে কোনো ডেটা মিস না হয়।`,
+          `সাইজ / ভেরিয়েশন #${incompleteSlotIdx + 1} এর পরিমাণ অথবা দাম অসম্পূর্ণ আছে। সম্পূর্ণ তথ্য দিন অথবা ঘরটি খালি করুন।`,
           'error'
         );
         return;
       }
-      const invalidVariantUrlIdx = variantDrafts.findIndex(
-        (v) => v.label.trim() && Number(v.price) > 0 && v.imageUrl.trim() && !isSafeImageInput(v.imageUrl)
-      );
-      if (invalidVariantUrlIdx >= 0) {
-        notify(
-          `সাইজ / ছবি #${invalidVariantUrlIdx + 1} এর লিংকটি সঠিক নয় বা ২০০০ অক্ষরের বেশি।`,
-          'error'
+      if (!usingSingleVariantImg) {
+        const invalidVariantUrlIdx = variantDrafts.findIndex(
+          (v) => v.label.trim() && Number(v.price) > 0 && v.imageUrl.trim() && !isSafeImageInput(v.imageUrl)
         );
-        return;
+        if (invalidVariantUrlIdx >= 0) {
+          notify(
+            `সাইজ / ছবি #${invalidVariantUrlIdx + 1} এর লিংকটি সঠিক নয় বা ২০০০ অক্ষরের বেশি।`,
+            'error'
+          );
+          return;
+        }
       }
       cleanedVariants = variantDrafts
         .filter((v) => v.label.trim() && Number(v.price) > 0)
@@ -501,18 +522,25 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
           discountPercent: Math.min(90, Math.max(0, Number(v.discountPercent) || 0)),
           weightKg: Math.max(0.01, Number(v.weightKg) || 0.5),
           stock: 9999,
-          imageUrl: (v.imageUrl.trim() && isSafeImageInput(v.imageUrl)
-            ? v.imageUrl.trim()
-            : prodImg.trim() || GENERATED_IMAGES.pantryBundle),
+          imageUrl: usingSingleVariantImg
+            ? sharedImageUrl
+            : v.imageUrl.trim() && isSafeImageInput(v.imageUrl)
+              ? v.imageUrl.trim()
+              : sharedImageUrl,
         }));
 
       if (cleanedVariants.length === 0) {
         notify('কমপক্ষে ১টি ভ্যারিয়েন্টের পরিমাণ ও দাম দিন।', 'error');
         return;
       }
-      const approxBytes = cleanedVariants.reduce((sum, v) => sum + v.imageUrl.length, 0);
-      if (approxBytes > 820_000) {
-        notify('ভ্যারিয়েন্টের ছবিগুলো মিলিয়ে অনেক বড় হয়ে গেছে। অনুগ্রহ করে ছোট ছবি ব্যবহার করুন।', 'error');
+      if (!usingSingleVariantImg) {
+        const approxBytes = cleanedVariants.reduce((sum, v) => sum + v.imageUrl.length, 0);
+        if (approxBytes > 820_000) {
+          notify('ভ্যারিয়েন্টের ছবিগুলো মিলিয়ে অনেক বড় হয়ে গেছে। অনুগ্রহ করে ছোট ছবি ব্যবহার করুন।', 'error');
+          return;
+        }
+      } else if (sharedImageUrl.length > 420_000) {
+        notify('ছবিটি অনেক বড় হয়ে গেছে। অনুগ্রহ করে ছোট ছবি বা HTTPS লিংক ব্যবহার করুন।', 'error');
         return;
       }
     }
@@ -541,6 +569,13 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       return;
     }
 
+    const parsedMinOrderQty = Math.floor(Number(prodMinOrderQty));
+    if (prodHasMinOrderQty && (!Number.isFinite(parsedMinOrderQty) || parsedMinOrderQty < 1 || parsedMinOrderQty > 1000)) {
+      notify('সর্বনিম্ন অর্ডারের পরিমাণ ১ থেকে ১০০০ এর মধ্যে লিখুন।', 'error');
+      return;
+    }
+    const safeMinOrderQty = prodHasMinOrderQty ? parsedMinOrderQty : 1;
+
     const commonFields = {
       name: safeProdName,
       nameBn: safeProdNameBn,
@@ -555,12 +590,17 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       allowCustomAmount: prodAllowCustomAmount,
       minCustomAmountBDT: effectiveMinCustom,
       hasVariants: prodHasVariants && cleanedVariants.length > 0,
+      useSingleImageForVariants: prodHasVariants && cleanedVariants.length > 0 ? prodUseSingleImageForVariants : false,
       variants: prodHasVariants ? cleanedVariants : [],
+      hasMinOrderQty: prodHasMinOrderQty,
+      minOrderQty: safeMinOrderQty,
       weightKg: safeWeightKg,
       stock: 9999,
-      imageUrl: primaryVariant
-        ? primaryVariant.imageUrl
-        : prodImg.trim() || GENERATED_IMAGES.pantryBundle,
+      imageUrl: usingSingleVariantImg
+        ? sharedImageUrl
+        : primaryVariant
+          ? primaryVariant.imageUrl
+          : sharedImageUrl,
     };
 
     setSavingProduct(true);
@@ -781,7 +821,10 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
           ? Math.min(10000, Math.round(src.minCustomAmountBDT))
           : 20,
       hasVariants: srcVariants.length > 0,
+      useSingleImageForVariants: srcVariants.length > 0 ? src.useSingleImageForVariants === true : false,
       variants: srcVariants,
+      hasMinOrderQty: src.hasMinOrderQty === true,
+      minOrderQty: getMinOrderQty(src),
       weightKg: safeWeightKg,
       stock: 9999,
       imageUrl: safeImageUrl,
@@ -1604,25 +1647,64 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
 
           {prodHasVariants && (
             <div className="space-y-3 pt-2 border-t border-sky-200/80">
-              {/* Live Framed Collage Preview */}
-              {previewVariants.length > 0 && (
+              {/* Single shared image toggle for identical-looking variations */}
+              <label className="flex items-start gap-2.5 text-xs text-slate-800 cursor-pointer select-none bg-white border border-sky-200 rounded-lg p-2.5">
+                <input
+                  type="checkbox"
+                  checked={prodUseSingleImageForVariants}
+                  onChange={(e) => setProdUseSingleImageForVariants(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-300 text-emerald-700"
+                />
+                <span>
+                  <strong className="text-sky-950">
+                    সব ভেরিয়েশনের ছবি দেখতে একই — একটি ছবিই ব্যবহার করুন
+                  </strong>
+                  <br />
+                  <span className="text-[11px] text-slate-600">
+                    টিক দিলে আলাদা ছবি আপলোড করতে হবে না। একটি ছবি সেট করলেই সব ভেরিয়েশনে সেটি ব্যবহৃত হবে এবং প্রিভিউতেও একটি ছবিই দেখাবে।
+                  </span>
+                </span>
+              </label>
+
+              {/* Live Preview (Single Photo OR Framed Collage) */}
+              {prodUseSingleImageForVariants ? (
                 <div className="flex items-center gap-3 bg-white border border-sky-200 rounded-lg p-2.5">
-                  <div className="w-20 h-20 rounded-lg overflow-hidden border border-slate-200 shrink-0">
-                    <ProductCollageFrame
-                      variants={previewVariants}
-                      fallbackSrc={prodImg}
+                  <div className="w-20 h-20 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-slate-50">
+                    <SafeImage
+                      src={prodImg}
                       alt={prodNameBn || prodName || 'Preview'}
-                      className="w-full h-full"
-                      showLabels
+                      className="w-full h-full object-cover"
                     />
                   </div>
                   <div className="text-[11px] text-slate-600 min-w-0">
-                    <p className="font-semibold text-slate-900">ক্রেতার কাছে ফ্রেমের প্রিভিউ</p>
+                    <p className="font-semibold text-slate-900">প্রিভিউ (একটি ছবিই দেখাবে)</p>
                     <p className="mt-0.5 truncate">
-                      {previewVariants.map((v) => `${v.label} (${formatBDT(v.price)})`).join(' · ')}
+                      {previewVariants.length > 0
+                        ? previewVariants.map((v) => `${v.label} (${formatBDT(v.price)})`).join(' · ')
+                        : 'নিচে ভেরিয়েশনের পরিমাণ ও দাম দিন।'}
                     </p>
                   </div>
                 </div>
+              ) : (
+                previewVariants.length > 0 && (
+                  <div className="flex items-center gap-3 bg-white border border-sky-200 rounded-lg p-2.5">
+                    <div className="w-20 h-20 rounded-lg overflow-hidden border border-slate-200 shrink-0">
+                      <ProductCollageFrame
+                        variants={previewVariants}
+                        fallbackSrc={prodImg}
+                        alt={prodNameBn || prodName || 'Preview'}
+                        className="w-full h-full"
+                        showLabels
+                      />
+                    </div>
+                    <div className="text-[11px] text-slate-600 min-w-0">
+                      <p className="font-semibold text-slate-900">ক্রেতার কাছে ফ্রেমের প্রিভিউ</p>
+                      <p className="mt-0.5 truncate">
+                        {previewVariants.map((v) => `${v.label} (${formatBDT(v.price)})`).join(' · ')}
+                      </p>
+                    </div>
+                  </div>
+                )
               )}
 
               {/* 4 Variant Slots */}
@@ -1634,9 +1716,9 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-bold text-slate-800">
-                        সাইজ / ছবি #{idx + 1}
+                        {prodUseSingleImageForVariants ? `ভেরিয়েশন #${idx + 1}` : `সাইজ / ছবি #${idx + 1}`}
                       </span>
-                      {v.imageUrl && (
+                      {!prodUseSingleImageForVariants && v.imageUrl && (
                         <button
                           type="button"
                           onClick={() => updateVariantField(idx, 'imageUrl', '')}
@@ -1647,44 +1729,48 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2">
-                      <div className="w-12 h-12 rounded-lg overflow-hidden border border-slate-200 bg-slate-50 shrink-0">
-                        {v.imageUrl ? (
-                          <SafeImage
-                            src={v.imageUrl}
-                            alt={`Variant ${idx + 1}`}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center text-[9px] text-slate-400">
-                            ছবি নেই
+                    {!prodUseSingleImageForVariants && (
+                      <>
+                        <div className="flex items-center gap-2">
+                          <div className="w-12 h-12 rounded-lg overflow-hidden border border-slate-200 bg-slate-50 shrink-0">
+                            {v.imageUrl ? (
+                              <SafeImage
+                                src={v.imageUrl}
+                                alt={`Variant ${idx + 1}`}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-[9px] text-slate-400">
+                                ছবি নেই
+                              </div>
+                            )}
                           </div>
-                        )}
-                      </div>
-                      <label className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-2 bg-slate-900 text-white text-[11px] font-semibold rounded-lg hover:bg-slate-800 cursor-pointer">
-                        <Upload className="w-3 h-3" />
-                        {variantUploadBusyIdx === idx ? 'আপলোড হচ্ছে...' : 'ছবি আপলোড'}
-                        <input
-                          type="file"
-                          accept="image/jpeg,image/png,image/webp"
-                          className="hidden"
-                          disabled={variantUploadBusyIdx !== null}
-                          onChange={(e) => {
-                            const f = e.target.files?.[0];
-                            e.target.value = '';
-                            void handleUploadVariantPhoto(f, idx);
-                          }}
-                        />
-                      </label>
-                    </div>
+                          <label className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-2 bg-slate-900 text-white text-[11px] font-semibold rounded-lg hover:bg-slate-800 cursor-pointer">
+                            <Upload className="w-3 h-3" />
+                            {variantUploadBusyIdx === idx ? 'আপলোড হচ্ছে...' : 'ছবি আপলোড'}
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              className="hidden"
+                              disabled={variantUploadBusyIdx !== null}
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                e.target.value = '';
+                                void handleUploadVariantPhoto(f, idx);
+                              }}
+                            />
+                          </label>
+                        </div>
 
-                    <input
-                      type="text"
-                      value={v.imageUrl.startsWith('data:') ? '' : v.imageUrl}
-                      onChange={(e) => updateVariantField(idx, 'imageUrl', e.target.value)}
-                      placeholder="অথবা ছবির লিংক পেস্ট করুন (https://...)"
-                      className="w-full px-2.5 py-1.5 text-[11px] border border-slate-300 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-700"
-                    />
+                        <input
+                          type="text"
+                          value={v.imageUrl.startsWith('data:') ? '' : v.imageUrl}
+                          onChange={(e) => updateVariantField(idx, 'imageUrl', e.target.value)}
+                          placeholder="অথবা ছবির লিংক পেস্ট করুন (https://...)"
+                          className="w-full px-2.5 py-1.5 text-[11px] border border-slate-300 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-700"
+                        />
+                      </>
+                    )}
 
                     <input
                       value={v.label}
@@ -1782,9 +1868,49 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
           )}
         </div>
 
-        {!prodHasVariants && (
+        {/* Minimum order quantity toggle */}
+        <div className="border border-amber-200 bg-amber-50/50 rounded-xl p-3 space-y-2.5">
+          <label className="flex items-start gap-2.5 text-xs text-slate-800 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={prodHasMinOrderQty}
+              onChange={(e) => setProdHasMinOrderQty(e.target.checked)}
+              className="mt-0.5 rounded border-slate-300 text-amber-700"
+            />
+            <span>
+              <strong className="text-amber-950">সর্বনিম্ন অর্ডারের পরিমাণ নির্ধারণ করুন (ঐচ্ছিক)</strong>
+              <br />
+              <span className="text-[11px] text-slate-600">
+                টিক দিলে ক্রেতাকে কমপক্ষে কয়টি পণ্য নিতে হবে তা লিখে দিতে পারবেন।
+              </span>
+            </span>
+          </label>
+          {prodHasMinOrderQty && (
+            <div className="pt-2 border-t border-amber-200/70 flex flex-wrap items-center gap-2.5">
+              <label className="text-xs font-semibold text-amber-950">
+                মিনিমাম কয়টি পণ্য নিতে হবে:
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={1000}
+                step={1}
+                value={prodMinOrderQty}
+                onChange={(e) => setProdMinOrderQty(e.target.value)}
+                placeholder="2"
+                className="w-24 px-2.5 py-1.5 text-sm font-mono font-bold bg-white border border-amber-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-600/30"
+              />
+            </div>
+          )}
+        </div>
+
+        {(!prodHasVariants || prodUseSingleImageForVariants) && (
           <div className="border border-slate-200 rounded-lg p-3 bg-slate-50/70 space-y-2.5">
-            <p className="text-xs font-semibold text-slate-800">পণ্যের ছবি (Product Photo)</p>
+            <p className="text-xs font-semibold text-slate-800">
+              {prodHasVariants && prodUseSingleImageForVariants
+                ? 'পণ্যের ছবি (সব ভেরিয়েশনের জন্য এই একটি ছবিই দেখাবে)'
+                : 'পণ্যের ছবি (Product Photo)'}
+            </p>
             <div className="flex items-center gap-3">
               <div className="w-20 h-16 rounded-lg overflow-hidden border border-slate-200 bg-white shrink-0">
                 <SafeImage src={prodImg} alt="Product preview" className="w-full h-full object-cover" />
@@ -1911,7 +2037,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-3">
                           <div className="w-12 h-11 rounded-md overflow-hidden border border-slate-200 bg-slate-100 shrink-0">
-                            {isMulti ? (
+                            {isMulti && !usesSingleImageForVariants(p) ? (
                               <ProductCollageFrame
                                 variants={pVariants}
                                 fallbackSrc={p.imageUrl}
@@ -1965,6 +2091,11 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                                   })`
                                 : '৳ দিয়ে কেনা বন্ধ'}
                             </button>
+                            {getMinOrderQty(p) > 1 && (
+                              <span className="mt-1 ml-1 inline-flex items-center px-1.5 py-0.5 rounded border border-amber-200 bg-amber-50 text-amber-800 text-[10px] font-semibold">
+                                সর্বনিম্ন {getMinOrderQty(p)}টি
+                              </span>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -2035,8 +2166,11 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                                 setProdImg(p.imageUrl);
                                 setProdDesc(p.description);
                                 const existingVars = getProductVariants(p);
+                                setProdHasMinOrderQty(p.hasMinOrderQty === true);
+                                setProdMinOrderQty(String(Math.max(1, getMinOrderQty(p) || 2)));
                                 if (existingVars.length > 0) {
                                   setProdHasVariants(true);
+                                  setProdUseSingleImageForVariants(p.useSingleImageForVariants === true);
                                   const nextDrafts = makeEmptyVariantDrafts();
                                   existingVars.slice(0, 4).forEach((ev, idx) => {
                                     nextDrafts[idx] = {
@@ -2051,6 +2185,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                                   setVariantDrafts(nextDrafts);
                                 } else {
                                   setProdHasVariants(false);
+                                  setProdUseSingleImageForVariants(false);
                                   setVariantDrafts(makeEmptyVariantDrafts());
                                 }
                               }}
@@ -2149,7 +2284,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                 {/* Source product preview */}
                 <div className="flex items-center gap-3 p-3 rounded-xl border border-slate-200 bg-slate-50">
                   <div className="w-14 h-14 rounded-lg overflow-hidden border border-slate-200 bg-white shrink-0">
-                    {srcIsMulti ? (
+                    {srcIsMulti && !usesSingleImageForVariants(copySourceProduct) ? (
                       <ProductCollageFrame
                         variants={srcVariants}
                         fallbackSrc={copySourceProduct.imageUrl}

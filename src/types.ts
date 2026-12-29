@@ -204,7 +204,10 @@ export interface Product {
   allowCustomAmount?: boolean;
   minCustomAmountBDT?: number;
   hasVariants?: boolean;
+  useSingleImageForVariants?: boolean;
   variants?: ProductVariant[];
+  hasMinOrderQty?: boolean;
+  minOrderQty?: number;
   weightKg: number;
   stock: number;
   imageUrl: string;

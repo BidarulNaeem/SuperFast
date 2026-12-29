@@ -161,6 +161,9 @@
         "unitType": { "type": "string", "enum": ["kg", "gram", "piece", "yard", "meter", "liter", "ml", "dozen", "packet", "bottle", "box", "bundle", "custom"] },
         "allowCustomAmount": { "type": "boolean" },
         "hasVariants": { "type": "boolean" },
+        "useSingleImageForVariants": { "type": "boolean" },
+        "hasMinOrderQty": { "type": "boolean" },
+        "minOrderQty": { "type": "number", "minimum": 1, "maximum": 1000 },
         "variants": {
           "type": "array",
           "maxItems": 4,
