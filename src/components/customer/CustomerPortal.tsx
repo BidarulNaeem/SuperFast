@@ -109,6 +109,8 @@ import {
   getCartLineTotal,
   getCartLineUnitPrice,
   getMinOrderQty,
+  getOrderQtyStep,
+  requiresEvenOrderQty,
   resolveProductForVariant,
 } from '../../lib/units';
 
@@ -977,17 +979,20 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     const resolvedProduct = variant ? resolveProductForVariant(product, variant) : product;
     const itemKey = variant ? `${product.productId}__${variant.variantId}` : product.productId;
     const minQty = getMinOrderQty(product);
+    const evenOnly = requiresEvenOrderQty(product);
+    const normalizeEven = (n: number) => (evenOnly && n % 2 !== 0 ? n + 1 : n);
     const requestedQty = Math.max(1, Math.floor(Number(addQty) || 1));
     const alreadyInCart = cart.some((c) => getCartItemKey(c) === itemKey);
-    const qtyToAdd = alreadyInCart ? requestedQty : Math.max(minQty, requestedQty);
+    const qtyToAdd = normalizeEven(alreadyInCart ? requestedQty : Math.max(minQty, requestedQty));
     setCart((prev) => {
       const idx = prev.findIndex((c) => getCartItemKey(c) === itemKey);
       if (idx >= 0) {
         const copy = [...prev];
+        const nextTotal = normalizeEven(Math.max(minQty, copy[idx].quantity + requestedQty));
         copy[idx] = {
           ...copy[idx],
           product: resolvedProduct,
-          quantity: Math.max(minQty, copy[idx].quantity + requestedQty),
+          quantity: nextTotal,
         };
         return copy;
       }
@@ -1003,10 +1008,14 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     });
     const labelName = lang === 'bn' ? product.nameBn || product.name : product.name;
     const bumpedNote =
-      !alreadyInCart && minQty > requestedQty
-        ? lang === 'bn'
-          ? ` (সর্বনিম্ন ${minQty}টি যোগ করা হয়েছে)`
-          : ` (minimum ${minQty} added)`
+      !alreadyInCart && qtyToAdd > requestedQty
+        ? evenOnly
+          ? lang === 'bn'
+            ? ` (সর্বনিম্ন জোড় সংখ্যা ${qtyToAdd}টি যোগ করা হয়েছে)`
+            : ` (even minimum ${qtyToAdd} added)`
+          : lang === 'bn'
+            ? ` (সর্বনিম্ন ${minQty}টি যোগ করা হয়েছে)`
+            : ` (minimum ${minQty} added)`
         : '';
     notify(
       variant
@@ -1105,7 +1114,12 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
             return delta < 0 ? { ...c, quantity: 0 } : c;
           }
           const minQty = getMinOrderQty(c.product);
-          const nextQty = c.quantity + delta;
+          const evenOnly = requiresEvenOrderQty(c.product);
+          const step = getOrderQtyStep(c.product);
+          let nextQty = c.quantity + delta * step;
+          if (evenOnly && nextQty > 0 && nextQty % 2 !== 0) {
+            nextQty = delta > 0 ? nextQty + 1 : nextQty - 1;
+          }
           if (delta < 0 && nextQty < minQty) {
             return { ...c, quantity: 0 };
           }
@@ -1229,16 +1243,28 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       return;
     }
 
-    const belowMinItem = cart.find(
-      (c) => !c.customAmount && c.quantity < getMinOrderQty(c.product)
-    );
-    if (belowMinItem) {
-      const minQty = getMinOrderQty(belowMinItem.product);
-      const pName = lang === 'bn' ? belowMinItem.product.nameBn || belowMinItem.product.name : belowMinItem.product.name;
-      notify(
+    const invalidQtyItem = cart.find((c) => {
+      if (c.customAmount) return false;
+      const minQty = getMinOrderQty(c.product);
+      if (c.quantity < minQty) return true;
+      if (requiresEvenOrderQty(c.product) && c.quantity % 2 !== 0) return true;
+      return false;
+    });
+    if (invalidQtyItem) {
+      const minQty = getMinOrderQty(invalidQtyItem.product);
+      const evenOnly = requiresEvenOrderQty(invalidQtyItem.product);
+      const pName =
         lang === 'bn'
-          ? `"${pName}" পণ্যটি সর্বনিম্ন ${minQty}টি অর্ডার করতে হবে।`
-          : `"${pName}" requires a minimum order of ${minQty}.`,
+          ? invalidQtyItem.product.nameBn || invalidQtyItem.product.name
+          : invalidQtyItem.product.name;
+      notify(
+        evenOnly
+          ? lang === 'bn'
+            ? `"${pName}" পণ্যটি অবশ্যই জোড় সংখ্যায় (সর্বনিম্ন ${minQty}টি) অর্ডার করতে হবে।`
+            : `"${pName}" must be ordered in even quantities (minimum ${minQty}).`
+          : lang === 'bn'
+            ? `"${pName}" পণ্যটি সর্বনিম্ন ${minQty}টি অর্ডার করতে হবে।`
+            : `"${pName}" requires a minimum order of ${minQty}.`,
         'error'
       );
       return;

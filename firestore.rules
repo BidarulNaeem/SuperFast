@@ -228,6 +228,7 @@ service cloud.firestore {
         (!('useSingleImageForVariants' in data) || data.useSingleImageForVariants is bool) &&
         (!('hasMinOrderQty' in data) || data.hasMinOrderQty is bool) &&
         (!('minOrderQty' in data) || (data.minOrderQty is number && data.minOrderQty >= 1 && data.minOrderQty <= 1000)) &&
+        (!('requireEvenQty' in data) || data.requireEvenQty is bool) &&
         (!('variants' in data) || (data.variants is list && data.variants.size() <= 4)) &&
         (!('imageUrl' in data) || isSafeImageUrl(data.imageUrl)) &&
         data.isActive is bool;

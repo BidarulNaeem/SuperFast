@@ -208,6 +208,7 @@ export interface Product {
   variants?: ProductVariant[];
   hasMinOrderQty?: boolean;
   minOrderQty?: number;
+  requireEvenQty?: boolean;
   weightKg: number;
   stock: number;
   imageUrl: string;

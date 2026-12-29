@@ -46,6 +46,7 @@ import {
   hasNumericQuantity,
   inferUnitType,
   PRODUCT_UNIT_OPTIONS,
+  requiresEvenOrderQty,
   usesSingleImageForVariants,
 } from '../../lib/units';
 import { useAuth } from '../../context/AuthContext';
@@ -152,6 +153,7 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
   const [formUseSingleImageForVariants, setFormUseSingleImageForVariants] = useState(false);
   const [formHasMinOrderQty, setFormHasMinOrderQty] = useState(false);
   const [formMinOrderQty, setFormMinOrderQty] = useState('2');
+  const [formRequireEvenQty, setFormRequireEvenQty] = useState(false);
   const [variantDrafts, setVariantDrafts] = useState<VariantDraft[]>(makeEmptyVariantDrafts);
   const [formImg, setFormImg] = useState(GENERATED_IMAGES.pantryBundle);
   const [formImgBusy, setFormImgBusy] = useState(false);
@@ -366,6 +368,7 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
     const existingVars = getProductVariants(rep);
     setFormHasMinOrderQty(rep.hasMinOrderQty === true);
     setFormMinOrderQty(String(Math.max(1, getMinOrderQty(rep) || 2)));
+    setFormRequireEvenQty(requiresEvenOrderQty(rep));
     if (existingVars.length > 0) {
       setFormHasVariants(true);
       setFormUseSingleImageForVariants(rep.useSingleImageForVariants === true);
@@ -579,6 +582,10 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
       notify('সর্বনিম্ন অর্ডারের পরিমাণ ১ থেকে ১০০০ এর মধ্যে লিখুন।', 'error');
       return;
     }
+    if (formHasMinOrderQty && formRequireEvenQty && parsedMinOrderQty % 2 !== 0) {
+      notify('শুধু জোড় সংখ্যা চালু থাকলে সর্বনিম্ন পরিমাণ অবশ্যই জোড় সংখ্যা (যেমন: ২, ৪, ৬) হতে হবে।', 'error');
+      return;
+    }
 
     const sharedUpdate: Partial<Product> = {
       masterProductId: editingGroup.masterProductId,
@@ -599,6 +606,7 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
       variants: formHasVariants ? cleanedVariants : [],
       hasMinOrderQty: formHasMinOrderQty,
       minOrderQty: formHasMinOrderQty ? parsedMinOrderQty : 1,
+      requireEvenQty: formHasMinOrderQty && formRequireEvenQty,
       weightKg: safeWeightKg,
       stock: 9999,
       imageUrl: usingSingleVariantImg
@@ -930,9 +938,10 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
                               )
                             </p>
                           )}
-                          {getMinOrderQty(rep) > 1 && (
+                          {(getMinOrderQty(rep) > 1 || requiresEvenOrderQty(rep)) && (
                             <p className="text-[10px] font-semibold text-amber-800 mt-0.5">
                               সর্বনিম্ন {getMinOrderQty(rep)}টি নিতে হবে
+                              {requiresEvenOrderQty(rep) ? ' (শুধু জোড় সংখ্যা)' : ''}
                             </p>
                           )}
                         </div>
@@ -1403,19 +1412,46 @@ export const MasterProductPortal: React.FC<MasterProductPortalProps> = ({ onBack
                   </span>
                 </label>
                 {formHasMinOrderQty && (
-                  <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-amber-200/70">
-                    <label className="text-xs font-semibold text-amber-950">
-                      মিনিমাম কয়টি পণ্য নিতে হবে:
+                  <div className="space-y-2 pt-1.5 border-t border-amber-200/70">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="text-xs font-semibold text-amber-950">
+                        মিনিমাম কয়টি পণ্য নিতে হবে:
+                      </label>
+                      <input
+                        type="number"
+                        min={formRequireEvenQty ? 2 : 1}
+                        max={1000}
+                        step={formRequireEvenQty ? 2 : 1}
+                        value={formMinOrderQty}
+                        onChange={(e) => setFormMinOrderQty(e.target.value)}
+                        className="w-24 px-2.5 py-1.5 text-sm font-mono font-bold bg-white border border-amber-300 rounded-lg"
+                      />
+                    </div>
+                    <label className="flex items-start gap-2.5 text-xs text-slate-800 cursor-pointer select-none bg-white border border-amber-200 rounded-lg p-2.5">
+                      <input
+                        type="checkbox"
+                        checked={formRequireEvenQty}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setFormRequireEvenQty(checked);
+                          if (checked) {
+                            const curr = Math.floor(Number(formMinOrderQty) || 0);
+                            if (curr < 2) setFormMinOrderQty('2');
+                            else if (curr % 2 !== 0) setFormMinOrderQty(String(Math.min(1000, curr + 1)));
+                          }
+                        }}
+                        className="mt-0.5 rounded border-slate-300 text-amber-700"
+                      />
+                      <span>
+                        <strong className="text-amber-950">
+                          শুধু জোড় সংখ্যার পরিমাণে অর্ডার করা যাবে (২, ৪, ৬...)
+                        </strong>
+                        <br />
+                        <span className="text-[11px] text-slate-600">
+                          টিক দিলে ক্রেতা বিজোড় সংখ্যায় (১, ৩, ৫...) নিতে পারবে না — অবশ্যই জোড় সংখ্যায় নিতে হবে।
+                        </span>
+                      </span>
                     </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={1000}
-                      step={1}
-                      value={formMinOrderQty}
-                      onChange={(e) => setFormMinOrderQty(e.target.value)}
-                      className="w-24 px-2.5 py-1.5 text-sm font-mono font-bold bg-white border border-amber-300 rounded-lg"
-                    />
                   </div>
                 )}
               </div>

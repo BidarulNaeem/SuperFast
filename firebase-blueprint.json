@@ -164,6 +164,7 @@
         "useSingleImageForVariants": { "type": "boolean" },
         "hasMinOrderQty": { "type": "boolean" },
         "minOrderQty": { "type": "number", "minimum": 1, "maximum": 1000 },
+        "requireEvenQty": { "type": "boolean" },
         "variants": {
           "type": "array",
           "maxItems": 4,

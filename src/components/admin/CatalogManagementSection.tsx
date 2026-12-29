@@ -26,6 +26,7 @@ import {
   hasNumericQuantity,
   inferUnitType,
   PRODUCT_UNIT_OPTIONS,
+  requiresEvenOrderQty,
   usesSingleImageForVariants,
 } from '../../lib/units';
 import { useAuth } from '../../context/AuthContext';
@@ -125,6 +126,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
   const [prodUseSingleImageForVariants, setProdUseSingleImageForVariants] = useState(false);
   const [prodHasMinOrderQty, setProdHasMinOrderQty] = useState(false);
   const [prodMinOrderQty, setProdMinOrderQty] = useState('2');
+  const [prodRequireEvenQty, setProdRequireEvenQty] = useState(false);
   const [variantDrafts, setVariantDrafts] = useState<VariantDraft[]>(makeEmptyVariantDrafts);
   const [variantUploadBusyIdx, setVariantUploadBusyIdx] = useState<number | null>(null);
   const [prodImg, setProdImg] = useState(GENERATED_IMAGES.pantryBundle);
@@ -462,6 +464,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
     setProdUseSingleImageForVariants(false);
     setProdHasMinOrderQty(false);
     setProdMinOrderQty('2');
+    setProdRequireEvenQty(false);
     setVariantDrafts(makeEmptyVariantDrafts());
   };
 
@@ -574,6 +577,10 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       notify('সর্বনিম্ন অর্ডারের পরিমাণ ১ থেকে ১০০০ এর মধ্যে লিখুন।', 'error');
       return;
     }
+    if (prodHasMinOrderQty && prodRequireEvenQty && parsedMinOrderQty % 2 !== 0) {
+      notify('শুধু জোড় সংখ্যা চালু থাকলে সর্বনিম্ন পরিমাণ অবশ্যই জোড় সংখ্যা (যেমন: ২, ৪, ৬) হতে হবে।', 'error');
+      return;
+    }
     const safeMinOrderQty = prodHasMinOrderQty ? parsedMinOrderQty : 1;
 
     const commonFields = {
@@ -594,6 +601,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       variants: prodHasVariants ? cleanedVariants : [],
       hasMinOrderQty: prodHasMinOrderQty,
       minOrderQty: safeMinOrderQty,
+      requireEvenQty: prodHasMinOrderQty && prodRequireEvenQty,
       weightKg: safeWeightKg,
       stock: 9999,
       imageUrl: usingSingleVariantImg
@@ -825,6 +833,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
       variants: srcVariants,
       hasMinOrderQty: src.hasMinOrderQty === true,
       minOrderQty: getMinOrderQty(src),
+      requireEvenQty: requiresEvenOrderQty(src),
       weightKg: safeWeightKg,
       stock: 9999,
       imageUrl: safeImageUrl,
@@ -1886,20 +1895,47 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
             </span>
           </label>
           {prodHasMinOrderQty && (
-            <div className="pt-2 border-t border-amber-200/70 flex flex-wrap items-center gap-2.5">
-              <label className="text-xs font-semibold text-amber-950">
-                মিনিমাম কয়টি পণ্য নিতে হবে:
+            <div className="pt-2 border-t border-amber-200/70 space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <label className="text-xs font-semibold text-amber-950">
+                  মিনিমাম কয়টি পণ্য নিতে হবে:
+                </label>
+                <input
+                  type="number"
+                  min={prodRequireEvenQty ? 2 : 1}
+                  max={1000}
+                  step={prodRequireEvenQty ? 2 : 1}
+                  value={prodMinOrderQty}
+                  onChange={(e) => setProdMinOrderQty(e.target.value)}
+                  placeholder="2"
+                  className="w-24 px-2.5 py-1.5 text-sm font-mono font-bold bg-white border border-amber-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-600/30"
+                />
+              </div>
+              <label className="flex items-start gap-2.5 text-xs text-slate-800 cursor-pointer select-none bg-white border border-amber-200 rounded-lg p-2.5">
+                <input
+                  type="checkbox"
+                  checked={prodRequireEvenQty}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setProdRequireEvenQty(checked);
+                    if (checked) {
+                      const curr = Math.floor(Number(prodMinOrderQty) || 0);
+                      if (curr < 2) setProdMinOrderQty('2');
+                      else if (curr % 2 !== 0) setProdMinOrderQty(String(Math.min(1000, curr + 1)));
+                    }
+                  }}
+                  className="mt-0.5 rounded border-slate-300 text-amber-700"
+                />
+                <span>
+                  <strong className="text-amber-950">
+                    শুধু জোড় সংখ্যার পরিমাণে অর্ডার করা যাবে (২, ৪, ৬...)
+                  </strong>
+                  <br />
+                  <span className="text-[11px] text-slate-600">
+                    টিক দিলে ক্রেতা বিজোড় সংখ্যায় (১, ৩, ৫...) নিতে পারবে না — অবশ্যই জোড় সংখ্যায় নিতে হবে।
+                  </span>
+                </span>
               </label>
-              <input
-                type="number"
-                min={1}
-                max={1000}
-                step={1}
-                value={prodMinOrderQty}
-                onChange={(e) => setProdMinOrderQty(e.target.value)}
-                placeholder="2"
-                className="w-24 px-2.5 py-1.5 text-sm font-mono font-bold bg-white border border-amber-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-600/30"
-              />
             </div>
           )}
         </div>
@@ -2091,9 +2127,10 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                                   })`
                                 : '৳ দিয়ে কেনা বন্ধ'}
                             </button>
-                            {getMinOrderQty(p) > 1 && (
+                            {(getMinOrderQty(p) > 1 || requiresEvenOrderQty(p)) && (
                               <span className="mt-1 ml-1 inline-flex items-center px-1.5 py-0.5 rounded border border-amber-200 bg-amber-50 text-amber-800 text-[10px] font-semibold">
                                 সর্বনিম্ন {getMinOrderQty(p)}টি
+                                {requiresEvenOrderQty(p) ? ' · শুধু জোড়' : ''}
                               </span>
                             )}
                           </div>
@@ -2168,6 +2205,7 @@ export const CatalogManagementSection: React.FC<CatalogManagementSectionProps> =
                                 const existingVars = getProductVariants(p);
                                 setProdHasMinOrderQty(p.hasMinOrderQty === true);
                                 setProdMinOrderQty(String(Math.max(1, getMinOrderQty(p) || 2)));
+                                setProdRequireEvenQty(requiresEvenOrderQty(p));
                                 if (existingVars.length > 0) {
                                   setProdHasVariants(true);
                                   setProdUseSingleImageForVariants(p.useSingleImageForVariants === true);

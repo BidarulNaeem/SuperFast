@@ -6,8 +6,10 @@ import {
   formatProductPackLabel,
   getEffectiveUnitPrice,
   getMinOrderQty,
+  getOrderQtyStep,
   getProductVariants,
   productSupportsCustomAmount,
+  requiresEvenOrderQty,
   resolveProductForVariant,
   usesSingleImageForVariants,
 } from '../../lib/units';
@@ -32,6 +34,8 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   const variants = useMemo(() => getProductVariants(product), [product]);
   const hasMultipleVariants = variants.length > 0;
   const singleSharedImage = usesSingleImageForVariants(product);
+  const evenOnly = requiresEvenOrderQty(product);
+  const qtyStep = getOrderQtyStep(product);
   const minQty = getMinOrderQty(product);
 
   // Slide 0 = framed collage photo (when multi-variant with separate images); Slides 1..N = individual variant photos
@@ -395,11 +399,15 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
             </div>
           </div>
 
-          {minQty > 1 && (
+          {(minQty > 1 || evenOnly) && (
             <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs font-semibold text-amber-900">
-              {lang === 'bn'
-                ? `এই পণ্যটি সর্বনিম্ন ${minQty}টি অর্ডার করতে হবে।`
-                : `Minimum order quantity for this product is ${minQty}.`}
+              {evenOnly
+                ? lang === 'bn'
+                  ? `এই পণ্যটি সর্বনিম্ন ${minQty}টি এবং শুধু জোড় সংখ্যায় (২, ৪, ৬...) অর্ডার করতে হবে।`
+                  : `Minimum order is ${minQty}, in even quantities only (2, 4, 6...).`
+                : lang === 'bn'
+                  ? `এই পণ্যটি সর্বনিম্ন ${minQty}টি অর্ডার করতে হবে।`
+                  : `Minimum order quantity for this product is ${minQty}.`}
             </div>
           )}
 
@@ -410,7 +418,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 <button
                   type="button"
                   disabled={qty <= minQty}
-                  onClick={() => setQty((q) => Math.max(minQty, q - 1))}
+                  onClick={() => setQty((q) => Math.max(minQty, q - qtyStep))}
                   className="w-10 h-10 flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                   aria-label="Decrease"
                 >
@@ -421,7 +429,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 </span>
                 <button
                   type="button"
-                  onClick={() => setQty((q) => q + 1)}
+                  onClick={() => setQty((q) => q + qtyStep)}
                   className="w-10 h-10 flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer"
                   aria-label="Increase"
                 >

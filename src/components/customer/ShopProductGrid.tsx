@@ -9,6 +9,7 @@ import {
   getProductVariants,
   inferUnitType,
   productSupportsCustomAmount,
+  requiresEvenOrderQty,
   usesSingleImageForVariants,
 } from '../../lib/units';
 import { SafeImage } from '../SafeImage';
@@ -188,6 +189,7 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
     const isMultiVariant = variants.length > 0;
     const useSingleImg = usesSingleImageForVariants(product);
     const minQty = getMinOrderQty(product);
+    const evenOnly = requiresEvenOrderQty(product);
     const priceRange = getProductPriceRange(product);
     const discount = Math.max(0, Number(product.discountPercent) || 0);
     const discountedPrice = product.price * (1 - discount / 100);
@@ -291,9 +293,15 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
               {lang === 'bn' ? 'ক্লিক করে সিলেক্ট করুন' : 'Tap to select'}
             </p>
           )}
-          {minQty > 1 && (
+          {(minQty > 1 || evenOnly) && (
             <p className="text-[11px] font-semibold text-amber-800 mt-1 tabular-nums">
-              {lang === 'bn' ? `সর্বনিম্ন ${minQty}টি নিতে হবে` : `Min order: ${minQty}`}
+              {evenOnly
+                ? lang === 'bn'
+                  ? `সর্বনিম্ন ${minQty}টি (শুধু জোড় সংখ্যা)`
+                  : `Min ${minQty} (even only)`
+                : lang === 'bn'
+                  ? `সর্বনিম্ন ${minQty}টি নিতে হবে`
+                  : `Min order: ${minQty}`}
             </p>
           )}
 
@@ -338,6 +346,7 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
     const isMultiVariant = variants.length > 0;
     const useSingleImg = usesSingleImageForVariants(product);
     const minQty = getMinOrderQty(product);
+    const evenOnly = requiresEvenOrderQty(product);
     const priceRange = getProductPriceRange(product);
     const discount = Math.max(0, Number(product.discountPercent) || 0);
     const discountedPrice = product.price * (1 - discount / 100);
@@ -418,9 +427,16 @@ export const ShopProductGrid: React.FC<ShopProductGridProps> = ({
                 · {lang === 'bn' ? `${variants.length} অপশন` : `${variants.length} options`}
               </span>
             )}
-            {minQty > 1 && (
+            {(minQty > 1 || evenOnly) && (
               <span className="text-[11px] font-semibold text-amber-800 tabular-nums">
-                · {lang === 'bn' ? `সর্বনিম্ন ${minQty}টি` : `Min ${minQty}`}
+                ·{' '}
+                {evenOnly
+                  ? lang === 'bn'
+                    ? `সর্বনিম্ন ${minQty}টি (জোড়)`
+                    : `Min ${minQty} (even)`
+                  : lang === 'bn'
+                    ? `সর্বনিম্ন ${minQty}টি`
+                    : `Min ${minQty}`}
               </span>
             )}
           </div>

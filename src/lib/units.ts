@@ -424,13 +424,28 @@ export function usesSingleImageForVariants(
   return product.useSingleImageForVariants === true;
 }
 
+export function requiresEvenOrderQty(
+  product: Pick<Product, 'hasMinOrderQty' | 'requireEvenQty'>
+): boolean {
+  return product.hasMinOrderQty === true && product.requireEvenQty === true;
+}
+
+export function getOrderQtyStep(
+  product: Pick<Product, 'hasMinOrderQty' | 'requireEvenQty'>
+): number {
+  return requiresEvenOrderQty(product) ? 2 : 1;
+}
+
 export function getMinOrderQty(
-  product: Pick<Product, 'hasMinOrderQty' | 'minOrderQty'>
+  product: Pick<Product, 'hasMinOrderQty' | 'minOrderQty' | 'requireEvenQty'>
 ): number {
   if (product.hasMinOrderQty !== true) return 1;
   const raw = Math.floor(Number(product.minOrderQty));
-  if (!Number.isFinite(raw) || raw < 1) return 1;
-  return Math.min(1000, raw);
+  let safe = !Number.isFinite(raw) || raw < 1 ? 1 : Math.min(1000, raw);
+  if (product.requireEvenQty === true && safe % 2 !== 0) {
+    safe = safe + 1 <= 1000 ? safe + 1 : 1000;
+  }
+  return safe;
 }
 
 export function resolveProductForVariant(product: Product, variant: ProductVariant): Product {
