@@ -1,6 +1,6 @@
 import { CartItem, FaultType, OrderItem, PlatformSettings, ReturnItem, WeightTier } from '../types';
 
-export const MULTI_SHOP_FEE_PER_SHOP = 3;
+export const MULTI_SHOP_FEE_PER_SHOP = 0;
 export const CROSS_UNION_MIN_DELIVERY_CHARGE = 60;
 export const DEFAULT_MIN_CUSTOM_AMOUNT_BDT = 20;
 
@@ -17,7 +17,7 @@ export function isCrossUnionDelivery(
 export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   settingsId: 'global',
   weightTiers: [
-    { id: 't1', label: '0–30 kg', minKg: 0, maxKg: 30, customerCharge: 25, riderAllocation: 18, platformFee: 7 },
+    { id: 't1', label: '0–30 kg', minKg: 0, maxKg: 30, customerCharge: 20, riderAllocation: 13, platformFee: 7 },
     { id: 't2', label: 'Above 30–60 kg', minKg: 30, maxKg: 60, customerCharge: 40, riderAllocation: 30, platformFee: 10 },
     { id: 't3', label: 'Above 60–80 kg', minKg: 60, maxKg: 80, customerCharge: 50, riderAllocation: 38, platformFee: 12 },
     { id: 't4', label: 'Above 80 kg', minKg: 80, maxKg: null, customerCharge: 80, riderAllocation: 60, platformFee: 20 },
@@ -72,11 +72,13 @@ export function normalizeWeightTiers(tiers?: WeightTier[]): WeightTier[] {
     const rawCharge = Number(tier.customerCharge);
     const rawFee = Number(tier.platformFee);
     const rawRider = Number(tier.riderAllocation);
-    const customerCharge = Number.isFinite(rawCharge) && rawCharge >= 25 ? rawCharge : 25;
+    const isLegacyDefault25 = rawCharge === 25 && (rawFee === 7 || !Number.isFinite(rawFee));
+    const customerCharge =
+      isLegacyDefault25 || !Number.isFinite(rawCharge) || rawCharge < 20 ? 20 : rawCharge;
     const platformFee = Number.isFinite(rawFee) && rawFee >= 7 ? rawFee : 7;
     const riderAllocation =
-      customerCharge === 25 && platformFee === 7
-        ? 18
+      customerCharge === 20 && platformFee === 7
+        ? 13
         : Number.isFinite(rawRider) && rawRider >= 0
           ? Math.max(0, customerCharge - platformFee)
           : Math.max(0, customerCharge - platformFee);
@@ -154,41 +156,38 @@ export async function calculateOrderPricingServer(
     });
     if (res.ok) {
       let serverData = (await res.json()) as PricingBreakdown;
-      // Ensure client-side cross-union & multi-shop consistency even if an older server instance responds
-      const rawBase = serverData.baseDeliveryCharge ?? serverData.deliveryCharge;
-      let nextBase = rawBase;
-      let nextRider = serverData.riderAllocation;
-      let nextCrossSurcharge = serverData.crossUnionSurcharge;
-
-      if (nextCrossSurcharge === undefined) {
-        nextCrossSurcharge = crossUnionActive
-          ? Math.max(0, CROSS_UNION_MIN_DELIVERY_CHARGE - rawBase)
-          : 0;
-        nextBase = rawBase + nextCrossSurcharge;
-        nextRider = nextRider + nextCrossSurcharge;
-      }
-
-      const expectedMulti = safeShopCount > 1 ? safeShopCount * MULTI_SHOP_FEE_PER_SHOP : 0;
-      const nextMulti = serverData.multiShopSurcharge ?? 0;
-      const missingMulti = serverData.multiShopSurcharge === undefined && expectedMulti > 0 ? expectedMulti : 0;
+      // Ensure client-side 20/60 BDT and zero multi-shop surcharge even if an older server instance responds
+      const expectedTier = matchWeightTier(serverData.totalWeightKg, normalized.weightTiers);
+      const expectedCrossSurcharge = crossUnionActive
+        ? Math.max(0, CROSS_UNION_MIN_DELIVERY_CHARGE - expectedTier.customerCharge)
+        : 0;
+      const expectedBase = expectedTier.customerCharge + expectedCrossSurcharge;
+      const expectedRider = expectedTier.riderAllocation + expectedCrossSurcharge;
+      const expectedPlatform = expectedTier.platformFee;
+      const expectedTax =
+        Math.round((serverData.subtotal + expectedPlatform) * (normalized.statutoryTaxPercent / 100) * 100) / 100;
+      const expectedFinal = Math.round((serverData.subtotal + expectedBase + expectedTax) * 100) / 100;
 
       if (
-        serverData.crossUnionSurcharge === undefined ||
-        (serverData.multiShopSurcharge === undefined && expectedMulti > 0)
+        serverData.deliveryCharge !== expectedBase ||
+        serverData.baseDeliveryCharge !== expectedBase ||
+        (serverData.multiShopSurcharge ?? 0) !== 0 ||
+        serverData.crossUnionSurcharge !== expectedCrossSurcharge
       ) {
-        const appliedMulti = serverData.multiShopSurcharge === undefined ? expectedMulti : nextMulti;
-        const deliveryCharge = nextBase + appliedMulti;
-        const riderAllocation = nextRider + missingMulti;
         serverData = {
           ...serverData,
-          baseDeliveryCharge: nextBase,
-          crossUnionSurcharge: nextCrossSurcharge,
+          tierId: expectedTier.id,
+          tierLabel: expectedTier.label,
+          baseDeliveryCharge: expectedBase,
+          crossUnionSurcharge: expectedCrossSurcharge,
           isCrossUnion: crossUnionActive,
-          multiShopSurcharge: appliedMulti,
+          multiShopSurcharge: 0,
           shopCount: safeShopCount,
-          deliveryCharge,
-          riderAllocation,
-          finalAmount: Math.round((serverData.subtotal + deliveryCharge + serverData.statutoryTax) * 100) / 100,
+          deliveryCharge: expectedBase,
+          riderAllocation: expectedRider,
+          platformFee: expectedPlatform,
+          statutoryTax: expectedTax,
+          finalAmount: expectedFinal,
         };
       }
       return serverData;

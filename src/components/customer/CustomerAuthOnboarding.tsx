@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   doc,
   getDoc,
@@ -10,7 +10,6 @@ import {
   AlertTriangle,
   CheckCircle2,
   Home,
-  MapPin,
   ShieldCheck,
 } from 'lucide-react';
 import {
@@ -22,10 +21,8 @@ import {
 import { customerDb as db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
   getLocationLabel,
-  resolveLocationChain,
   resolveUnionLocationChain,
 } from '../../lib/locations';
-import { isCrossUnionDelivery } from '../../lib/pricing';
 import {
   customerPinToAuthPassword,
   formatCustomerContact,
@@ -98,39 +95,19 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
   const [fullName, setFullName] = useState(profile?.displayName || user?.displayName || '');
   const [phone, setPhone] = useState(profile?.phone || '');
   const [address, setAddress] = useState(profile?.residentialAddress || '');
-  const [locationChain, setLocationChain] = useState<SelectedLocationChain>(
-    profile?.selectedLocation || EMPTY_CHAIN
-  );
   const [homeLocationChain, setHomeLocationChain] = useState<SelectedLocationChain>(
-    profile?.homeLocation || EMPTY_CHAIN
+    profile?.homeLocation || profile?.selectedLocation || EMPTY_CHAIN
   );
-  const [homeSameAsMarket, setHomeSameAsMarket] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
 
-  const effectiveHomeLocation: SelectedLocationChain = homeSameAsMarket
-    ? {
-        districtId: locationChain.districtId,
-        upazilaId: locationChain.upazilaId,
-        unionVillageId: locationChain.unionVillageId,
-        neighborhoodId: '',
-      }
-    : {
-        districtId: homeLocationChain.districtId,
-        upazilaId: homeLocationChain.upazilaId,
-        unionVillageId: homeLocationChain.unionVillageId,
-        neighborhoodId: '',
-      };
-  const bothUnionsChosen = Boolean(
-    locationChain.unionVillageId && effectiveHomeLocation.unionVillageId
-  );
-  const previewIsCrossUnion = useMemo(
-    () =>
-      bothUnionsChosen &&
-      isCrossUnionDelivery(locationChain.unionVillageId, effectiveHomeLocation.unionVillageId),
-    [bothUnionsChosen, locationChain.unionVillageId, effectiveHomeLocation.unionVillageId]
-  );
+  const effectiveHomeLocation: SelectedLocationChain = {
+    districtId: homeLocationChain.districtId,
+    upazilaId: homeLocationChain.upazilaId,
+    unionVillageId: homeLocationChain.unionVillageId,
+    neighborhoodId: '',
+  };
 
   useEffect(() => {
     if (user && profile) {
@@ -212,11 +189,6 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
     }
     if (!isValidBdPhone(phone) || !normalizedPhone) {
       setFormError('সঠিক বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX বা +88017XXXXXXXX)।');
-      return;
-    }
-    const locCheck = resolveLocationChain(locationChain, locations);
-    if (!locCheck.valid) {
-      setFormError('অনুগ্রহ করে বাজার নির্বাচনের সবগুলো ধাপ (জেলা → উপজেলা → গ্রাম/ইউনিয়ন → দোকানের ঠিকানা) পূরণ করুন।');
       return;
     }
     const homeChainToSave: SelectedLocationChain = {
@@ -304,7 +276,28 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
         });
       }
 
-      const locLabel = getLocationLabel(locationChain, locations, 'en');
+      const activeNodes = locations.filter((l) => l.isActive);
+      const matchingNeighborhood =
+        activeNodes.find(
+          (l) => l.type === 'neighborhood' && l.parentId === homeChainToSave.unionVillageId
+        ) ||
+        activeNodes.find(
+          (l) => l.type === 'neighborhood' && l.upazilaId === homeChainToSave.upazilaId
+        );
+      const resolvedSelectedLocation: SelectedLocationChain = matchingNeighborhood
+        ? {
+            districtId: matchingNeighborhood.districtId || homeChainToSave.districtId,
+            upazilaId: matchingNeighborhood.upazilaId || homeChainToSave.upazilaId,
+            unionVillageId: matchingNeighborhood.unionVillageId || homeChainToSave.unionVillageId,
+            neighborhoodId: matchingNeighborhood.locationId,
+          }
+        : {
+            districtId: homeChainToSave.districtId,
+            upazilaId: homeChainToSave.upazilaId,
+            unionVillageId: homeChainToSave.unionVillageId,
+            neighborhoodId: homeChainToSave.unionVillageId,
+          };
+
       const homeLocLabel = getLocationLabel(homeChainToSave, locations, 'en');
       const updatedProfile: UserProfile = {
         uid: targetUser.uid,
@@ -317,8 +310,8 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
         language: lang,
         status: 'active',
         residentialAddress: cleanAddr.slice(0, 300),
-        selectedLocation: locationChain,
-        locationLabel: locLabel.slice(0, 200),
+        selectedLocation: resolvedSelectedLocation,
+        locationLabel: homeLocLabel.slice(0, 200),
         homeLocation: homeChainToSave,
         homeLocationLabel: homeLocLabel.slice(0, 200),
         locationConfirmedAt: serverTimestamp(),
@@ -340,11 +333,11 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
       setProfileState(updatedProfile);
       notify(
         lang === 'bn'
-          ? 'নিবন্ধন সম্পন্ন হয়েছে! আপনার অ্যাকাউন্ট ও লোকেশন সংরক্ষিত হয়েছে।'
+          ? 'নিবন্ধন সম্পন্ন হয়েছে! আপনার অ্যাকাউন্ট ও ঠিকানা সংরক্ষিত হয়েছে।'
           : 'Registration complete! Your account and location are saved.',
         'success'
       );
-      onCompleted(locationChain);
+      onCompleted(resolvedSelectedLocation);
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : String(err);
       console.error('Customer registration error:', rawMsg);
@@ -390,8 +383,8 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
           {mode === 'register' && !isCompletingPendingUser && (
             <p className="text-sm text-slate-600 mt-1 max-w-2xl">
               {lang === 'bn'
-                ? 'নাম, মোবাইল নম্বর, ঠিকানা ও বাজার নির্বাচন করেই অ্যাকাউন্ট খুলুন।'
-                : 'Fill in your name, mobile number, address, and market to register.'}
+                ? 'নাম, মোবাইল নম্বর ও বাড়ির ঠিকানা দিয়ে সহজেই অ্যাকাউন্ট খুলুন।'
+                : 'Fill in your name, mobile number, and home address to register.'}
             </p>
           )}
         </div>
@@ -518,83 +511,22 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
 
           </section>
 
-          {/* 2. বাজার নির্বাচন করুন */}
+          {/* 2. বাড়ির ঠিকানা নির্বাচন করুন */}
           <section className="space-y-3">
             <div className="border-b border-slate-100 pb-2">
               <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <MapPin className="w-4 h-4 text-emerald-700" />
-                বাজার নির্বাচন করুন
+                <Home className="w-4 h-4 text-emerald-700" />
+                2. বাড়ির ঠিকানা নির্বাচন করুন *
               </h2>
               <p className="text-xs text-slate-600 mt-1">
-                যে বাজার থেকে পণ্য কিনবেন সেই বাজার সিলেক্ট করুন।
+                আপনার নির্বাচিত গ্রাম/ইউনিয়নের দোকানগুলো হোমপেজে সবার উপরে দেখাবে। একই গ্রামের দোকানে ডেলিভারি চার্জ ৳২০ এবং অন্য গ্রামের দোকানে ৳৬০।
               </p>
             </div>
 
             <SearchableLocationSelect
               lang={lang}
               locations={locations}
-              value={locationChain}
-              onChange={(next) => {
-                setLocationChain(next);
-                if (homeSameAsMarket) {
-                  setHomeLocationChain({
-                    districtId: next.districtId,
-                    upazilaId: next.upazilaId,
-                    unionVillageId: next.unionVillageId,
-                    neighborhoodId: '',
-                  });
-                }
-                if (formError) setFormError('');
-              }}
-              activeOnly
-              loading={locationsLoading}
-              neighborhoodLabel={lang === 'bn' ? '৪. দোকানের ঠিকানা' : '4. Shop Address'}
-              neighborhoodPlaceholder={
-                lang === 'bn' ? 'দোকানের ঠিকানা নির্বাচন করুন' : 'Select shop address'
-              }
-            />
-          </section>
-
-          {/* 3. বাড়ির ঠিকানা নির্বাচন করুন */}
-          <section className="space-y-3">
-            <div className="border-b border-slate-100 pb-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                  <Home className="w-4 h-4 text-emerald-700" />
-                  বাড়ির ঠিকানা নির্বাচন করুন *
-                </h2>
-                <p className="text-xs text-slate-600 mt-1">
-                  বাজার ও বাড়ির গ্রাম/ইউনিয়ন একই হলে ডেলিভারি চার্জ ৳২৫, ভিন্ন হলে ৳৬০। টিক দিলে ১–৩ নম্বর ধাপ মিলবে, ৪ নম্বর সম্পূর্ণ ঠিকানা নিজে লিখতে হবে।
-                </p>
-              </div>
-              <label className="inline-flex items-center gap-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-1.5 cursor-pointer shrink-0">
-                <input
-                  type="checkbox"
-                  checked={homeSameAsMarket}
-                  onChange={(e) => {
-                    const checked = e.target.checked;
-                    setHomeSameAsMarket(checked);
-                    if (checked) {
-                      setHomeLocationChain({
-                        districtId: locationChain.districtId,
-                        upazilaId: locationChain.upazilaId,
-                        unionVillageId: locationChain.unionVillageId,
-                        neighborhoodId: '',
-                      });
-                    }
-                    if (formError) setFormError('');
-                  }}
-                  className="accent-emerald-700"
-                />
-                বাজারের ঠিকানাই আমার বাড়ি
-              </label>
-            </div>
-
-            <SearchableLocationSelect
-              lang={lang}
-              locations={locations}
               value={effectiveHomeLocation}
-              disabled={homeSameAsMarket}
               onChange={(next) => {
                 setHomeLocationChain({
                   districtId: next.districtId,
@@ -630,20 +562,6 @@ export const CustomerAuthOnboarding: React.FC<CustomerAuthOnboardingProps> = ({
                 </div>
               }
             />
-
-            {bothUnionsChosen && (
-              <div
-                className={`text-xs font-semibold rounded-lg px-3.5 py-2.5 border ${
-                  previewIsCrossUnion
-                    ? 'bg-amber-50 border-amber-200 text-amber-900'
-                    : 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                }`}
-              >
-                {previewIsCrossUnion
-                  ? 'বাজার ও বাড়ির গ্রাম/ইউনিয়ন ভিন্ন হওয়ায় ডেলিভারি চার্জ ৳৬০ প্রযোজ্য হবে।'
-                  : 'বাজার ও বাড়ির গ্রাম/ইউনিয়ন একই হওয়ায় ডেলিভারি চার্জ ৳২৫ প্রযোজ্য হবে।'}
-              </div>
-            )}
           </section>
 
           {formError && (

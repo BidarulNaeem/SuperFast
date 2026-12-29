@@ -69,7 +69,6 @@ import {
   calculateReturnPricingServer,
   getMinCustomAmountBDT,
   isCrossUnionDelivery,
-  MULTI_SHOP_FEE_PER_SHOP,
   PricingBreakdown,
   ReturnPricingBreakdown,
 } from '../../lib/pricing';
@@ -318,9 +317,16 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   };
 
   const leafLocationId = selectedLocation.neighborhoodId;
+  const activeUpazilaId = profile?.homeLocation?.upazilaId || selectedLocation.upazilaId || '';
+  const activeHomeLocation = profile?.homeLocation || null;
+  const activeHomeUnionVillageId =
+    activeHomeLocation?.unionVillageId || selectedLocation.unionVillageId || '';
   const locationLabel = useMemo(
-    () => getLocationLabel(selectedLocation, locations, lang),
-    [selectedLocation, locations, lang]
+    () =>
+      activeHomeLocation?.unionVillageId
+        ? getLocationLabel(activeHomeLocation, locations, lang)
+        : getLocationLabel(selectedLocation, locations, lang),
+    [activeHomeLocation, selectedLocation, locations, lang]
   );
 
   // Pre-fill saved residential / saved address and phone cleanly (without fighting manual edits while typing)
@@ -435,30 +441,47 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     return stats;
   }, [shopReviews]);
 
-  // Eligible approved riders assigned to this exact delivery location
-  const eligibleRiders = useMemo(
-    () =>
-      publicRiders.filter(
-        (r) =>
-          r.approvalStatus === 'approved' &&
-          Array.isArray(r.assignedLocationIds) &&
-          r.assignedLocationIds.includes(leafLocationId)
-      ),
-    [publicRiders, leafLocationId]
+  // Filter strictly to Admin-activated shops in the customer's upazila (fallback to leaf location for legacy docs)
+  const isShopInCustomerUpazila = useMemo(
+    () => (s: Shop) =>
+      s.isActive &&
+      s.isAvailable !== false &&
+      ((Boolean(activeUpazilaId) && s.upazilaId === activeUpazilaId) ||
+        s.locationId === leafLocationId),
+    [activeUpazilaId, leafLocationId]
   );
 
-  // Flag unavailable cart items (never silently discard) when location changes or shops deactivate
+  // Eligible approved riders assigned to the customer's upazila locations (or matching active shops)
+  const eligibleRiders = useMemo(() => {
+    const validLocIds = new Set<string>();
+    if (leafLocationId) validLocIds.add(leafLocationId);
+    for (const loc of locations) {
+      if (loc.isActive && activeUpazilaId && loc.upazilaId === activeUpazilaId) {
+        validLocIds.add(loc.locationId);
+      }
+    }
+    for (const s of shops) {
+      if (isShopInCustomerUpazila(s) && s.locationId) {
+        validLocIds.add(s.locationId);
+      }
+    }
+    return publicRiders.filter(
+      (r) =>
+        r.approvalStatus === 'approved' &&
+        Array.isArray(r.assignedLocationIds) &&
+        r.assignedLocationIds.some((id) => validLocIds.has(id))
+    );
+  }, [publicRiders, locations, shops, activeUpazilaId, leafLocationId, isShopInCustomerUpazila]);
+
+  // Flag unavailable cart items (never silently discard) when upazila changes or shops deactivate
   const invalidCartProductIds = useMemo(() => {
     const invalid = new Set<string>();
     for (const item of cart) {
       const liveShop = shops.find((s) => s.shopId === item.shop.shopId);
       const liveProd = products.find((p) => p.productId === item.product.productId);
       if (
-        item.shop.locationId !== leafLocationId ||
         !liveShop ||
-        !liveShop.isActive ||
-        liveShop.isAvailable === false ||
-        liveShop.locationId !== leafLocationId ||
+        !isShopInCustomerUpazila(liveShop) ||
         !liveProd ||
         !liveProd.isActive
       ) {
@@ -466,18 +489,19 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       }
     }
     return invalid;
-  }, [cart, shops, products, leafLocationId]);
+  }, [cart, shops, products, isShopInCustomerUpazila]);
 
   const hasInvalidCartItems = invalidCartProductIds.size > 0;
 
   useEffect(() => {
-    if (prevLeafLocRef.current !== leafLocationId) {
-      prevLeafLocRef.current = leafLocationId;
+    const nextScopeKey = activeUpazilaId || leafLocationId;
+    if (prevLeafLocRef.current !== nextScopeKey) {
+      prevLeafLocRef.current = nextScopeKey;
       setSelectedShop(null);
       setSelectedCategory('All');
     }
     setSwitchLoc(selectedLocation);
-  }, [selectedLocation, leafLocationId]);
+  }, [selectedLocation, leafLocationId, activeUpazilaId]);
 
   // Sync deep links (/shop/:shopId and /product/:productId) and browser back/forward
   useEffect(() => {
@@ -560,14 +584,16 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     [groupedCustomerOrders, orderHistoryFilter]
   );
 
-  // Filter strictly to Admin-activated shops assigned to the exact selected location
-  const locationShops = useMemo(
-    () =>
-      shops.filter(
-        (s) => s.locationId === leafLocationId && s.isActive && s.isAvailable !== false
-      ),
-    [shops, leafLocationId]
-  );
+  // Active shops across the customer's entire upazila; same village/union shops are ranked first
+  const locationShops = useMemo(() => {
+    const matching = shops.filter(isShopInCustomerUpazila);
+    return [...matching].sort((a, b) => {
+      const aHome = Boolean(activeHomeUnionVillageId && a.unionVillageId === activeHomeUnionVillageId);
+      const bHome = Boolean(activeHomeUnionVillageId && b.unionVillageId === activeHomeUnionVillageId);
+      if (aHome !== bHome) return aHome ? -1 : 1;
+      return 0;
+    });
+  }, [shops, isShopInCustomerUpazila, activeHomeUnionVillageId]);
 
   const locationShopIds = useMemo(() => new Set(locationShops.map((s) => s.shopId)), [locationShops]);
 
@@ -610,22 +636,52 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     return list;
   }, [locationShops, shopCategoryFilter, shopSearchTerm]);
 
-  const shopsGroupedByCategory = useMemo(() => {
+  const sameVillageFilteredShops = useMemo(
+    () =>
+      activeHomeUnionVillageId
+        ? filteredLocationShops.filter((s) => s.unionVillageId === activeHomeUnionVillageId)
+        : filteredLocationShops,
+    [filteredLocationShops, activeHomeUnionVillageId]
+  );
+
+  const otherUpazilaFilteredShops = useMemo(
+    () =>
+      activeHomeUnionVillageId
+        ? filteredLocationShops.filter((s) => s.unionVillageId !== activeHomeUnionVillageId)
+        : [],
+    [filteredLocationShops, activeHomeUnionVillageId]
+  );
+
+  const isDefaultHomeBrowse = !shopSearchTerm.trim() && shopCategoryFilter === 'All';
+
+  const groupShopsByCategory = (list: Shop[]) => {
     const map = new Map<string, Shop[]>();
-    for (const shop of filteredLocationShops) {
+    for (const shop of list) {
       const cat = shop.category || (lang === 'bn' ? 'অন্যান্য' : 'Other');
       if (!map.has(cat)) map.set(cat, []);
       map.get(cat)!.push(shop);
     }
     return Array.from(map.entries()).map(([category, items]) => ({ category, items }));
-  }, [filteredLocationShops, lang]);
+  };
+
+  const shopsGroupedByCategory = useMemo(
+    () => groupShopsByCategory(filteredLocationShops),
+    [filteredLocationShops, lang]
+  );
+
+  const sameVillageGrouped = useMemo(
+    () => groupShopsByCategory(sameVillageFilteredShops),
+    [sameVillageFilteredShops, lang]
+  );
+
+  const otherUpazilaGrouped = useMemo(
+    () => groupShopsByCategory(otherUpazilaFilteredShops),
+    [otherUpazilaFilteredShops, lang]
+  );
 
   const locationProducts = useMemo(
-    () =>
-      products.filter(
-        (p) => p.locationId === leafLocationId && locationShopIds.has(p.shopId) && p.isActive
-      ),
-    [products, leafLocationId, locationShopIds]
+    () => products.filter((p) => locationShopIds.has(p.shopId) && p.isActive),
+    [products, locationShopIds]
   );
 
   const productCategoryList = useMemo(() => {
@@ -674,19 +730,18 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     return Object.values(groups);
   }, [cart]);
 
-  const activeHomeLocation = profile?.homeLocation || null;
-  const activeHomeUnionVillageId = activeHomeLocation?.unionVillageId || '';
   const activeHomeLocationLabel = useMemo(() => {
     if (activeHomeLocation?.unionVillageId) {
       return getLocationLabel(activeHomeLocation, locations, lang);
     }
-    return profile?.homeLocationLabel || '';
-  }, [activeHomeLocation, locations, lang, profile?.homeLocationLabel]);
-  const activeMarketUnionVillageId =
-    cartByShop[0]?.shop?.unionVillageId || selectedLocation.unionVillageId || '';
+    return profile?.homeLocationLabel || getLocationLabel(selectedLocation, locations, lang) || '';
+  }, [activeHomeLocation, selectedLocation, locations, lang, profile?.homeLocationLabel]);
   const activeIsCrossUnion = useMemo(
-    () => isCrossUnionDelivery(activeMarketUnionVillageId, activeHomeUnionVillageId),
-    [activeMarketUnionVillageId, activeHomeUnionVillageId]
+    () =>
+      cartByShop.some((g) =>
+        isCrossUnionDelivery(g.shop.unionVillageId, activeHomeUnionVillageId)
+      ),
+    [cartByShop, activeHomeUnionVillageId]
   );
 
   useEffect(() => {
@@ -1045,8 +1100,6 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     );
   };
 
-  const multiShopCount = cartByShop.length;
-  const multiShopExtraTotal = multiShopCount > 1 ? multiShopCount * MULTI_SHOP_FEE_PER_SHOP : 0;
   const combinedSubtotal =
     combinedPricing?.subtotal ?? Object.values(pricingMap).reduce((sum, p) => sum + p.subtotal, 0);
   const combinedCrossUnionSurcharge = combinedPricing?.crossUnionSurcharge ?? 0;
@@ -1055,7 +1108,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const combinedTax = combinedPricing?.statutoryTax ?? 0;
   const totalFinalAmount =
     combinedPricing?.finalAmount ??
-    Math.round((combinedSubtotal + combinedBaseDelivery + multiShopExtraTotal + combinedTax) * 100) / 100;
+    Math.round((combinedSubtotal + combinedBaseDelivery + combinedTax) * 100) / 100;
 
   const handleSaveCheckoutHomeLocation = async () => {
     if (!user) return;
@@ -1076,15 +1129,42 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       return;
     }
     const labelEn = getLocationLabel(homeToSave, locations, 'en').slice(0, 200);
+    const activeNodes = locations.filter((l) => l.isActive);
+    const matchingNeighborhood =
+      activeNodes.find((l) => l.type === 'neighborhood' && l.parentId === homeToSave.unionVillageId) ||
+      activeNodes.find((l) => l.type === 'neighborhood' && l.upazilaId === homeToSave.upazilaId);
+    const syncedSelectedLocation: SelectedLocationChain = matchingNeighborhood
+      ? {
+          districtId: matchingNeighborhood.districtId || homeToSave.districtId,
+          upazilaId: matchingNeighborhood.upazilaId || homeToSave.upazilaId,
+          unionVillageId: matchingNeighborhood.unionVillageId || homeToSave.unionVillageId,
+          neighborhoodId: matchingNeighborhood.locationId,
+        }
+      : {
+          districtId: homeToSave.districtId,
+          upazilaId: homeToSave.upazilaId,
+          unionVillageId: homeToSave.unionVillageId,
+          neighborhoodId: homeToSave.unionVillageId,
+        };
     setSavingCheckoutHome(true);
     try {
       await updateDoc(doc(db, 'users', user.uid), {
         homeLocation: homeToSave,
         homeLocationLabel: labelEn,
+        selectedLocation: syncedSelectedLocation,
+        locationLabel: labelEn,
         updatedAt: serverTimestamp(),
       });
       setProfileState((prev) =>
-        prev ? { ...prev, homeLocation: homeToSave, homeLocationLabel: labelEn } : prev
+        prev
+          ? {
+              ...prev,
+              homeLocation: homeToSave,
+              homeLocationLabel: labelEn,
+              selectedLocation: syncedSelectedLocation,
+              locationLabel: labelEn,
+            }
+          : prev
       );
       setEditingCheckoutHome(false);
       notify(
@@ -1134,21 +1214,13 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       return;
     }
 
-    // Revalidate live hierarchy against current Firestore locations
-    const chainCheck = resolveLocationChain(selectedLocation, locations);
-    if (!chainCheck.valid) {
-      notify(chainCheck.reason || 'Selected delivery location is inactive.', 'error');
-      return;
-    }
-
     setPlacingOrder(true);
     const parentCheckoutId = `chk-${Date.now()}`;
     const sharedOtp = generateDeliveryOtp();
     try {
       const totalShopCount = cartByShop.length;
-      const checkoutIsCrossUnion = isCrossUnionDelivery(
-        cartByShop[0]?.shop?.unionVillageId || selectedLocation.unionVillageId,
-        activeHomeUnionVillageId
+      const checkoutIsCrossUnion = cartByShop.some((g) =>
+        isCrossUnionDelivery(g.shop.unionVillageId, activeHomeUnionVillageId)
       );
       const checkoutCombined = await calculateOrderPricingServer(
         cart,
@@ -1156,9 +1228,9 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         totalShopCount,
         checkoutIsCrossUnion
       );
-      const baseDeliveryCharge = checkoutCombined.baseDeliveryCharge ?? (checkoutCombined.deliveryCharge - (totalShopCount > 1 ? totalShopCount * MULTI_SHOP_FEE_PER_SHOP : 0));
-      const extraPerShop = totalShopCount > 1 ? MULTI_SHOP_FEE_PER_SHOP : 0;
-      const baseRiderAllocation = checkoutCombined.riderAllocation - (totalShopCount > 1 ? totalShopCount * MULTI_SHOP_FEE_PER_SHOP : 0);
+      const baseDeliveryCharge =
+        checkoutCombined.baseDeliveryCharge ?? checkoutCombined.deliveryCharge;
+      const baseRiderAllocation = checkoutCombined.riderAllocation;
       const checkoutCrossUnionSurcharge = checkoutCombined.crossUnionSurcharge ?? 0;
       const placedSummary: Array<{
         orderId: string;
@@ -1188,58 +1260,70 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           // Proceed using in-memory live shop; Firestore rules enforce authoritatively on commit
         }
 
-        if (!liveShop.isActive || liveShop.isAvailable === false || liveShop.locationId !== leafLocationId) {
+        if (!isShopInCustomerUpazila(liveShop)) {
           notify(
             lang === 'bn'
-              ? 'এই দোকানটি বর্তমানে বন্ধ অথবা আপনার লোকেশনে সক্রিয় নয়।'
-              : 'This shop is currently inactive or unavailable in your delivery location.',
+              ? 'এই দোকানটি বর্তমানে বন্ধ অথবা আপনার উপজেলায় সক্রিয় নয়।'
+              : 'This shop is currently inactive or unavailable in your upazila.',
             'error'
           );
           setPlacingOrder(false);
           return;
         }
 
+        const shopLocChain: SelectedLocationChain = {
+          districtId: liveShop.districtId || selectedLocation.districtId,
+          upazilaId: liveShop.upazilaId || selectedLocation.upazilaId,
+          unionVillageId: liveShop.unionVillageId || selectedLocation.unionVillageId,
+          neighborhoodId: liveShop.neighborhoodId || liveShop.locationId,
+        };
+        const shopChainCheck = resolveLocationChain(shopLocChain, locations);
+        const shopLocationLabel =
+          getLocationLabel(shopLocChain, locations, 'en') || locationLabel;
+
         // Send ONLY minimal metadata (never base64 shop images!) to avoid 413 payload limits
-        try {
-          const validationRes = await fetch('/api/location/validate-order', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              locationChain: chainCheck.nodes.map((n) => ({
-                locationId: n.locationId,
-                name: n.name,
-                parentId: n.parentId,
-                isActive: n.isActive,
-              })),
-              shop: {
-                shopId: liveShop.shopId,
-                name: liveShop.name,
-                locationId: liveShop.locationId,
-                isActive: liveShop.isActive,
-                isAvailable: liveShop.isAvailable,
-              },
-            }),
-          });
-          const contentType = validationRes.headers.get('content-type') || '';
-          if (contentType.includes('application/json')) {
-            const validationData = (await validationRes.json().catch(() => ({}))) as {
-              valid?: boolean;
-              reason?: string;
-            };
-            if (!validationRes.ok || validationData.valid === false) {
-              notify(
-                validationData.reason ||
-                  (lang === 'bn'
-                    ? 'এই দোকান বা লোকেশনটি বর্তমানে সক্রিয় নয়।'
-                    : 'This shop or delivery location is not eligible for checkout.'),
-                'error'
-              );
-              setPlacingOrder(false);
-              return;
+        if (shopChainCheck.valid) {
+          try {
+            const validationRes = await fetch('/api/location/validate-order', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                locationChain: shopChainCheck.nodes.map((n) => ({
+                  locationId: n.locationId,
+                  name: n.name,
+                  parentId: n.parentId,
+                  isActive: n.isActive,
+                })),
+                shop: {
+                  shopId: liveShop.shopId,
+                  name: liveShop.name,
+                  locationId: liveShop.locationId,
+                  isActive: liveShop.isActive,
+                  isAvailable: liveShop.isAvailable,
+                },
+              }),
+            });
+            const contentType = validationRes.headers.get('content-type') || '';
+            if (contentType.includes('application/json')) {
+              const validationData = (await validationRes.json().catch(() => ({}))) as {
+                valid?: boolean;
+                reason?: string;
+              };
+              if (!validationRes.ok || validationData.valid === false) {
+                notify(
+                  validationData.reason ||
+                    (lang === 'bn'
+                      ? 'এই দোকান বা লোকেশনটি বর্তমানে সক্রিয় নয়।'
+                      : 'This shop or delivery location is not eligible for checkout.'),
+                  'error'
+                );
+                setPlacingOrder(false);
+                return;
+              }
             }
+          } catch {
+            // Non-blocking network glitch: Firestore rules authoritatively enforce shop & location on commit
           }
-        } catch {
-          // Non-blocking network glitch: Firestore rules authoritatively enforce shop & location on commit
         }
 
         const shopBreakdown = await calculateOrderPricingServer(
@@ -1248,16 +1332,11 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           1,
           checkoutIsCrossUnion
         );
-        // Single delivery charge & platform fee charged ONCE on Order #1 of this checkout.
-        // When ordering from 2+ shops, add ৳3 per shop strictly to the rider allocation (0 extra platform fee).
-        const orderDeliveryCharge =
-          i === 0 ? baseDeliveryCharge + extraPerShop : extraPerShop;
-        const orderPlatformFee =
-          i === 0 ? checkoutCombined.platformFee : 0;
-        const orderRiderAllocation =
-          i === 0 ? Math.max(0, baseRiderAllocation) + extraPerShop : extraPerShop;
-        const orderStatutoryTax =
-          i === 0 ? checkoutCombined.statutoryTax : 0;
+        // Single delivery charge & platform fee charged ONCE on Order #1 of this checkout (no multi-shop surcharge).
+        const orderDeliveryCharge = i === 0 ? baseDeliveryCharge : 0;
+        const orderPlatformFee = i === 0 ? checkoutCombined.platformFee : 0;
+        const orderRiderAllocation = i === 0 ? Math.max(0, baseRiderAllocation) : 0;
+        const orderStatutoryTax = i === 0 ? checkoutCombined.statutoryTax : 0;
         const orderFinalAmount =
           Math.round((shopBreakdown.subtotal + orderDeliveryCharge + orderStatutoryTax) * 100) / 100;
         const breakdown: PricingBreakdown = {
@@ -1286,9 +1365,9 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
           districtId: liveShop.districtId || selectedLocation.districtId,
           upazilaId: liveShop.upazilaId || selectedLocation.upazilaId,
           unionVillageId: liveShop.unionVillageId || selectedLocation.unionVillageId,
-          neighborhoodId: liveShop.neighborhoodId || selectedLocation.neighborhoodId,
-          locationId: leafLocationId,
-          locationLabel,
+          neighborhoodId: liveShop.neighborhoodId || liveShop.locationId,
+          locationId: liveShop.locationId,
+          locationLabel: shopLocationLabel,
           ...(activeHomeUnionVillageId ? { homeUnionVillageId: activeHomeUnionVillageId.slice(0, 64) } : {}),
           ...(activeHomeLocation?.unionVillageId
             ? { homeLocationLabel: getLocationLabel(activeHomeLocation, locations, 'en').slice(0, 200) }
@@ -2074,116 +2153,179 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                 </div>
               )}
 
-              {shopsGroupedByCategory.length === 0 ? (
+              {filteredLocationShops.length === 0 ? (
                 <div className="border border-dashed border-slate-200 rounded-xl p-12 text-center text-sm text-slate-500">
                   {lang === 'bn'
-                    ? 'এই ক্যাটাগরি বা লোকেশনে কোনো সক্রিয় দোকান পাওয়া যায়নি।'
-                    : 'No active shops match your current filter in this location.'}
+                    ? 'এই ক্যাটাগরি বা উপজেলায় কোনো সক্রিয় দোকান পাওয়া যায়নি।'
+                    : 'No active shops match your current filter in this upazila.'}
                 </div>
-              ) : (
-                <div className="space-y-8">
-                  {shopsGroupedByCategory.map(({ category, items }) => (
-                    <div key={category} className="space-y-3 sm:space-y-4">
-                      <div className="flex items-baseline justify-between gap-3 pb-2 border-b border-slate-200">
-                        <h3 className="font-display text-base sm:text-lg font-bold text-slate-900">
-                          {formatCategoryLabel(category)}
-                        </h3>
-                        <span className="text-xs text-slate-500 tabular-nums">
-                          {lang === 'bn' ? `${items.length} টি দোকান` : `${items.length} shop${items.length === 1 ? '' : 's'}`}
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-5">
-                        {items.map((shop) => {
-                          const stats = reviewStatsByShop[shop.shopId];
-                          const displayRating = stats && stats.count > 0 ? stats.avg.toFixed(1) : '0.0';
-                          const displayCount = stats ? stats.count : 0;
-                          const primaryName = shop.nameBn || shop.name;
-                          const prodCount = locationProducts.filter((p) => p.shopId === shop.shopId).length;
-                          return (
-                            <div
-                              key={shop.shopId}
-                              className="relative group border border-slate-200 rounded-xl overflow-hidden bg-white hover:border-emerald-600/60 hover:shadow-sm transition-all flex flex-col min-w-0"
+              ) : (() => {
+                const renderShopCard = (shop: Shop) => {
+                  const stats = reviewStatsByShop[shop.shopId];
+                  const displayRating = stats && stats.count > 0 ? stats.avg.toFixed(1) : '0.0';
+                  const displayCount = stats ? stats.count : 0;
+                  const primaryName = shop.nameBn || shop.name;
+                  const prodCount = locationProducts.filter((p) => p.shopId === shop.shopId).length;
+                  const isSameVillage =
+                    !activeHomeUnionVillageId ||
+                    !shop.unionVillageId ||
+                    shop.unionVillageId === activeHomeUnionVillageId;
+                  return (
+                    <div
+                      key={shop.shopId}
+                      className="relative group border border-slate-200 rounded-xl overflow-hidden bg-white hover:border-emerald-600/60 hover:shadow-sm transition-all flex flex-col min-w-0"
+                    >
+                      <button
+                        type="button"
+                        onClick={(e) => void handleCopyShopLink(shop.shopId, e)}
+                        title={lang === 'bn' ? 'দোকানের লিংক কপি করুন' : 'Copy shop link'}
+                        aria-label={lang === 'bn' ? 'দোকানের লিংক কপি করুন' : 'Copy shop link'}
+                        className="absolute top-2 right-2 z-10 inline-flex items-center justify-center w-7 h-7 rounded-full bg-white/90 text-slate-700 border border-slate-200 shadow-xs hover:text-emerald-700 hover:border-emerald-300 cursor-pointer"
+                      >
+                        {copiedShopId === shop.shopId ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-700" />
+                        ) : (
+                          <Link2 className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openShop(shop)}
+                        className="text-left cursor-pointer flex flex-col flex-1 min-w-0"
+                      >
+                        <div className="aspect-[4/3] overflow-hidden bg-slate-100 border-b border-slate-100">
+                          <SafeImage
+                            src={shop.imageUrl}
+                            alt={primaryName}
+                            className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                          />
+                        </div>
+                        <div className="p-2.5 sm:p-4 flex-1 flex flex-col min-w-0">
+                          <p className="text-[10px] sm:text-[11px] text-slate-500 flex flex-wrap items-center gap-x-1 gap-y-0.5 leading-tight">
+                            <span>{shop.etaMinutes}m</span>
+                            <span>·</span>
+                            <span className="inline-flex items-center gap-0.5 tabular-nums text-slate-700 font-medium">
+                              <Star className="w-2.5 h-2.5 sm:w-3 sm:h-3 fill-amber-400 text-amber-400 shrink-0" />
+                              {displayRating}
+                              {displayCount > 0 && (
+                                <span className="text-slate-400 font-normal">({displayCount})</span>
+                              )}
+                            </span>
+                            <span>·</span>
+                            <span
+                              className={`font-semibold tabular-nums ${
+                                isSameVillage ? 'text-emerald-700' : 'text-amber-700'
+                              }`}
                             >
-                              <button
-                                type="button"
-                                onClick={(e) => void handleCopyShopLink(shop.shopId, e)}
-                                title={lang === 'bn' ? 'দোকানের লিংক কপি করুন' : 'Copy shop link'}
-                                aria-label={lang === 'bn' ? 'দোকানের লিংক কপি করুন' : 'Copy shop link'}
-                                className="absolute top-2 right-2 z-10 inline-flex items-center justify-center w-7 h-7 rounded-full bg-white/90 text-slate-700 border border-slate-200 shadow-xs hover:text-emerald-700 hover:border-emerald-300 cursor-pointer"
-                              >
-                                {copiedShopId === shop.shopId ? (
-                                  <Check className="w-3.5 h-3.5 text-emerald-700" />
-                                ) : (
-                                  <Link2 className="w-3.5 h-3.5" />
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => openShop(shop)}
-                                className="text-left cursor-pointer flex flex-col flex-1 min-w-0"
-                              >
-                                <div className="aspect-[4/3] overflow-hidden bg-slate-100 border-b border-slate-100">
-                                  <SafeImage
-                                    src={shop.imageUrl}
-                                    alt={primaryName}
-                                    className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
-                                  />
-                                </div>
-                                <div className="p-2.5 sm:p-4 flex-1 flex flex-col min-w-0">
-                                <p className="text-[10px] sm:text-[11px] text-slate-500 flex flex-wrap items-center gap-x-1 gap-y-0.5 leading-tight">
-                                  <span>{shop.etaMinutes}m</span>
-                                  <span>·</span>
-                                  <span className="inline-flex items-center gap-0.5 tabular-nums text-slate-700 font-medium">
-                                    <Star className="w-2.5 h-2.5 sm:w-3 sm:h-3 fill-amber-400 text-amber-400 shrink-0" />
-                                    {displayRating}
-                                    {displayCount > 0 && (
-                                      <span className="text-slate-400 font-normal">({displayCount})</span>
-                                    )}
-                                  </span>
-                                  <span className="hidden sm:inline">·</span>
-                                  <span className="tabular-nums hidden sm:inline">
-                                    {lang === 'bn' ? `${prodCount} পণ্য` : `${prodCount} items`}
+                              {isSameVillage
+                                ? lang === 'bn'
+                                  ? '৳২০'
+                                  : '৳20'
+                                : lang === 'bn'
+                                  ? '৳৬০'
+                                  : '৳60'}
+                            </span>
+                            <span className="hidden sm:inline">·</span>
+                            <span className="tabular-nums hidden sm:inline">
+                              {lang === 'bn' ? `${prodCount} পণ্য` : `${prodCount} items`}
+                            </span>
+                          </p>
+                          <h4 className="text-sm sm:text-base font-bold text-slate-900 truncate mt-1">
+                            {primaryName}
+                          </h4>
+                          <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 truncate">{shop.address}</p>
+
+                          {(shop.ownerName || shop.phone) && (
+                            <div className="mt-2 pt-2 border-t border-slate-100 space-y-0.5 sm:space-y-1 text-[11px] sm:text-xs text-slate-600">
+                              {shop.ownerName && (
+                                <p className="flex items-center gap-1 sm:gap-1.5 truncate">
+                                  <UserIcon className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-emerald-700 shrink-0" />
+                                  <span className="truncate font-medium text-slate-800">
+                                    {shop.ownerName}
                                   </span>
                                 </p>
-                                <h4 className="text-sm sm:text-base font-bold text-slate-900 truncate mt-1">
-                                  {primaryName}
-                                </h4>
-                                <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 truncate">{shop.address}</p>
-
-                                {(shop.ownerName || shop.phone) && (
-                                  <div className="mt-2 pt-2 border-t border-slate-100 space-y-0.5 sm:space-y-1 text-[11px] sm:text-xs text-slate-600">
-                                    {shop.ownerName && (
-                                      <p className="flex items-center gap-1 sm:gap-1.5 truncate">
-                                        <UserIcon className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-emerald-700 shrink-0" />
-                                        <span className="truncate font-medium text-slate-800">
-                                          {shop.ownerName}
-                                        </span>
-                                      </p>
-                                    )}
-                                    {shop.phone && (
-                                      <p className="flex items-center gap-1 sm:gap-1.5 truncate tabular-nums">
-                                        <Phone className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-emerald-700 shrink-0" />
-                                        <span className="truncate font-medium text-slate-800">{shop.phone}</span>
-                                      </p>
-                                    )}
-                                  </div>
-                                )}
-
-                                <div className="mt-auto pt-2.5 sm:pt-3 flex items-center justify-between text-[11px] sm:text-xs font-semibold text-emerald-700">
-                                  <span className="truncate">{lang === 'bn' ? 'দোকান দেখুন' : 'Visit shop'}</span>
-                                  <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 group-hover:translate-x-0.5 transition-transform" />
-                                </div>
-                                </div>
-                              </button>
+                              )}
+                              {shop.phone && (
+                                <p className="flex items-center gap-1 sm:gap-1.5 truncate tabular-nums">
+                                  <Phone className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-emerald-700 shrink-0" />
+                                  <span className="truncate font-medium text-slate-800">{shop.phone}</span>
+                                </p>
+                              )}
                             </div>
-                          );
-                        })}
+                          )}
+
+                          <div className="mt-auto pt-2.5 sm:pt-3 flex items-center justify-between text-[11px] sm:text-xs font-semibold text-emerald-700">
+                            <span className="truncate">{lang === 'bn' ? 'দোকান দেখুন' : 'Visit shop'}</span>
+                            <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 group-hover:translate-x-0.5 transition-transform" />
+                          </div>
+                        </div>
+                      </button>
+                    </div>
+                  );
+                };
+
+                const renderGroupedSections = (
+                  groups: Array<{ category: string; items: Shop[] }>
+                ) => (
+                  <div className="space-y-8">
+                    {groups.map(({ category, items }) => (
+                      <div key={category} className="space-y-3 sm:space-y-4">
+                        <div className="flex items-baseline justify-between gap-3 pb-2 border-b border-slate-200">
+                          <h3 className="font-display text-base sm:text-lg font-bold text-slate-900">
+                            {formatCategoryLabel(category)}
+                          </h3>
+                          <span className="text-xs text-slate-500 tabular-nums">
+                            {lang === 'bn' ? `${items.length} টি দোকান` : `${items.length} shop${items.length === 1 ? '' : 's'}`}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-5">
+                          {items.map(renderShopCard)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                );
+
+                if (isDefaultHomeBrowse && activeHomeUnionVillageId && otherUpazilaFilteredShops.length > 0) {
+                  return (
+                    <div className="space-y-10">
+                      {sameVillageGrouped.length > 0 ? (
+                        <div className="space-y-4">
+                          <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2.5">
+                            <p className="text-sm font-bold text-emerald-950">
+                              {lang === 'bn' ? 'আপনার গ্রাম/ইউনিয়নের দোকানসমূহ' : 'Shops in your village/union'}
+                            </p>
+                            <span className="text-xs font-semibold text-emerald-800">
+                              {lang === 'bn' ? 'ডেলিভারি চার্জ ৳২০' : 'Delivery ৳20'}
+                            </span>
+                          </div>
+                          {renderGroupedSections(sameVillageGrouped)}
+                        </div>
+                      ) : (
+                        <div className="border border-amber-200 bg-amber-50 rounded-xl px-4 py-3 text-xs text-amber-900">
+                          {lang === 'bn'
+                            ? 'আপনার গ্রাম/ইউনিয়নে এখনো কোনো সক্রিয় দোকান নেই। নিচে এই উপজেলার অন্যান্য গ্রামের দোকান দেখানো হচ্ছে (ডেলিভারি চার্জ ৳৬০)।'
+                            : 'No active shops in your village/union yet. Showing other shops in your upazila (delivery ৳60).'}
+                        </div>
+                      )}
+
+                      <div className="space-y-4 pt-2 border-t border-slate-200">
+                        <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-100 border border-slate-200 rounded-xl px-4 py-2.5">
+                          <p className="text-sm font-bold text-slate-900">
+                            {lang === 'bn' ? 'এই উপজেলার অন্যান্য গ্রামের দোকান' : 'Other shops in your upazila'}
+                          </p>
+                          <span className="text-xs font-semibold text-amber-800">
+                            {lang === 'bn' ? 'ডেলিভারি চার্জ ৳৬০' : 'Delivery ৳60'}
+                          </span>
+                        </div>
+                        {renderGroupedSections(otherUpazilaGrouped)}
                       </div>
                     </div>
-                  ))}
-                </div>
-              )}
+                  );
+                }
+
+                return renderGroupedSections(shopsGroupedByCategory);
+              })()}
             </section>
           )}
         </div>
@@ -2703,7 +2845,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
               ) : (
                 cartByShop.map((group) => {
                   const p = pricingMap[group.shop.shopId];
-                  const shopMismatch = group.shop.locationId !== leafLocationId;
+                  const shopMismatch = !isShopInCustomerUpazila(group.shop);
                   return (
                     <div
                       key={group.shop.shopId}
@@ -2876,19 +3018,9 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                   {combinedCrossUnionSurcharge > 0 && (
                     <p className="text-[11px] font-sans text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1">
                       {lang === 'bn'
-                        ? 'বাজার ও বাড়ির গ্রাম/ইউনিয়ন ভিন্ন হওয়ায় ডেলিভারি চার্জ ৳৬০ প্রযোজ্য।'
-                        : 'Different village/union between market and home — delivery charge is ৳60.'}
+                        ? 'দোকান ও বাড়ির গ্রাম/ইউনিয়ন ভিন্ন হওয়ায় ডেলিভারি চার্জ ৳৬০ প্রযোজ্য।'
+                        : 'Different village/union between shop and home — delivery charge is ৳60.'}
                     </p>
-                  )}
-                  {multiShopExtraTotal > 0 && (
-                    <div className="flex justify-between text-emerald-800">
-                      <span>
-                        {lang === 'bn'
-                          ? `একাধিক দোকান চার্জ (${multiShopCount}টি × ৳${MULTI_SHOP_FEE_PER_SHOP})`
-                          : `Multi-shop fee (${multiShopCount} shops × ৳${MULTI_SHOP_FEE_PER_SHOP})`}
-                      </span>
-                      <span>+{formatBDT(multiShopExtraTotal)}</span>
-                    </div>
                   )}
                   {combinedTax > 0 && (
                     <div className="flex justify-between">
@@ -2934,14 +3066,6 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
             </div>
 
             <div className="space-y-2.5">
-              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700 flex items-center gap-2">
-                <MapPin className="w-4 h-4 text-emerald-700 shrink-0" />
-                <span>
-                  {lang === 'bn' ? 'বাজার: ' : 'Market: '}
-                  <strong>{locationLabel}</strong>
-                </span>
-              </div>
-
               <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-2">
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-start gap-2 min-w-0">
@@ -2971,8 +3095,8 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                       ) : (
                         <p className="text-[11px] text-slate-500 mt-0.5">
                           {lang === 'bn'
-                            ? 'সঠিক ডেলিভারি চার্জ (৳২৫/৳৬০) পেতে বাড়ির ঠিকানা নির্বাচন করুন।'
-                            : 'Select home location for exact delivery charge (৳25/৳60).'}
+                            ? 'সঠিক ডেলিভারি চার্জ (৳২০/৳৬০) পেতে বাড়ির ঠিকানা নির্বাচন করুন।'
+                            : 'Select home location for exact delivery charge (৳20/৳60).'}
                         </p>
                       )}
                     </div>
@@ -3029,20 +3153,6 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                           : lang === 'bn'
                             ? 'সংরক্ষণ করুন'
                             : 'Save'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setDraftCheckoutHome({
-                            districtId: selectedLocation.districtId,
-                            upazilaId: selectedLocation.upazilaId,
-                            unionVillageId: selectedLocation.unionVillageId,
-                            neighborhoodId: '',
-                          })
-                        }
-                        className="px-2.5 py-1.5 border border-emerald-300 bg-emerald-50 text-emerald-800 text-[11px] font-medium rounded-lg hover:bg-emerald-100 cursor-pointer"
-                      >
-                        {lang === 'bn' ? 'বাজারের ১–৩ ধাপ কপি' : 'Copy steps 1–3'}
                       </button>
                       <button
                         type="button"

@@ -20,11 +20,11 @@ interface WeightTier {
   platformFee: number;
 }
 
-const MULTI_SHOP_FEE_PER_SHOP = 3;
+const MULTI_SHOP_FEE_PER_SHOP = 0;
 const CROSS_UNION_MIN_DELIVERY_CHARGE = 60;
 
 const DEFAULT_WEIGHT_TIERS: WeightTier[] = [
-  { id: 't1', label: '0–30 kg', minKg: 0, maxKg: 30, customerCharge: 25, riderAllocation: 18, platformFee: 7 },
+  { id: 't1', label: '0–30 kg', minKg: 0, maxKg: 30, customerCharge: 20, riderAllocation: 13, platformFee: 7 },
   { id: 't2', label: 'Above 30–60 kg', minKg: 30, maxKg: 60, customerCharge: 40, riderAllocation: 30, platformFee: 10 },
   { id: 't3', label: 'Above 60–80 kg', minKg: 60, maxKg: 80, customerCharge: 50, riderAllocation: 38, platformFee: 12 },
   { id: 't4', label: 'Above 80 kg', minKg: 80, maxKg: null, customerCharge: 80, riderAllocation: 60, platformFee: 20 },
@@ -71,11 +71,13 @@ function calculateDeliveryPricing(
     const rawCharge = Number(tier.customerCharge);
     const rawFee = Number(tier.platformFee);
     const rawRider = Number(tier.riderAllocation);
-    const customerCharge = Number.isFinite(rawCharge) && rawCharge >= 25 ? rawCharge : 25;
+    const isLegacyDefault25 = rawCharge === 25 && (rawFee === 7 || !Number.isFinite(rawFee));
+    const customerCharge =
+      isLegacyDefault25 || !Number.isFinite(rawCharge) || rawCharge < 20 ? 20 : rawCharge;
     const platformFee = Number.isFinite(rawFee) && rawFee >= 7 ? rawFee : 7;
     const riderAllocation =
-      customerCharge === 25 && platformFee === 7
-        ? 18
+      customerCharge === 20 && platformFee === 7
+        ? 13
         : Number.isFinite(rawRider) && rawRider >= 0
           ? Math.max(0, customerCharge - platformFee)
           : Math.max(0, customerCharge - platformFee);
@@ -98,14 +100,14 @@ function calculateDeliveryPricing(
 
   const safeShopCount = Math.max(1, Math.floor(Number(shopCount) || 1));
   const multiShopSurcharge = safeShopCount > 1 ? safeShopCount * MULTI_SHOP_FEE_PER_SHOP : 0;
-  const tierDeliveryCharge = Number(matched.customerCharge) || 25;
+  const tierDeliveryCharge = Number(matched.customerCharge) || 20;
   const crossUnionActive = Boolean(isCrossUnion);
   const crossUnionSurcharge = crossUnionActive
     ? Math.max(0, CROSS_UNION_MIN_DELIVERY_CHARGE - tierDeliveryCharge)
     : 0;
   const baseDeliveryCharge = tierDeliveryCharge + crossUnionSurcharge;
   const deliveryCharge = baseDeliveryCharge + multiShopSurcharge;
-  const riderAllocation = (Number(matched.riderAllocation) || 18) + crossUnionSurcharge + multiShopSurcharge;
+  const riderAllocation = (Number(matched.riderAllocation) || 13) + crossUnionSurcharge + multiShopSurcharge;
   const platformFee = Number(matched.platformFee) || 7;
   // Statutory tax is kept strictly separate from SuperFast platform fee
   const safeTaxPct = Math.min(50, Math.max(0, Number(statutoryTaxPercent) || 0));

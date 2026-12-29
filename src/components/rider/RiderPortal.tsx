@@ -2287,7 +2287,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <div className="border border-emerald-200 bg-emerald-50/40 rounded-xl p-4">
               <p className="text-xs text-emerald-900 font-medium">
-                {lang === 'bn' ? 'মোট ডেলিভারি ইনকাম (৳১৮/অর্ডার + বোনাস)' : 'Delivered Income (৳18+ / order)'}
+                {lang === 'bn' ? 'মোট ডেলিভারি ইনকাম (৳১৩/৳৫৩)' : 'Delivered Income (৳13/৳53)'}
               </p>
               <p className="text-2xl font-bold font-mono text-emerald-800 tabular-nums mt-1">
                 {formatBDT(filteredDelivered.totalIncome)}
@@ -2302,7 +2302,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
               <p className="text-xs text-amber-900 font-medium">
                 {feeSettlement.isOngoingSub
                   ? lang === 'bn' ? 'অনগোয়িং / পেন্ডিং ইনকাম' : 'Ongoing / Pending Income'
-                  : lang === 'bn' ? 'পেন্ডিং ইনকাম (৳১৮/অর্ডার + বোনাস)' : 'Pending Income'}
+                  : lang === 'bn' ? 'পেন্ডিং ইনকাম (৳১৩/৳৫৩)' : 'Pending Income'}
               </p>
               <p className="text-2xl font-bold font-mono text-amber-700 tabular-nums mt-1">
                 {formatBDT(feeSettlement.pendingDeliveredEarnings)}
@@ -2549,7 +2549,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 {lang === 'bn'
-                  ? 'সব পেন্ডিং অর্ডারের প্ল্যাটফর্ম ফি (৳৭/অর্ডার) অ্যাডমিনকে পাঠিয়ে প্রুফ সাবমিট করুন। অ্যাডমিন পুরোটাই এপ্রুভ করলে আপনার ইনকাম (৳১৮/অর্ডার + একাধিক দোকানের ৳৩ বোনাস) পেইড হবে।'
+                  ? 'সব পেন্ডিং অর্ডারের প্ল্যাটফর্ম ফি (৳৭/অর্ডার) অ্যাডমিনকে পাঠিয়ে প্রুফ সাবমিট করুন। অ্যাডমিন পুরোটাই এপ্রুভ করলে আপনার ইনকাম (একই গ্রামে ৳১৩ / ভিন্ন গ্রামে ৳৫৩) পেইড হবে।'
                   : 'Submit payment proof for all pending orders (৳7 platform fee/order). Once admin approves, your income becomes Paid.'}
               </p>
             </div>
@@ -2574,7 +2574,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <div className="border border-emerald-200 bg-emerald-50/40 rounded-xl p-4">
               <p className="text-xs text-emerald-900 font-medium">
-                {lang === 'bn' ? 'অনুমোদিত ইনকাম (৳১৮+)' : 'Approved Income'}
+                {lang === 'bn' ? 'অনুমোদিত ইনকাম (৳১৩/৳৫৩)' : 'Approved Income'}
               </p>
               <p className="text-2xl font-bold font-mono text-emerald-800 tabular-nums mt-1">
                 {formatBDT(filteredApprovals.totalIncome)}
@@ -2587,7 +2587,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
             </div>
             <div className="border border-slate-200 bg-white rounded-xl p-4">
               <p className="text-xs text-slate-500">
-                {lang === 'bn' ? 'পেন্ডিং ইনকাম (৳১৮+)' : 'Pending Income'}
+                {lang === 'bn' ? 'পেন্ডিং ইনকাম (৳১৩/৳৫৩)' : 'Pending Income'}
               </p>
               <p className="text-2xl font-bold font-mono text-amber-700 tabular-nums mt-1">
                 {formatBDT(feeSettlement.pendingDeliveredEarnings)}
@@ -2777,7 +2777,7 @@ export const RiderPortal: React.FC<RiderPortalProps> = ({
                 </div>
                 <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-3.5 py-2.5">
                   <p className="text-[11px] text-emerald-800">
-                    {lang === 'bn' ? 'এপ্রুভ হলে ইনকাম (৳১৮+ বোনাস)' : 'Income unlocked on approval'}
+                    {lang === 'bn' ? 'এপ্রুভ হলে ইনকাম (৳১৩/৳৫৩)' : 'Income unlocked on approval'}
                   </p>
                   <p className="text-base font-bold font-mono text-emerald-800 tabular-nums mt-0.5">
                     {formatBDT(calcIncomeToUnlock)}
